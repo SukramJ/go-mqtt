@@ -30,8 +30,8 @@ help: ## show this help
 # rewraps untouched code. On @latest that turns CI red on a diff that did
 # not cause it, and leaves a developer's clean local run meaningless.
 #
-# govulncheck is pinned for the same reason even though CI does not run it
-# yet: `make vuln` is a gate developers feel. Pinning the binary does not
+# govulncheck is pinned for the same reason (CI's vuln job installs this
+# version and runs `make vuln`). Pinning the binary does not
 # freeze the answer it gives — the vulnerability database is resolved at run
 # time, so a new advisory still turns the gate red without a commit here.
 #

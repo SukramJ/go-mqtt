@@ -1,12 +1,16 @@
 # GitHub Actions CI for go-mqtt.
 #
 # Jobs: lint (go vet + gofumpt + golangci-lint), test (race detector
-# across the OS triplet consumers build on), fuzz-smoke (10s per Fuzz
-# target in ./protocol — a cheap regression net between the periodic
-# longer `make fuzz` runs), e2e (docker-composed mosquitto + emqx
-# brokers exercised by ./e2e). Concurrency cancels stale runs on the
-# same ref so a fast-pushing developer isn't billed for outdated
-# commits.
+# across the OS triplet consumers build on), cover-check (the per-package
+# coverage floor, `make cover-check`), vuln (govulncheck, `make vuln`),
+# fuzz-smoke (10s per in-process Fuzz target of every package, `make
+# fuzz-smoke` — a cheap regression net between the periodic longer `make
+# fuzz` runs), e2e (mosquitto + emqx containers exercised by ./e2e).
+# Concurrency cancels stale pull-request runs on the same ref so a
+# fast-pushing developer isn't billed for outdated commits; a run on main
+# is never cancelled, so a second merge cannot leave the first one without
+# a result. Every job has a timeout well under the 6 h default. The Go
+# version comes from go.mod (one place to bump).
 name: ci
 
 on:
@@ -19,11 +23,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  GO_VERSION: "1.27.4"
   # The tools below are pinned, not @latest. Dependabot tracks go.mod
   # requires, not go-install lines in a workflow, so these are bumped by
   # hand — deliberately: raise the version, run `make check`, and fix or
@@ -35,16 +38,18 @@ env:
   # step with the versions `make setup` installs.
   GOFUMPT_VERSION: "v0.11.0"
   GOLANGCI_LINT_VERSION: "v2.14.0"
+  GOVULNCHECK_VERSION: "v1.8.0"
 
 jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
       - name: go vet
         run: go vet ./...
@@ -65,6 +70,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
       - name: go test
         env:
@@ -81,26 +87,59 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -race -count=1 -timeout=120s ./...
 
-  fuzz-smoke:
-    name: fuzz-smoke
+  cover-check:
+    name: cover-check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
-      - name: fuzz smoke (10s per ./protocol Fuzz target)
+      - name: per-package coverage floor
+        env:
+          # The recipe runs the race detector, which requires CGo.
+          CGO_ENABLED: "1"
+        run: make cover-check
+
+  vuln:
+    name: vuln
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }}
+          make vuln
+
+  fuzz-smoke:
+    name: fuzz-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: fuzz smoke (10s per in-process Fuzz target)
         run: make fuzz-smoke
 
   e2e:
     name: e2e
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          go-version-file: go.mod
           cache: true
       # e2e-up blocks until both brokers report readiness in their logs —
       # a TCP probe against the docker-proxied host ports is meaningless
