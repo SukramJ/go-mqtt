@@ -12,6 +12,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -386,5 +388,77 @@ func TestDisconnectWithAnEndedCtxStillSendsDisconnect(t *testing.T) {
 	}
 	if c.IsConnected() {
 		t.Fatal("Disconnect left the link up")
+	}
+}
+
+// r7ReadLoops counts the live goroutines running a TCPClient read loop.
+func r7ReadLoops() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	count := 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "(*TCPClient).readLoop") {
+			count++
+		}
+	}
+	return count
+}
+
+// TestSecondDisconnectWaitsForTheLoops (MQ-P2-conc-102, carried
+// MQ-P1-conc-165): a Disconnect that finds no current link — a second
+// concurrent Disconnect, or one after a drop — still waits, bounded by its
+// ctx, for the loops of every earlier link, and reports a ctx that ended
+// first instead of returning nil while a read loop still runs a handler.
+func TestSecondDisconnectWaitsForTheLoops(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-disc-twice"))
+	mustConnect(t, c)
+
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	if _, err := c.Subscribe(context.Background(), "cmd/#", QoS0, func(*Message) {
+		entered <- struct{}{}
+		<-release
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.InjectPublish("cmd/x", []byte("x"), 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	first := make(chan error, 1)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel1()
+	go func() { first <- c.Disconnect(ctx1) }()
+	if !lcPoll(time.Second, func() bool { return !c.IsConnected() }) {
+		t.Fatal("first Disconnect did not tear the link down")
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel2()
+	err := c.Disconnect(ctx2)
+	if loops := r7ReadLoops(); err == nil && loops > 0 {
+		t.Fatalf("second Disconnect returned nil while %d read loop(s) still run; want ctx's error", loops)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second Disconnect err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Once the handler returns, a Disconnect without a link returns nil.
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first Disconnect err = %v once the handler returned", err)
+	}
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel3()
+	if err := c.Disconnect(ctx3); err != nil {
+		t.Fatalf("third Disconnect err = %v with no loop running, want nil", err)
 	}
 }

@@ -210,6 +210,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   when they end during the replay it fails with the ctx's error and keeps
   the stored state for the next connect. Before, each replayed frame could
   take up to `AckTimeout`.
+- `Disconnect` (and so `Lifecycle.Stop`) waits, bounded by its ctx, for
+  the loops of every earlier connection too, not only the current one: a
+  second concurrent `Disconnect`, or one after a drop, no longer returns
+  nil while a read loop of a torn-down connection still runs a handler; it
+  returns the ctx's error instead.
 
 ## [1.8.0] - 2026-11-26
 

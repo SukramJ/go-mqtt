@@ -280,6 +280,9 @@ type link struct {
 	stop      chan struct{}
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+	// exited is closed once every goroutine counted in wg has returned
+	// (see [TCPClient.trackLoops]); nil on a link whose loops never started.
+	exited chan struct{}
 
 	// graceful is set by Disconnect before its best-effort DISCONNECT
 	// write, so any teardown of this link — the failing write inside
@@ -348,6 +351,8 @@ type link struct {
 // leaf — nothing else is acquired while it is held. subsMu (the
 // subscription slice) is independent of all the above; the read loop
 // copies the matching handlers out from under it before invoking them.
+// liveMu (the set of links whose loops still run) is a leaf, taken under
+// connMu or alone.
 type TCPClient struct {
 	cfg     TCPConfig
 	logger  *slog.Logger
@@ -380,6 +385,13 @@ type TCPClient struct {
 	waiters   map[uint16]waiter
 
 	lostCh chan struct{}
+
+	// liveLinks holds every link whose loops may still run — the current
+	// one and any torn down while a handler still ran — so Disconnect can
+	// wait for all of them, not only the current link (see
+	// [TCPClient.trackLoops]). Guarded by liveMu, a leaf lock.
+	liveMu    sync.Mutex
+	liveLinks map[*link]struct{}
 
 	result      atomic.Pointer[ConnectResult]
 	connectedAt atomic.Pointer[time.Time]
@@ -689,12 +701,45 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	l.wg.Add(2)
 	go c.readLoop(l)
 	go c.keepAliveLoop(l)
+	c.trackLoops(l)
 
 	c.logger.Info("mqtt.tcp.connected",
 		slog.String("broker", u.Redacted()),
 		slog.String("version", c.version.String()),
 		slog.Bool("session_present", result.SessionPresent))
 	return nil
+}
+
+// trackLoops registers l as a link whose loops run until every goroutine
+// counted in l.wg has returned, and closes l.exited then. Called by Connect
+// under connMu after the last l.wg.Add, so the Wait below races no Add.
+func (c *TCPClient) trackLoops(l *link) {
+	l.exited = make(chan struct{})
+	c.liveMu.Lock()
+	if c.liveLinks == nil {
+		c.liveLinks = make(map[*link]struct{})
+	}
+	c.liveLinks[l] = struct{}{}
+	c.liveMu.Unlock()
+	go func() {
+		l.wg.Wait()
+		c.liveMu.Lock()
+		delete(c.liveLinks, l)
+		c.liveMu.Unlock()
+		close(l.exited)
+	}()
+}
+
+// liveLoopExits returns the exited channels of every link whose loops may
+// still run.
+func (c *TCPClient) liveLoopExits() []chan struct{} {
+	c.liveMu.Lock()
+	defer c.liveMu.Unlock()
+	out := make([]chan struct{}, 0, len(c.liveLinks))
+	for l := range c.liveLinks {
+		out = append(out, l.exited)
+	}
+	return out
 }
 
 // refuseConnack aborts a connect whose CONNACK the spec forbids this
@@ -982,6 +1027,12 @@ func (c *TCPClient) reportResubscribeError(filter string, err error) {
 // out where the socket takes it within AckTimeout, so a shutdown passing
 // its cancelled ctx does not trigger the broker's will message.
 //
+// Disconnect waits for the loops of every earlier link too, not only the
+// current one: a link torn down by a drop (or by a concurrent Disconnect)
+// while its read loop was still inside a handler keeps that loop running,
+// and a Disconnect that finds no current link still waits for it. Only
+// when no loop of any link runs does it return nil at once.
+//
 // When ctx ends before the loops have exited, Disconnect returns an error
 // wrapping ctx.Err(); the link is torn down either way. A [MessageHandler]
 // runs on the read loop, so a Disconnect called from inside a handler can
@@ -991,8 +1042,12 @@ func (c *TCPClient) Disconnect(ctx context.Context) error {
 	c.connMu.Lock()
 	l := c.link.Load()
 	if l == nil {
+		exits := c.liveLoopExits()
 		c.connMu.Unlock()
-		return nil
+		if len(exits) == 0 {
+			return nil
+		}
+		return c.awaitLoops(ctx, exits)
 	}
 	l.graceful.Store(true)
 	dp := &protocol.DisconnectPacket{Version: c.version, ReasonCode: protocol.NormalDisconnection}
@@ -1002,15 +1057,21 @@ func (c *TCPClient) Disconnect(ctx context.Context) error {
 	}
 	_ = c.writeFrameCtx(wctx, l, dp.Encode)
 	c.teardownLink(l, true)
+	exits := c.liveLoopExits()
 	c.connMu.Unlock()
+	return c.awaitLoops(ctx, exits)
+}
 
-	done := make(chan struct{})
-	go func() { l.wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		c.logger.Info("mqtt.tcp.disconnected", slog.Bool("loops_exited", false))
-		return fmt.Errorf("mqtt/tcp: disconnect: loops still running: %w", ctx.Err())
+// awaitLoops waits, bounded by ctx, until every channel in exits is
+// closed (see [TCPClient.liveLoopExits]).
+func (c *TCPClient) awaitLoops(ctx context.Context, exits []chan struct{}) error {
+	for _, ch := range exits {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			c.logger.Info("mqtt.tcp.disconnected", slog.Bool("loops_exited", false))
+			return fmt.Errorf("mqtt/tcp: disconnect: loops still running: %w", ctx.Err())
+		}
 	}
 	c.logger.Info("mqtt.tcp.disconnected")
 	return nil
