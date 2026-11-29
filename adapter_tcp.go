@@ -471,8 +471,9 @@ type TCPClient struct {
 
 // cleanStart is the Clean Start bit of the next CONNECT. The first connect
 // of a TCPClient always starts clean: the client holds no session state
-// yet, and a broker that resumed one ([MQTT-3.2.2-4] forbids accepting
-// Session Present = 1 without state) could pair a new exchange with an
+// yet, and a broker that resumed one (5.0 [MQTT-3.2.2-4]: a client
+// without session state MUST close on Session Present = 1; 3.1.1
+// §3.2.2.2 leaves it to the client) could pair a new exchange with an
 // identifier its old session still has in flight. An MQTT 5.0 Session
 // Expiry of zero ends the session with the connection, so there is never
 // one to resume. The caller holds connMu.
@@ -675,15 +676,16 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		return c.refuseConnack(conn, bw, err)
 	}
 	if c.cleanStart() && ack.SessionPresent {
-		// [MQTT-3.2.2-4] (MQTT 3.1.1 §3.2.2.2): a CONNECT carrying Clean
-		// Start / Clean Session = 1 obliges the broker to answer with Session
-		// Present = 0. A broker that reports 1 is handing back session state
+		// 5.0 [MQTT-3.2.2-2] / 3.1.1 [MQTT-3.2.2-1]: a broker accepting
+		// Clean Start / Clean Session = 1 MUST answer with Session Present
+		// = 0. A broker that reports 1 is handing back session state
 		// this client asked it to discard — and has itself discarded locally
 		// (applySession resets the store, the identifiers and the quota on a
 		// clean start), so any QoS>0 exchange the broker still believes is in
 		// flight would be answered by acknowledgements for identifiers this
-		// side no longer knows. The spec's remedy is not to negotiate around
-		// it: the client MUST close the connection.
+		// side no longer knows. On 5.0 the client MUST then close the
+		// connection ([MQTT-3.2.2-4]); 3.1.1 lets the client choose
+		// (§3.2.2.2), and this client closes on both.
 		err := fmt.Errorf("mqtt/tcp: %w: broker reported Session Present=1 for a Clean Start connect",
 			protocol.ErrProtocolViolation)
 		return c.refuseConnack(conn, bw, err)

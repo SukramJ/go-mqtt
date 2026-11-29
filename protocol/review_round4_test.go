@@ -838,7 +838,7 @@ func TestPropertyValueRangesSymmetric(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // F-30: CONNACK Session Present = 1 with a non-zero reason code
-// ([MQTT-3.2.2-4] / v3 §3.2.2.2)
+// ([MQTT-3.2.2-6] v5 / [MQTT-3.2.2-4] v3.1.1)
 // ---------------------------------------------------------------------------
 
 func TestDecodeConnackSessionPresentWithFailure(t *testing.T) {

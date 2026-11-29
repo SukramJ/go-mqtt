@@ -51,7 +51,7 @@ func connackV5Body(tb testing.TB) []byte {
 	tb.Helper()
 	var buf bytes.Buffer
 	// Session Present stays 0: pairing it with a failure reason code is a
-	// [MQTT-3.2.2-4] violation the decoder rejects, which would make this a
+	// [MQTT-3.2.2-6] violation the decoder rejects, which would make this a
 	// seed that never reaches the property block.
 	buf.WriteByte(0x00)
 	buf.WriteByte(byte(BadUserNameOrPassword))

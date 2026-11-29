@@ -719,8 +719,9 @@ func TestNewLifecycleValidatesNegativeAndInvertedConfig(t *testing.T) {
 
 // TestConnectRefusesSessionPresentAfterCleanStart proves a broker that
 // answers a Clean Start CONNECT with Session Present = 1 is refused, on
-// both dialects. [MQTT-3.2.2-4] (3.1.1 §3.2.2.2) makes that combination a
-// protocol error the client MUST close the connection over; before the fix
+// both dialects. 5.0 [MQTT-3.2.2-4] makes that combination one the client
+// MUST close the connection over; on 3.1.1 (§3.2.2.2, [MQTT-3.2.2-1])
+// closing is the client's choice, and this client makes it; before the fix
 // the client accepted it and ran on a session whose broker-side QoS>0
 // state it had itself just discarded. On MQTT 5.0 the refusal is preceded
 // by a DISCONNECT(0x82) so the broker learns why.
