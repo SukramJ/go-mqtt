@@ -936,6 +936,10 @@ func TestServerKeepAliveZeroDisablesPings(t *testing.T) {
 	defer func() { _ = ctrl.Disconnect(context.Background()) }()
 
 	time.Sleep(10 * interval)
+	// The control's ping is polled for, so a stalled runner cannot fail
+	// the positive half; the window above stays the minimum for the
+	// negative half (MQ-P0-test-04).
+	lcPoll(5*time.Second, func() bool { return ctrlBroker.PingCount() > 0 })
 
 	if got := b.PingCount(); got != 0 {
 		t.Fatalf("client sent %d PINGREQs to a broker that set Server Keep Alive = 0", got)
@@ -978,34 +982,39 @@ func (w *pingRaceWriter) Write(p []byte) (int, error) {
 // immediately overwritten by an Add(1) for a ping that had already been
 // answered — silently halving the watchdog's documented tolerance of one
 // lost PINGRESP, and tripping ping_timeout on a healthy but slow link.
+//
+// It runs in a synctest bubble: synctest.Wait returns once the keep-alive
+// loop is durably blocked on its next tick, so the sample is taken after
+// any late Add and before the next ping, whatever the runner's load
+// (MQ-P0-test-04: a fixed 10 ms sample could cross the next tick).
 func TestPingCounterIsIncrementedBeforeTheWrite(t *testing.T) {
 	t.Parallel()
 
-	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "ping-order"})
-	l := &link{stop: make(chan struct{}), pingInterval: 50 * time.Millisecond}
-	w := &pingRaceWriter{l: l, fired: make(chan struct{})}
-	l.w = bufio.NewWriter(w)
+	synctest.Test(t, func(t *testing.T) {
+		c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "ping-order"})
+		l := &link{stop: make(chan struct{}), pingInterval: 50 * time.Millisecond}
+		w := &pingRaceWriter{l: l, fired: make(chan struct{})}
+		l.w = bufio.NewWriter(w)
 
-	l.wg.Add(1)
-	go c.keepAliveLoop(l)
+		l.wg.Add(1)
+		go c.keepAliveLoop(l)
 
-	select {
-	case <-w.fired:
-	case <-time.After(3 * time.Second):
+		select {
+		case <-w.fired:
+		case <-time.After(3 * time.Second):
+			close(l.stop)
+			l.wg.Wait()
+			t.Fatal("keep-alive loop never sent a PINGREQ")
+		}
+		synctest.Wait()
+		got := l.outstandingPings.Load()
 		close(l.stop)
 		l.wg.Wait()
-		t.Fatal("keep-alive loop never sent a PINGREQ")
-	}
-	// Sample well inside the tick interval: the Add is a handful of
-	// instructions after the write returns, the next tick 50ms away.
-	time.Sleep(10 * time.Millisecond)
-	got := l.outstandingPings.Load()
-	close(l.stop)
-	l.wg.Wait()
 
-	if got != 0 {
-		t.Fatalf("outstandingPings = %d after an answered ping, want 0 — the PINGRESP was overwritten by a late Add", got)
-	}
+		if got != 0 {
+			t.Fatalf("outstandingPings = %d after an answered ping, want 0 — the PINGRESP was overwritten by a late Add", got)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

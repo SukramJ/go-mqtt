@@ -29,11 +29,17 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// assertStillConnected gives the read loop a moment to process the last
-// injected frame, then confirms it did not tear the connection down.
+// assertStillConnected proves the read loop processed the last injected
+// frame without tearing the connection down: a QoS 1 round trip's PUBACK
+// follows the injected frame on the same stream, so its arrival means the
+// read loop got past that frame (no fixed grace period, MQ-P0-test-04).
 func assertStillConnected(t *testing.T, c *TCPClient) {
 	t.Helper()
-	time.Sleep(150 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Publish(ctx, "still/connected", []byte("x"), QoS1, false); err != nil {
+		t.Fatalf("QoS 1 round trip after the injected frame: %v", err)
+	}
 	if !c.IsConnected() {
 		t.Fatal("client dropped the connection reacting to the injected frame")
 	}
@@ -169,12 +175,10 @@ func TestMalformedPubackTearsDownAndKeepsSessionState(t *testing.T) {
 		pubErr <- c.Publish(ctx, "t/1", []byte("x"), QoS1, false)
 	}()
 
-	// Wait until the PUBLISH is in flight (stored entry present).
-	if !lcPoll(2*time.Second, func() bool {
-		msgs, _ := c.store.All()
-		return len(msgs) == 1
-	}) {
-		t.Fatal("in-flight QoS 1 publish never reached the store")
+	// Wait until the broker received the PUBLISH: only then is the ack
+	// waiter registered (the store entry comes first, MQ-P0-test-04).
+	if !lcPoll(2*time.Second, func() bool { return len(b.Published()) == 1 }) {
+		t.Fatal("in-flight QoS 1 publish never reached the broker")
 	}
 
 	assertTearsDown(t, b, c, byte(protocol.Puback)<<4, []byte{0x09}, "a malformed PUBACK")
@@ -248,9 +252,13 @@ func TestProtocolErrorDisconnectByVersion(t *testing.T) {
 
 			assertTearsDown(t, b, c, byte(protocol.Pubrel)<<4, []byte{0x00, 0x01}, "invalid fixed-header flags")
 
-			// Give the broker a moment to consume anything the client
-			// flushed before closing.
-			time.Sleep(150 * time.Millisecond)
+			// A positive count is polled for; a zero count is read after a
+			// grace period for anything the client flushed before closing.
+			if tc.wantDisconnects > 0 {
+				lcPoll(2*time.Second, func() bool { return b.DisconnectCount() >= tc.wantDisconnects })
+			} else {
+				time.Sleep(150 * time.Millisecond)
+			}
 			if got := b.DisconnectCount(); got != tc.wantDisconnects {
 				t.Fatalf("broker received %d DISCONNECT(s), want %d", got, tc.wantDisconnects)
 			}

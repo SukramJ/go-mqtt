@@ -207,10 +207,10 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 		defer cancel()
 		errCh <- c.Publish(ctx, "clean/q1", []byte("x"), QoS1, false)
 	}()
-	if !lcPoll(time.Second, func() bool {
-		msgs, _ := c.store.All()
-		return len(msgs) == 1
-	}) {
+	// Wait for the broker to receive the PUBLISH, not for the store entry:
+	// the entry exists before the ack waiter does, and a reset in between
+	// fails the write instead of the waiter (MQ-P0-test-04).
+	if !lcPoll(2*time.Second, func() bool { return len(b.Published()) == 1 }) {
 		t.Fatal("publish never reached the in-flight state")
 	}
 
