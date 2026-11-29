@@ -115,12 +115,11 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   (`conn`, `r`/`w`, `sendMu`+scratch buffer, `stop`, `aliases`) that
   `Connect` builds fresh and swaps in atomically — `readLoop`/
   `keepAliveLoop` each hold their own `*link` pointer, so there is no
-  shared nil-able field for a reconnect to race against (see the lock
-  ordering comment on `TCPClient` before touching any of `connMu` /
-  `link.settleMu` / `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` /
-  `link.sendMu`;
-  `connMu` is outermost and serialises Connect and Disconnect's teardown;
-  Disconnect waits for the loops after releasing it).
+  shared nil-able field for a reconnect to race against (see the
+  lock-order comment on `TCPClient` before touching any lock: `connMu`
+  and `link.settleMu` are the only nesting locks; `connMu` is outermost
+  and held across the dial, the CONNACK, the replay and Disconnect's
+  write; Disconnect waits for the loops after releasing it).
   `writeFrame` encodes a whole packet into `link.buf` under `sendMu`
   before a single `Write`+`Flush` bounded by an `AckTimeout` write
   deadline, so a partial encode can never leave a truncated frame on

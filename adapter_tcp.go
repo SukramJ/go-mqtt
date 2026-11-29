@@ -387,27 +387,30 @@ func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *li
 // [Connector] (Connect + Disconnect) so a [Lifecycle] can drive its full
 // lifecycle, plus [ConnectionNotifier] for event-driven reconnects.
 //
-// Lock ordering. The client holds several independent short-lived locks;
-// to stay deadlock-free they are always acquired in this order and no lock
-// is ever held across a blocking channel receive or a socket write:
+// Lock ordering. Two locks nest; every other lock is a leaf, released
+// before the next one is taken.
 //
-//	connMu → link.settleMu → quota.mu → ids.mu → store.mu → waitersMu → link.sendMu
+// connMu is outermost and held across blocking work by design: it
+// serialises Connect and Disconnect end to end — the dial, the CONNACK
+// read, the session replay writes, Disconnect's DISCONNECT write and the
+// teardown — so two concurrent Connect calls can never establish two live
+// links sharing one session state. Disconnect waits for the loops after
+// releasing it. It is never taken by the read or keep-alive loops or the
+// publish path.
 //
-// connMu is outermost and long-lived by design: it serialises Connect and
-// Disconnect end-to-end (including the dial and the CONNACK round-trip) so
-// two concurrent Connect calls can never establish two live links sharing
-// one session state. It is never taken by the read/keep-alive loops or the
-// publish path. In practice the remaining critical sections do not nest:
-// the read loop signals a waiter (waitersMu) and then, separately, writes
-// a reply (sendMu); the publish path acquires quota, then an id, saves to
-// the store, registers a waiter, and only then writes. link.sendMu is a
-// leaf — nothing else is acquired while it is held. subsMu (the
-// subscription slice) is independent of all the above; the read loop
-// copies the matching handlers out from under it before invoking them.
-// liveMu (the set of links whose loops still run) is a leaf, taken under
-// connMu or alone. link.settleMu is held by the read loop while it settles
-// an outbound exchange (store, waiter, identifier, quota, one after the
+// link.settleMu is held by the read loop while it settles an outbound
+// exchange (store.mu, then waitersMu, ids.mu and quota.mu, one after the
 // other) and by teardownLink only around closing the link's stop channel.
+// A store call therefore delays a teardown — and a Disconnect, under
+// connMu — for as long as it runs.
+//
+// link.sendMu is held across one frame's Write and Flush, bounded by the
+// AckTimeout write deadline and an earlier ctx deadline; nothing else is
+// taken while it is held. teardownLink runs once per link (closeOnce):
+// settleMu, then waitersMu, then quota.mu, and the socket is closed last.
+// The publish path takes quota.mu, ids.mu, waitersMu, store.mu and sendMu
+// in that order, each released before the next. subsMu is released before
+// handlers run; liveMu is taken under connMu or alone.
 type TCPClient struct {
 	cfg     TCPConfig
 	logger  *slog.Logger
