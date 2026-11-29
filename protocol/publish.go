@@ -49,6 +49,20 @@ func (p *PublishPacket) Encode(w io.Writer) error {
 	if p.QoS == 0 && p.Dup {
 		return fmt.Errorf("%w: PUBLISH with DUP set at QoS 0", ErrProtocolViolation)
 	}
+	// A topic name carries no wildcard and is not empty ([MQTT-3.3.2-2],
+	// [MQTT-4.7.3-1]), except the empty topic of an MQTT 5.0 PUBLISH that
+	// uses a Topic Alias (§3.3.2.3.4). The Response Topic is a topic name
+	// as well ([MQTT-3.3.2-14]).
+	if p.Topic != "" || p.Version != V50 || p.Properties == nil || p.Properties.TopicAlias == nil {
+		if err := encodeTopicRule(ValidateTopicName, p.Topic, "PUBLISH topic"); err != nil {
+			return err
+		}
+	}
+	if p.Version == V50 && p.Properties != nil && p.Properties.ResponseTopic != "" {
+		if err := encodeTopicRule(ValidateTopicName, p.Properties.ResponseTopic, "PUBLISH response topic"); err != nil {
+			return err
+		}
+	}
 
 	header := byte(Publish) << 4
 	if p.Dup {

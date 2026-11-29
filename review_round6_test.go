@@ -4,9 +4,11 @@
 package mqtt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -731,3 +733,38 @@ func TestDisconnectFromHandlerReleasesConnect(t *testing.T) {
 		t.Fatal("the handler's Disconnect did not return when its ctx ended")
 	}
 }
+
+// TestReservedPacketTypeOn311 (MQ-P1-wire-07): packet type 15 does not
+// exist in MQTT 3.1.1 and ends the connection.
+func TestReservedPacketTypeOn311(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-type15")
+	cfg.ProtocolVersion = ProtocolV311
+	var logs bytes.Buffer
+	var logMu sync.Mutex
+	cfg.Logger = slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return logs.Write(p)
+	}), nil))
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	if err := b.InjectRawFrame([]byte{0xF0, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-c.ConnectionLost():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a 3.1.1 link survived packet type 15")
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	if !strings.Contains(logs.String(), "mqtt.tcp.reserved_packet_type") {
+		t.Fatalf("type 15 on 3.1.1 was not reported as a reserved packet type:\n%s", logs.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

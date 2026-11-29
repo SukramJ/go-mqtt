@@ -211,6 +211,13 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 		c.handleServerDisconnect(l, frame)
 		return false
 	case protocol.Auth:
+		if c.version == protocol.V311 {
+			// MQTT 3.1.1 has no AUTH: packet type 15 is reserved and
+			// forbidden there (3.1.1 §2.2.1).
+			c.logger.Warn("mqtt.tcp.reserved_packet_type", slog.Int("type", 15))
+			c.protocolError(l, protocol.MalformedPacketReason)
+			return false
+		}
 		// This client does not participate in enhanced authentication; a
 		// server-initiated AUTH is a protocol error here.
 		c.logger.Warn("mqtt.tcp.unexpected_auth")

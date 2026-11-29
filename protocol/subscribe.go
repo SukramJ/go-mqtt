@@ -92,6 +92,14 @@ func (p *SubscribePacket) Encode(w io.Writer) error {
 	}
 
 	for _, sub := range p.Subscriptions {
+		if err := encodeTopicRule(ValidateTopicFilter, sub.Filter, "SUBSCRIBE filter"); err != nil {
+			return err
+		}
+		if _, _, shared := splitShared(sub.Filter); shared && p.Version == V50 && sub.Options.NoLocal {
+			// [MQTT-3.8.3-4]: No Local on a Shared Subscription is a
+			// Protocol Error, which the broker answers with a DISCONNECT.
+			return fmt.Errorf("%w: No Local on a shared subscription", ErrProtocolViolation)
+		}
 		if err := appendString(&body, sub.Filter); err != nil {
 			return err
 		}
@@ -249,6 +257,9 @@ func (p *UnsubscribePacket) Encode(w io.Writer) error {
 	}
 
 	for _, filter := range p.Filters {
+		if err := encodeTopicRule(ValidateTopicFilter, filter, "UNSUBSCRIBE filter"); err != nil {
+			return err
+		}
 		if err := appendString(&body, filter); err != nil {
 			return err
 		}

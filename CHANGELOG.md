@@ -122,6 +122,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for them without holding the lock `Connect` takes, so a `Disconnect`
   called from a handler no longer blocks every later `Connect`.
   `Lifecycle.Stop` returns that error.
+- `protocol`: the PUBLISH, SUBSCRIBE, UNSUBSCRIBE and CONNECT (will)
+  encoders apply the topic rules and return `ErrProtocolViolation` for a
+  wildcard or empty topic name (an empty one is allowed on MQTT 5.0 with a
+  Topic Alias), a wildcard Response Topic, or a filter with `#` before its
+  last level; length, UTF-8 and U+0000 errors keep their sentinels.
+  `SubscribePacket.Encode` refuses No Local on a `$share/` filter on MQTT
+  5.0 ([MQTT-3.8.3-4]). The root package checked all of these already.
+- `protocol.MatchTopic` matches nothing for a filter with `#` before its
+  last level (before, everything below that level).
+- `protocol.ReadFrame` returns `io.ErrUnexpectedEOF` for a stream that ends
+  inside a frame, also before the body; `io.EOF` only for one that ends
+  between frames.
+- `NewClientTLSConfigWithCA`: a CERTIFICATE block that does not parse now
+  wraps `ErrInvalidCAFile` too.
+- MQTT 3.1.1: a packet of type 15 (reserved there) is logged as
+  `mqtt.tcp.reserved_packet_type` (before, `mqtt.tcp.unexpected_auth`); the
+  connection ends as before.
 - A QoS 1/2 `Publish` registers for its acknowledgement before it stores
   the message, so an acknowledgement that arrives early resolves it.
 

@@ -104,7 +104,15 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 	}
 
 	if p.Will != nil {
+		if err := encodeTopicRule(ValidateTopicName, p.Will.Topic, "will topic"); err != nil {
+			return err
+		}
 		if p.Version == V50 {
+			if p.Will.Properties != nil && p.Will.Properties.ResponseTopic != "" {
+				if err := encodeTopicRule(ValidateTopicName, p.Will.Properties.ResponseTopic, "will response topic"); err != nil {
+					return err
+				}
+			}
 			if err := p.Will.Properties.encode(&body, willBit); err != nil {
 				return err
 			}
