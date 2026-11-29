@@ -16,20 +16,25 @@
 //	            localhost/127.0.0.1/::1 (0644)
 //	server.key  server private key, PKCS#8 PEM (0600)
 //
-// gencert is idempotent: if all three files already exist AND the
-// server certificate still has more than certExpiryMargin of validity
-// left, it does nothing and exits 0, so `make e2e-certs` is safe to
-// run repeatedly (e.g. as an e2e-up dependency) without generating a
-// fresh, mutually distrusting CA/cert pair on every invocation. A
-// missing/unparsable/expired/soon-to-expire server certificate causes
-// the CA and server cert to be regenerated together as a pair (the
-// server cert is only valid against a CA generated in the same run).
+// gencert is idempotent: if all three files already exist, belong
+// together (the server certificate verifies against ca.pem and
+// server.key is its key) AND the server certificate still has more than
+// certExpiryMargin of validity left, it does nothing and exits 0, so
+// `make e2e-certs` is safe to run repeatedly (e.g. as an e2e-up
+// dependency) without generating a fresh, mutually distrusting CA/cert
+// pair on every invocation. Anything else — a missing, unparsable,
+// expired or soon-to-expire file, or a set that does not belong together
+// — regenerates all three (the server cert is only valid against a CA
+// generated in the same run). Each file is written under a temporary
+// name and renamed into place, so an interrupted run leaves no partly
+// written file.
 package main
 
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -82,7 +87,7 @@ func run(outDir string) error {
 	keyPath := filepath.Join(outDir, "server.key")
 
 	if filesExist(caPath, certPath, keyPath) {
-		fresh, reason := serverCertFresh(certPath)
+		fresh, reason := setFresh(caPath, certPath, keyPath)
 		if fresh {
 			slog.Info("e2e certs already present and valid, skipping generation", "dir", outDir)
 			return nil
@@ -109,13 +114,15 @@ func run(outDir string) error {
 		return fmt.Errorf("marshal server private key: %w", err)
 	}
 
-	if err := writePEM(caPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
+	// Key first: a run cut short between two renames leaves a set that
+	// setFresh rejects on the next run.
+	if err := writePEM(keyPath, "PRIVATE KEY", keyDER, 0o600); err != nil {
 		return err
 	}
 	if err := writePEM(certPath, "CERTIFICATE", serverDER, 0o644); err != nil {
 		return err
 	}
-	if err := writePEM(keyPath, "PRIVATE KEY", keyDER, 0o600); err != nil {
+	if err := writePEM(caPath, "CERTIFICATE", caCert.Raw, 0o644); err != nil {
 		return err
 	}
 
@@ -132,6 +139,36 @@ func filesExist(paths ...string) bool {
 		}
 	}
 	return true
+}
+
+// setFresh reports whether the three files form one usable set: the
+// server certificate is fresh (see serverCertFresh), verifies against
+// ca.pem for localhost, and server.key holds its private key. On a
+// negative result, reason explains why, for logging.
+func setFresh(caPath, certPath, keyPath string) (fresh bool, reason string) {
+	if fresh, reason := serverCertFresh(certPath); !fresh {
+		return false, reason
+	}
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return false, fmt.Sprintf("%s and %s do not belong together: %v", certPath, keyPath, err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return false, fmt.Sprintf("%s: parse certificate: %v", certPath, err)
+	}
+	caPEM, err := os.ReadFile(caPath) //nolint:gosec // path is this program's own fixed output location, not user input
+	if err != nil {
+		return false, fmt.Sprintf("read %s: %v", caPath, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return false, fmt.Sprintf("%s: no certificate found", caPath)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: "localhost"}); err != nil {
+		return false, fmt.Sprintf("%s does not verify against %s: %v", certPath, caPath, err)
+	}
+	return true, ""
 }
 
 // serverCertFresh reports whether the server certificate PEM at
@@ -249,13 +286,32 @@ func randSerial() (*big.Int, error) {
 }
 
 // writePEM PEM-encodes der under the given block type and writes it
-// to path. perm is caller-controlled: ca.pem/server.pem are
+// to path: to a fresh temporary file in the same directory first, then
+// renamed over path, so path is either the old file or the whole new
+// one and always carries perm (os.WriteFile applies perm only when it
+// creates the file). perm is caller-controlled: ca.pem/server.pem are
 // intentionally world-readable (0644) so a container bind-mounting
 // e2e/testdata can read them regardless of the uid it runs as, while
 // server.key is written 0600.
 func writePEM(path, blockType string, der []byte, perm os.FileMode) error {
 	block := &pem.Block{Type: blockType, Bytes: der}
-	if err := os.WriteFile(path, pem.EncodeToMemory(block), perm); err != nil { //nolint:gosec // perm is an explicit, intentional argument at each call site
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("write %q: %w", path, err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // a no-op once renamed
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write %q: %w", path, err)
+	}
+	if _, err := tmp.Write(pem.EncodeToMemory(block)); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write %q: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write %q: %w", path, err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("write %q: %w", path, err)
 	}
 	return nil

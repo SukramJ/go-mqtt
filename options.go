@@ -89,8 +89,9 @@ const (
 )
 
 // SubscribeOption sets an MQTT 5.0 subscription option on a single
-// [Subscriber.Subscribe] call. Options have no effect on an MQTT 3.1.1
-// link (that dialect carries only QoS in the options byte).
+// [Subscriber.Subscribe] call. Options other than [WithSubscriptionID]
+// have no effect on an MQTT 3.1.1 link (that dialect carries only QoS in
+// the options byte); [WithSubscriptionID] is refused there.
 type SubscribeOption func(*subscribeOptions)
 
 // subscribeOptions accumulates the MQTT 5.0 subscription options selected
@@ -111,7 +112,8 @@ func WithNoLocal() SubscribeOption {
 
 // WithRetainAsPublished sets the MQTT 5.0 Retain As Published option: the
 // broker keeps the original PUBLISH retain flag instead of clearing it
-// when forwarding to this subscription.
+// when forwarding to this subscription, so [Message.Retain] no longer
+// tells a retained replay from a live retained publish.
 func WithRetainAsPublished() SubscribeOption {
 	return func(o *subscribeOptions) { o.retainAsPublished = true }
 }
@@ -128,7 +130,9 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 //
 // It exists because without it a client cannot tell which of its own
 // subscriptions a delivered message arrived for, and that is not academic:
-// a broker sends one copy of a PUBLISH per matching subscription (§3.3.4),
+// a broker may send one copy of a PUBLISH per matching subscription
+// (§3.3.4: one copy is required, [MQTT-3.3.4-2], further copies are
+// allowed; Mosquitto 2.1.2 sends one per subscription on both dialects),
 // so a client holding two overlapping filters receives two copies and — if
 // it decides delivery by re-matching the topic against every filter it
 // holds — invokes every matching handler for each copy. Two overlapping
@@ -144,10 +148,13 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 // a broker fan-out the client can attribute and one it can only guess at.
 //
 // The value must be in 1..268435455; zero means "no identifier" and is the
-// default. MQTT 3.1.1 carries no property block, so this option has no
-// effect there and the re-matching behaviour is all a v3.1.1 link has —
-// which is why a client that must be correct on both dialects cannot rely
-// on identifiers alone.
+// default. Subscribe refuses the option, with an error wrapping
+// protocol.ErrProtocolViolation, for a value out of range, on an MQTT 3.1.1
+// link (which carries no property block, so re-matching is all it has), and
+// when the broker advertised Subscription Identifiers as unavailable. It is
+// refused rather than dropped because a caller who believes its deliveries
+// are attributable while the client re-matches topics has the failure this
+// option exists to prevent, invisibly.
 func WithSubscriptionID(id uint32) SubscribeOption {
 	return func(o *subscribeOptions) { o.subscriptionID = id }
 }
@@ -168,7 +175,7 @@ type SubscribeResult struct {
 // 3.1.1 link they carry their protocol defaults.
 type ConnectResult struct {
 	// SessionPresent reports whether the broker resumed an existing
-	// session (§3.2.2.1.1).
+	// session (5.0 §3.2.2.1.1, 3.1.1 §3.2.2.2).
 	SessionPresent bool
 	// ReasonCode is the CONNACK reason code (Success on a normal accept).
 	ReasonCode ReasonCode

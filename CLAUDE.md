@@ -76,12 +76,13 @@ protocol/publish.go      PUBLISH (encode+decode), AckPacket (PUBACK/PUBREC/PUBRE
 protocol/subscribe.go    SUBSCRIBE/UNSUBSCRIBE (encode only), SUBACK/UNSUBACK (decode only)
 protocol/control.go      PINGREQ/PINGRESP, DISCONNECT (encode+decode), AUTH (decode only)
 protocol/topic.go        MatchTopic, ValidateTopicName, ValidateTopicFilter
-protocol/fuzz_test.go    native go test Fuzz targets (FuzzReadFrame, FuzzDecodeProperties, FuzzPublishRoundTrip, FuzzPropertiesRoundTrip, FuzzTopicMatch)
+protocol/fuzz_test.go    native go test Fuzz targets (FuzzReadFrame, FuzzDecodeProperties, FuzzPublishRoundTrip, FuzzPublishDecodeRoundTrip, FuzzPropertiesRoundTrip, FuzzPublishContentErrorContract, FuzzTopicMatch); FuzzMatchTopicWalk is in protocol/limits_test.go
+fuzz_client_test.go      root Fuzz targets: the client read loop over hostile frames (FuzzClientReadLoop, FuzzClientFrameSequence; FuzzClientBrokerStream, FuzzClientConnack open a socket and run only in `make fuzz`)
 e2e/                     env-gated scenario tests against real mosquitto + EMQX brokers over Docker; no build tag (always compiled)
 e2e/gencert/             standalone `go run` program generating the e2e CA + server TLS cert
 *_test.go                colocated tests (root + protocol), incl. review_round*_test.go (adversarial-review regressions)
 .github/workflows/       ci.yml (lint, test matrix, fuzz-smoke, e2e), codeql.yml, release-on-tag.yml, dependabot-auto-merge.yml
-.githooks/               pre-commit hook blocking direct commits on main/master
+.githooks/               pre-commit hook: blocks direct commits on main/master, formats, vets, builds, lints and tests the staged packages
 ```
 
 ## Core Components
@@ -115,12 +116,11 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   (`conn`, `r`/`w`, `sendMu`+scratch buffer, `stop`, `aliases`) that
   `Connect` builds fresh and swaps in atomically — `readLoop`/
   `keepAliveLoop` each hold their own `*link` pointer, so there is no
-  shared nil-able field for a reconnect to race against (see the lock
-  ordering comment on `TCPClient` before touching any of `connMu` /
-  `link.settleMu` / `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` /
-  `link.sendMu`;
-  `connMu` is outermost and serialises Connect and Disconnect's teardown;
-  Disconnect waits for the loops after releasing it).
+  shared nil-able field for a reconnect to race against (see the
+  lock-order comment on `TCPClient` before touching any lock: `connMu`
+  and `link.settleMu` are the only nesting locks; `connMu` is outermost
+  and held across the dial, the CONNACK, the replay and Disconnect's
+  write; Disconnect waits for the loops after releasing it).
   `writeFrame` encodes a whole packet into `link.buf` under `sendMu`
   before a single `Write`+`Flush` bounded by an `AckTimeout` write
   deadline, so a partial encode can never leave a truncated frame on
@@ -129,7 +129,7 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   truncated frame). The caller's ctx bounds it too (`writeFrameCtx`:
   the `sendMu` wait ends with the ctx, an earlier ctx deadline is the
   write deadline, a cancel cuts the write and tears the link down);
-  Connect's session replay runs under the dial ctx (DialTimeout). Ack waiters are typed by acknowledgement class
+  Connect's session replay runs under Connect's ctx, each frame within AckTimeout. Ack waiters are typed by acknowledgement class
   (`ackClass`), and `quota`/`idAllocator` releases are
   generation-checked so a goroutine stalled across a reconnect cannot
   corrupt the new session's accounting. Malformed inbound acks
@@ -167,8 +167,9 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     for replay; `avail` never grows past the ceiling.
   - **Inbound topic aliases**: resolved per-connection
     (`link.aliases`) against `TCPConfig.TopicAliasMaximum`; an invalid
-    alias closes the connection with reason `0x94` (outbound aliasing
-    is out of scope).
+    alias closes the connection with the reason §3.3.4 assigns: `0x94`
+    for an alias of 0 or above the maximum, `0x82` for an alias with no
+    mapping (outbound aliasing is out of scope).
   - **PINGRESP watchdog** in `keepAliveLoop` (`pump.go`) detects
     half-open sockets: `pingTimeoutThreshold = 2` consecutive
     unanswered PINGREQs before declaring the connection lost — rides
@@ -251,7 +252,7 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
 Defined in the `Makefile` (`make help` lists them):
 
 ```sh
-make test          # CGO_ENABLED=1 go test -race -count=1 -timeout=60s ./...
+make test          # CGO_ENABLED=1 go test -race -count=1 -timeout=120s ./...
 make test-cover    # tests + coverage report (coverage.out)
 make cover-check   # per-package coverage gate (COVER_MIN=90 by default); NOT part of `check`
 make vet           # go vet ./...
@@ -261,12 +262,13 @@ make lint          # golangci-lint run ./...
 make vuln          # govulncheck ./...
 make tidy          # go mod tidy
 make check         # vet + fmt-check + lint + test — the pre-commit/pre-push gate
-make fuzz-smoke    # 10s per ./protocol Fuzz target (CI smoke gate)
-make fuzz          # FUZZTIME per ./protocol Fuzz target (default 5m; local/periodic)
-make e2e-certs     # generate the e2e CA + server TLS cert (idempotent unless expired/expiring soon, gitignored output)
+make fuzz-smoke    # 10s per in-process Fuzz target of every package (CI smoke gate; socket targets only in `make fuzz`)
+make fuzz          # FUZZTIME per Fuzz target of every package (default 5m; local/periodic)
+                   # both minimise a new input for at most FUZZ_MINIMIZE (default 5s, Go's own default is 60s)
+make e2e-certs     # generate the e2e CA + server TLS cert (idempotent unless expired, expiring soon or not belonging together; gitignored output)
 make e2e-up        # start the e2e mosquitto (plain/TLS/password listeners) + EMQX containers
 make e2e-down      # stop and remove them
-make test-e2e      # run ./e2e against the containers started by e2e-up (env-var gated, auto-skips without a broker)
+make test-e2e      # run ./e2e against the containers started by e2e-up (sets MQTT_E2E_REQUIRE=1: a missing broker fails, not skips)
 make setup         # install gofumpt/goimports/golangci-lint/govulncheck + git hooks
 make clean         # remove coverage.out and generated e2e assets (certs, passwd)
 ```
@@ -274,9 +276,10 @@ make clean         # remove coverage.out and generated e2e assets (certs, passwd
 There is no `build`/`run`/`release` target — this module compiles as a
 library only, and `go build ./...` (which CI's `test` job exercises
 implicitly via `go test`) is the only "does it compile" check that
-applies. `cover-check`, `fuzz`/`fuzz-smoke` and `test-e2e` are
+applies. `cover-check`, `vuln`, `fuzz`/`fuzz-smoke` and `test-e2e` are
 deliberately **not** part of `check` (so iterative work isn't blocked
-mid-change) but all run in CI and should be green before a release.
+mid-change); CI runs `cover-check`, `vuln`, `fuzz-smoke` and `test-e2e`
+(not `make fuzz`), and they should be green before a release.
 
 Run a single package's tests directly, e.g. `go test ./protocol/...`.
 
@@ -285,9 +288,11 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
 - **`protocol`** tests are pure unit tests against encoded byte
   sequences (encode/decode round-trips for every packet type x both
   versions, a property-ID x packet-type matrix, malformed-input
-  tables) — no network involved. Native Go fuzzing
-  (`protocol/fuzz_test.go`) targets `ReadFrame`, property decoding,
-  PUBLISH/property round-trips and topic matching; seed corpora are
+  tables) — no network involved. Native Go fuzz targets in
+  `protocol/fuzz_test.go`, `protocol/limits_test.go` and
+  `fuzz_client_test.go` (the client read loop over hostile frames) cover
+  `ReadFrame`, property decoding, PUBLISH/property round-trips, the
+  PUBLISH content-error contract and topic matching; seed corpora are
   committed under `protocol/testdata/fuzz/`.
 - **Root package** tests spin up an in-process scripted mock broker:
   `mock_broker_test.go` (a `_test.go` file, so neither it nor `testing`
@@ -303,7 +308,7 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   `InjectTCPReset` (simulated abrupt TCP close), and
   `DropPings`/`DropNextPings` (half-open socket simulation exercising
   the PINGRESP watchdog). `review_round*_test.go` (root and
-  `protocol/`, currently rounds 1-4) are regression tests for confirmed
+  `protocol/`, currently rounds 1-8) are regression tests for confirmed
   adversarial-review findings — read them before touching the code
   paths they cover.
 - **E2E** (`e2e/`, no build tag — always compiled and vetted/linted,
@@ -311,7 +316,8 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   EMQX brokers over Docker, gated by `MQTT_E2E_MOSQUITTO`/
   `MQTT_E2E_MOSQUITTO_TLS`/`MQTT_E2E_MOSQUITTO_AUTH`/`MQTT_E2E_EMQX`/
   `MQTT_E2E_CERTS_DIR` plus a 2s dial probe, `t.Skip`-ping when no
-  broker is reachable. Covers both protocol versions, TLS (pinned CA),
+  broker is reachable — except under `MQTT_E2E_REQUIRE=1`, which only
+  `make test-e2e` sets, where that is a failure. Covers both protocol versions, TLS (pinned CA),
   password auth, QoS 0/1/2, retained replay, LWT (incl. v5 will
   properties) after a hard socket kill, session resumption across a
   simulated broker "restart" (an in-test TCP proxy that drops and
@@ -359,16 +365,18 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   `feat(protocol)!: ...`, `fix(client): ...`, `chore(deps): ...`; a
   trailing `!` (or a `BREAKING CHANGE:` footer) marks an API- or
   behavior-breaking commit.
-- **CI** (`.github/workflows/ci.yml`) runs four jobs: `lint` (go vet +
+- **CI** (`.github/workflows/ci.yml`) runs six jobs: `lint` (go vet +
   gofumpt check + golangci-lint), `test` (matrix across
-  ubuntu/macos/windows with the race detector), `fuzz-smoke` (10s per
-  `./protocol` Fuzz target, ubuntu), `e2e` (ubuntu-only — macOS/Windows
+  ubuntu/macos/windows with the race detector), `cover-check`, `vuln`,
+  `fuzz-smoke` (10s per in-process Fuzz target of every package,
+  ubuntu), `e2e` (ubuntu-only — macOS/Windows
   runners have no Docker — starts mosquitto + EMQX via `make e2e-up`,
   which blocks until both brokers log readiness, runs `make test-e2e`,
   unconditionally dumps container logs). A separate `codeql.yml` runs
   CodeQL SAST on push/PR/weekly schedule; `dependabot-auto-merge.yml`
-  auto-merges non-major Dependabot PRs; `release-on-tag.yml` creates a
-  GitHub Release for every pushed tag with the matching `CHANGELOG.md`
+  auto-merges patch and minor Dependabot updates except family modules;
+  `release-on-tag.yml` runs for `v*` tags on a commit on `main` only and
+  creates the GitHub Release with `gh`, the matching `CHANGELOG.md`
   section as its body (and fails if that section is missing) — a
   library release ships notes only, no binaries.
 
@@ -403,9 +411,7 @@ discussion, they were explicitly scoped out:
 
 This module has **eight** consumers (verified against each repository's
 `go.mod` on `origin/main`, not from memory — re-check it the same way
-before trusting this list). As of 2026-10-27 seven pin v1.7.0;
-`go-hamqtt` still pins v1.6.0, which is fine because v1.7.0 is purely
-additive:
+before trusting this list). As of 2026-11-29 all eight pin v1.8.0:
 
 - `openccu-loom` — the project this client was originally written for
   and later carved out of; it consumes the extracted module too.

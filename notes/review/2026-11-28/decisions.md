@@ -134,3 +134,15 @@ owner took the recommendation in all four. Held rows are named by ID only.
 | 37 | Scope of the MQ-P2-peer-50 fix | **The topic is included**: the verifier's fix with its three conditions, reason code 0x80 for every case; coordinator |
 | 38 | MQ-P2-peer-03 | **Decision 31's stall rule amended**: a stall is judged only while the read loop makes progress and no handler runs; coordinator |
 | 39 | Scope of the phase-2 fix wave | **Every confirmed row in groups A–E** of `held/phase-2-verify.md`; the phase-3 rows stay in phase 3; nothing to the `/v2` ledger |
+
+## 2026-11-29, go-mqtt phase 3
+
+One wizard after the phase-3 verification (`phase-3-verify.md`); the owner
+took the recommendation in all four.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 40 | MQ-P3-peer-104 | **Follow §3.3.4 in v1**: DISCONNECT 0x94 for alias 0 or above the maximum, 0x82 for an alias with no mapping; the pinning test flips, `CLAUDE.md` and `CHANGELOG.md` follow; coordinator |
+| 41 | MQ-P3-doc-51, -doc-50 | **Now, in the phase-3 fix wave**: a `### Security` section in the Unreleased part of `CHANGELOG.md` (with the verifier's two corrections), `SECURITY.md` (supported: latest release only; no response-time promise) and a README "Security" section; supersedes the phase-0 behaviour-only wording rule for Unreleased |
+| 42 | MQ-P3-api-17 | **Docs now, refusal to the `/v2` ledger**: the per-option 3.1.1 behaviour goes into the godoc (doc-57's text); refusing `WithNoLocal` and the other 5.0-only options on 3.1.1 is a phase-4 ledger row |
+| 43 | Additive API of phase 3 (api-16, api-17's `ProtocolVersion()` accessor, peer-19) | **Phase 4's API pass**, together with api-18 and the `/v2` ledger, so the surface is decided once |

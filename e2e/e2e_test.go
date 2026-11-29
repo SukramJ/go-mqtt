@@ -38,7 +38,21 @@ const (
 	envMosquittoAuth = "MQTT_E2E_MOSQUITTO_AUTH" // tcp://host:1884, username/password
 	envEMQX          = "MQTT_E2E_EMQX"           // tcp://host:2883, anonymous
 	envCertsDir      = "MQTT_E2E_CERTS_DIR"      // dir holding ca.pem/server.pem/server.key
+	// envRequire set to "1" (only `make test-e2e` sets it) turns every
+	// "no broker" skip into a failure: under the target that exists to run
+	// these scenarios, a broker that is down or on another port must not
+	// pass as 32 skips (MQ-P3-test-02).
+	envRequire = "MQTT_E2E_REQUIRE"
 )
+
+// skipUnlessRequired skips the test, or fails it when envRequire is "1".
+func skipUnlessRequired(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv(envRequire) == "1" {
+		t.Fatalf(format+" (%s=1: a broker is required)", append(args, envRequire)...)
+	}
+	t.Skipf(format, args...)
+}
 
 // mosquittoAuthUser / mosquittoAuthPass are the credentials `make e2e-up`
 // provisions on the MQTT_E2E_MOSQUITTO_AUTH listener via mosquitto_passwd
@@ -105,21 +119,22 @@ func dialHost(u *url.URL) string {
 // the test (cleanly, so it counts as skipped rather than failed) when the
 // variable is unset or a short TCP dial against the address fails. The
 // latter catches a stale/never-started broker without hanging the whole
-// suite on a connect timeout.
+// suite on a connect timeout. Under MQTT_E2E_REQUIRE=1 each of these is
+// a failure instead.
 func brokerURL(t *testing.T, envVar string) string {
 	t.Helper()
 	raw := os.Getenv(envVar)
 	if raw == "" {
-		t.Skipf("%s not set, skipping", envVar)
+		skipUnlessRequired(t, "%s not set, skipping", envVar)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		t.Skipf("%s=%q is not a valid URL: %v", envVar, raw, err)
+		skipUnlessRequired(t, "%s=%q is not a valid URL: %v", envVar, raw, err)
 	}
 	host := dialHost(u)
 	conn, err := net.DialTimeout("tcp", host, dialProbeTimeout)
 	if err != nil {
-		t.Skipf("%s: broker not reachable at %s: %v", envVar, host, err)
+		skipUnlessRequired(t, "%s: broker not reachable at %s: %v", envVar, host, err)
 	}
 	_ = conn.Close()
 	return raw

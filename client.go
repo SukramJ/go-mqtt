@@ -75,8 +75,11 @@ type Message struct {
 	// QoS is the delivery quality of service of this message.
 	QoS QoS
 	// Retain is the PUBLISH retain bit (§3.3.1.3): true when the broker
-	// re-delivered this as the retained message for the filter on
-	// (re)subscribe rather than as a live publish. See [MessageHandler].
+	// delivered this as a retained message on (re)subscribe rather than as
+	// a live publish — except on a subscription with
+	// [WithRetainAsPublished], where the broker keeps the publisher's flag
+	// ([MQTT-3.3.1-13]) and a live retained publish is true as well. See
+	// [MessageHandler].
 	Retain bool
 	// Dup is the PUBLISH duplicate-delivery flag (§3.3.1.1).
 	Dup bool
@@ -94,8 +97,10 @@ type Message struct {
 	// property (0x02), zero when absent.
 	MessageExpirySeconds uint32
 	// PayloadFormatUTF8 reports the MQTT 5.0 Payload Format Indicator
-	// property (0x01): true when the publisher declared the payload a
-	// UTF-8 string.
+	// property (0x01): true when the publisher declared the payload a UTF-8
+	// string. It is the publisher's declaration, passed on by the broker; the
+	// client does not check the payload against it, so a handler must not
+	// assume Payload is well-formed UTF-8 when it is true.
 	PayloadFormatUTF8 bool
 	// SubscriptionIdentifiers holds the MQTT 5.0 Subscription Identifier
 	// property values (0x0B) the broker attached, one per matching
@@ -133,11 +138,17 @@ type Message struct {
 // reconnect the same handler can run again, concurrently, for the new
 // connection's messages, and a handler that never returns keeps its
 // goroutine for good.
-// The *Message and its slices are owned by the caller for the duration of
-// the call only; a handler that retains them past return must copy.
+// Every handler a message reaches is called with the same *Message, one
+// after the other: treat it and its slices as read-only. A handler that
+// changes a field changes it for the handlers called after it; copy the
+// Message (and any slice you change) first. The *Message and its slices
+// belong to the client for the duration of the call only; a handler that
+// keeps them past return must copy them.
 //
 // A handler that panics does not end the process: [TCPClient] recovers
-// the panic, logs `mqtt.handler_panic` with the stack, acknowledges the
+// the panic, logs `mqtt.handler_panic` (with the stack for the first ten
+// panics of a client, after that once per thousand with a count),
+// acknowledges the
 // message as if the handler had returned, and goes on delivering. A
 // consumer that wants a panic to be fatal recovers and exits itself.
 type MessageHandler func(msg *Message)
@@ -159,6 +170,9 @@ type Publisher interface {
 	// a caller publishing out of a reused scratch buffer would otherwise
 	// corrupt the replayed message's bytes under its original packet
 	// identifier, a wrong-payload delivery no acknowledgement can catch.
+	//
+	// An error after the message was sent can leave its delivery open; see
+	// [TCPClient.Publish].
 	Publish(ctx context.Context, topic string, payload []byte, qos QoS, retain bool, opts ...PublishOption) error
 }
 

@@ -22,6 +22,16 @@ import (
 // Each acknowledgement wait is bounded by ctx and the configured
 // AckTimeout.
 //
+// An error does not always mean the message was not delivered. ErrAckTimeout,
+// ErrConnectionLost and the ctx's error can come after the PUBLISH was
+// written: the broker may have it and deliver it, and a QoS 1/2 message
+// stays stored and is resent (DUP) when a later connect of this client
+// resumes the session. Retrying after one of these can deliver the message
+// twice. The other errors — validation errors (protocol.ErrProtocolViolation,
+// protocol.ErrStringTooLong), ErrNotConnected, ErrPacketTooLarge,
+// ErrPacketIDExhausted and a *ReasonError — mean the broker did not take the
+// message.
+//
 // payload (and any option-supplied byte slice) may be reused once Publish
 // returns: a QoS>0 message the client must keep for session replay is
 // stored as a private copy. See [Publisher.Publish].
@@ -405,7 +415,8 @@ type frameEncoder interface {
 // *ReasonError for a failure reason code. The identifier is freed once the
 // acknowledgement has arrived or the connection has ended — also when the
 // caller gives up first, in which case the abandoned waiter holds it until
-// then ([MQTT-2.2.1-3]; see [TCPClient.abandonWaiter]). Every release is
+// then ([MQTT-2.2.1-3]; 3.1.1 [MQTT-2.3.1-3]; see
+// [TCPClient.abandonWaiter]). Every release is
 // generation-checked, so a session reset in between — which already freed
 // it, possibly to a new owner — turns the release into a no-op. These
 // requests are never replayed, so they hold no session state across a

@@ -5,6 +5,7 @@ package protocol
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"reflect"
@@ -50,7 +51,7 @@ func connackV5Body(tb testing.TB) []byte {
 	tb.Helper()
 	var buf bytes.Buffer
 	// Session Present stays 0: pairing it with a failure reason code is a
-	// [MQTT-3.2.2-4] violation the decoder rejects, which would make this a
+	// [MQTT-3.2.2-6] violation the decoder rejects, which would make this a
 	// seed that never reaches the property block.
 	buf.WriteByte(0x00)
 	buf.WriteByte(byte(BadUserNameOrPassword))
@@ -491,6 +492,137 @@ func FuzzPropertiesRoundTrip(f *testing.F) {
 			}
 		}
 	})
+}
+
+// FuzzPublishContentErrorContract pins DecodePublish's contract for a
+// content failure (MQ-P3-test-07): on V50 a *PublishContentError comes
+// with a non-nil packet whose QoS, packet identifier and Topic Alias are
+// the ones on the wire, and it matches ErrMalformedPacket; any other
+// error comes with a nil packet; on V311 no failure is a content error.
+// The receiver relies on those fields to refuse the one message with the
+// right acknowledgement and keep its alias table right.
+func FuzzPublishContentErrorContract(f *testing.F) {
+	// Ill-formed UTF-8 in a User Property, at QoS 1 with a Topic Alias.
+	f.Add(true, byte(0x32), []byte{0x00, 0x03, 'a', '/', 'b', 0x00, 0x09, 0x0B, 0x23, 0x00, 0x05, 0x26, 0x00, 0x01, 'k', 0x00, 0x02, 0xC3, 0x28})
+	// U+0000 in the topic at QoS 2.
+	f.Add(true, byte(0x34), []byte{0x00, 0x03, 'a', 0x00, 'b', 0x00, 0x07, 0x00})
+	// A wildcard in the topic with a Topic Alias, QoS 0.
+	f.Add(true, byte(0x30), []byte{0x00, 0x03, 'a', '/', '+', 0x03, 0x23, 0x00, 0x02, 'x'})
+	// Payload Format Indicator above 1.
+	f.Add(true, byte(0x30), []byte{0x00, 0x01, 'a', 0x02, 0x01, 0x02})
+	// The same wildcard topic on V311.
+	f.Add(false, byte(0x32), []byte{0x00, 0x03, 'a', '/', '#', 0x00, 0x01})
+	f.Fuzz(func(t *testing.T, v5 bool, header byte, body []byte) {
+		v := V311
+		if v5 {
+			v = V50
+		}
+		header = byte(Publish)<<4 | header&0x0F
+		p, err := DecodePublish(v, header, body)
+		var ce *PublishContentError
+		switch {
+		case err == nil:
+			if p == nil {
+				t.Fatal("nil packet without an error")
+			}
+		case errors.As(err, &ce):
+			if v != V50 {
+				t.Fatalf("content error %v on %v; every 3.1.1 failure is a plain error", err, v)
+			}
+			if p == nil {
+				t.Fatalf("content error %v with a nil packet", err)
+			}
+			if !errors.Is(err, ErrMalformedPacket) {
+				t.Fatalf("content error %v does not match ErrMalformedPacket", err)
+			}
+			qos := (header >> 1) & 3
+			if p.QoS != qos {
+				t.Fatalf("QoS %d, wire %d", p.QoS, qos)
+			}
+			n := 2 + int(binary.BigEndian.Uint16(body))
+			if qos > 0 {
+				if id := binary.BigEndian.Uint16(body[n:]); id != p.PacketID {
+					t.Fatalf("PacketID %d, wire %d", p.PacketID, id)
+				}
+				n += 2
+			}
+			wire, ok := fuzzWireTopicAlias(body[n:])
+			if !ok {
+				t.Fatalf("content error %v on a property block the lenient walk cannot read", err)
+			}
+			var got *uint16
+			if p.Properties != nil {
+				got = p.Properties.TopicAlias
+			}
+			if (got == nil) != (wire == nil) || (got != nil && *got != *wire) {
+				t.Fatalf("Topic Alias %v, wire %v", got, wire)
+			}
+		default:
+			if p != nil {
+				t.Fatalf("plain error %v with a non-nil packet", err)
+			}
+		}
+	})
+}
+
+// fuzzWireTopicAlias walks a V50 PUBLISH property block (length varint
+// first) by width alone, without checking any value, and returns the
+// Topic Alias it carries (nil when none). ok is false when the block is
+// not structurally readable.
+func fuzzWireTopicAlias(b []byte) (alias *uint16, ok bool) {
+	size, n := binary.Uvarint(b)
+	if n <= 0 || n > 4 || uint64(len(b)-n) < size {
+		return nil, false
+	}
+	b = b[n : n+int(size)]
+	field := func(w int) bool {
+		if len(b) < w {
+			return false
+		}
+		b = b[w:]
+		return true
+	}
+	lenPrefixed := func() bool {
+		if len(b) < 2 {
+			return false
+		}
+		return field(2 + int(binary.BigEndian.Uint16(b)))
+	}
+	for len(b) > 0 {
+		id := b[0]
+		b = b[1:]
+		switch id {
+		case 0x01, 0x17, 0x19, 0x24, 0x25, 0x28, 0x29, 0x2A:
+			ok = field(1)
+		case 0x13, 0x21, 0x22:
+			ok = field(2)
+		case 0x23:
+			if len(b) >= 2 {
+				a := binary.BigEndian.Uint16(b)
+				alias = &a
+			}
+			ok = field(2)
+		case 0x02, 0x11, 0x18, 0x27:
+			ok = field(4)
+		case 0x0B:
+			_, m := binary.Uvarint(b)
+			ok = m > 0 && field(m)
+		case 0x03, 0x08, 0x09, 0x12, 0x15, 0x16, 0x1A, 0x1C, 0x1F:
+			ok = lenPrefixed()
+		case 0x26:
+			// A User Property is two length-prefixed strings in a row.
+			ok = lenPrefixed()
+			if ok {
+				ok = lenPrefixed()
+			}
+		default:
+			ok = false
+		}
+		if !ok {
+			return nil, false
+		}
+	}
+	return alias, true
 }
 
 // FuzzTopicMatch drives MatchTopic with arbitrary filter/topic pairs.

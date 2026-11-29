@@ -21,9 +21,10 @@ type UserProperty struct {
 // or decodes. Numeric properties use pointers because zero is a
 // meaningful value distinct from "absent"; string and binary properties
 // treat their zero value (empty) as absent. Which properties are legal on
-// which control packet is decided solely by [propertySpec]; a caller that
-// populates a field illegal for the packet being encoded gets an
-// [ErrProtocolViolation] from [Properties.encode].
+// which control packet is decided solely by the codec's allow-table
+// (propertySpec in properties.go); a caller that populates a field illegal
+// for the packet being encoded gets an [ErrProtocolViolation] from the
+// packet's Encode.
 type Properties struct {
 	PayloadFormat           *byte          // 0x01 Payload Format Indicator
 	MessageExpiryInterval   *uint32        // 0x02 Message Expiry Interval
@@ -533,6 +534,13 @@ func readPropUint16(c *cursor, id byte) (uint16, error) {
 		return 0, err
 	}
 	if why := propertyValueViolation(id, uint32(v)); why != "" {
+		if id == 0x23 {
+			// A Topic Alias of 0 is a Protocol Error with its own reason
+			// code, 0x94 (§3.3.4, Topic Alias rule 1): it wraps
+			// ErrProtocolViolation as well, so a receiver can tell it
+			// from other malformed values.
+			return 0, fmt.Errorf("%w: %w: property 0x%02X %s", ErrMalformedPacket, ErrProtocolViolation, id, why)
+		}
 		return 0, fmt.Errorf("%w: property 0x%02X %s", ErrMalformedPacket, id, why)
 	}
 	return v, nil

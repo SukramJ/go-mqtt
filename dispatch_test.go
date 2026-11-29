@@ -245,7 +245,9 @@ func TestInboundAuthTriggersProtocolErrorAndDrop(t *testing.T) {
 // TestSubscriptionIDsAttributeTheBrokersFanOut is the measured reason
 // [WithSubscriptionID] exists.
 //
-// A broker sends one copy of a PUBLISH per matching subscription (§3.3.4).
+// A broker may send one copy of a PUBLISH per matching subscription
+// (§3.3.4: one copy is required, [MQTT-3.3.4-2], further copies are
+// allowed; Mosquitto 2.1.2 sends one per subscription on both dialects).
 // Deciding delivery by re-matching each copy's topic against every filter
 // the client holds therefore multiplies: two overlapping filters, two
 // copies, both handlers on each copy — a handler runs twice per published

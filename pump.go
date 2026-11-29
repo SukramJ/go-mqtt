@@ -23,7 +23,9 @@ import (
 // out a single delayed or dropped PINGRESP — a GC pause, a scheduler stall
 // on a CPU-throttled host, a momentary network blip — without a spurious
 // ping_timeout + reconnect, while still catching a genuinely half-open
-// socket within 2×pingInterval.
+// socket within 2×pingInterval (§3.1.2.10: the client SHOULD close after a
+// reasonable time without PINGRESP; two intervals is this client's
+// reasonable time).
 const pingTimeoutThreshold = 2
 
 // peerNoiseBurst and peerNoiseEvery bound the warnings for repeatable peer
@@ -221,16 +223,18 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 			c.protocolError(l, protocol.MalformedPacketReason)
 			return false
 		}
-		// This client does not participate in enhanced authentication; a
-		// server-initiated AUTH is a protocol error here.
+		// This client does not participate in enhanced authentication and
+		// sends no Authentication Method, so a server AUTH breaks
+		// [MQTT-4.12.0-6]: a Protocol Error (§4.13.1).
 		c.logger.Warn("mqtt.tcp.unexpected_auth")
 		c.protocolError(l, protocol.ProtocolErrorReason)
 		return false
 	default:
 		// CONNECT/CONNACK/SUBSCRIBE/UNSUBSCRIBE/PINGREQ are client→server
 		// only, and a CONNACK is additionally forbidden after the first one
-		// ([MQTT-3.2.0-1]). Receiving any of them is a §4.13 Protocol Error,
-		// not a frame to log and read past: the peer's state machine is
+		// (5.0 [MQTT-3.2.0-2]; 3.1.1 has no numbered statement). Receiving
+		// any of them is a Protocol Error (5.0 §4.13; 3.1.1 §4.8,
+		// [MQTT-4.8.0-1]), not a frame to log and read past: the peer's state machine is
 		// desynchronised from ours, so every subsequent frame it sends is
 		// suspect. Tear the connection down with 0x82 like every other
 		// protocol violation in this file. (Reserved/unknown packet types
@@ -253,6 +257,14 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	if errors.As(err, &content) && pub != nil {
 		return c.refusePublish(l, pub, content)
 	}
+	if err != nil && errors.Is(err, protocol.ErrProtocolViolation) && errors.Is(err, protocol.ErrMalformedPacket) {
+		// A Topic Alias of 0 is a Protocol Error with its own reason code
+		// (§3.3.4, Topic Alias rule 1): DISCONNECT 0x94, not 0x81. The
+		// decoder marks it with both sentinels (see protocol.DecodePublish).
+		c.logger.Warn("mqtt.tcp.topic_alias_invalid", slog.Uint64("alias", 0))
+		c.protocolError(l, protocol.TopicAliasInvalid)
+		return false
+	}
 	if err != nil {
 		// A Malformed Packet is fatal (§4.13.1): close the connection with
 		// reason 0x81 rather than logging and reading on. Swallowing it would
@@ -266,9 +278,9 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	}
 
 	aliasOnly := pub.Topic == ""
-	topic, ok := c.resolveTopicAlias(l, pub)
-	if !ok {
-		c.protocolError(l, protocol.TopicAliasInvalid)
+	topic, rc := c.resolveTopicAlias(l, pub)
+	if rc != 0 {
+		c.protocolError(l, rc)
 		return false
 	}
 	if aliasOnly && protocol.ValidateTopicName(topic) != nil {
@@ -312,12 +324,13 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 //
 // The topic-alias table is kept in step: a refused PUBLISH that sets an
 // alias still sets it, so a later PUBLISH that uses only the alias is
-// judged on its own content; an invalid alias stays fatal (0x94). A QoS 2
+// judged on its own content; an invalid alias stays fatal (0x94 or 0x82,
+// see [TCPClient.resolveTopicAlias]). A QoS 2
 // identifier that already has a dedup record is a retransmission of a
 // message delivered before and gets the usual success PUBREC.
 func (c *TCPClient) refusePublish(l *link, pub *protocol.PublishPacket, content *protocol.PublishContentError) bool {
-	if _, ok := c.resolveTopicAlias(l, pub); !ok {
-		c.protocolError(l, protocol.TopicAliasInvalid)
+	if _, rc := c.resolveTopicAlias(l, pub); rc != 0 {
+		c.protocolError(l, rc)
 		return false
 	}
 	return c.refuseMessage(l, pub, content.Reason)
@@ -345,29 +358,30 @@ func (c *TCPClient) refuseMessage(l *link, pub *protocol.PublishPacket, reason s
 
 // resolveTopicAlias applies MQTT 5.0 inbound topic aliasing (§3.3.2.3.4).
 // A first publish on an alias registers topic→alias; a later publish with
-// an empty topic resolves through the table. An alias of zero, an alias
-// above the advertised maximum, or an unknown alias is a protocol
-// violation and reports ok=false. On MQTT 3.1.1 (no properties) the topic
-// is returned unchanged.
-func (c *TCPClient) resolveTopicAlias(l *link, pub *protocol.PublishPacket) (string, bool) {
+// an empty topic resolves through the table. A violation returns the
+// DISCONNECT reason code §3.3.4 assigns it (Topic Alias rules 1 and 3a):
+// 0x94 for an alias of zero or above the advertised maximum, 0x82 for an
+// alias with no mapping; 0 means the alias is valid. On MQTT 3.1.1 (no
+// properties) the topic is returned unchanged.
+func (c *TCPClient) resolveTopicAlias(l *link, pub *protocol.PublishPacket) (string, protocol.ReasonCode) {
 	if pub.Properties == nil || pub.Properties.TopicAlias == nil {
-		return pub.Topic, true
+		return pub.Topic, 0
 	}
 	alias := *pub.Properties.TopicAlias
 	if alias == 0 || alias > c.cfg.TopicAliasMaximum {
 		c.logger.Warn("mqtt.tcp.topic_alias_invalid", slog.Uint64("alias", uint64(alias)))
-		return "", false
+		return "", protocol.TopicAliasInvalid
 	}
 	if pub.Topic == "" {
 		topic, known := l.aliases[alias]
 		if !known {
 			c.logger.Warn("mqtt.tcp.topic_alias_unknown", slog.Uint64("alias", uint64(alias)))
-			return "", false
+			return "", protocol.ProtocolErrorReason
 		}
-		return topic, true
+		return topic, 0
 	}
 	l.aliases[alias] = pub.Topic
-	return pub.Topic, true
+	return pub.Topic, 0
 }
 
 // handleInboundQoS2 implements the exactly-once receiver (method A): the
@@ -413,12 +427,8 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 // inboundQuotaExceeded reports whether a new inbound QoS 2 exchange would
 // exceed the Receive Maximum this client advertised. Only an MQTT 5.0 link
 // with a configured [TCPConfig.ReceiveMaximum] has one; otherwise the
-// identifier space (65 535) is the bound. It also makes sure the link's
-// exchange set exists (a link built by a test may not have one).
+// identifier space (65 535) is the bound.
 func (c *TCPClient) inboundQuotaExceeded(l *link) bool {
-	if l.inboundQoS2 == nil {
-		l.inboundQoS2 = make(map[uint16]struct{})
-	}
 	if c.version != protocol.V50 || c.cfg.ReceiveMaximum == 0 {
 		return false
 	}
@@ -442,7 +452,7 @@ func (c *TCPClient) dispatchOn(l *link, msg *Message) {
 // An identifier with no dedup record — the broker retrying a PUBREL whose
 // PUBCOMP was lost, or a session this side discarded — is still answered,
 // because leaving it unanswered strands the peer's exchange. But it is
-// answered with 0x92 Packet Identifier not found (§3.6.2.1), not Success:
+// answered with 0x92 Packet Identifier not found (§3.7.2.1), not Success:
 // Success asserts the message was delivered exactly once by this client,
 // which is precisely what it cannot claim for state it does not have. On an
 // MQTT 3.1.1 link the PUBCOMP carries no reason code at all, so the same
@@ -496,7 +506,28 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 	case protocol.Puback:
 		c.completeOutbound(l, ack.PacketID, StoredPublish, ackResult{code: ack.ReasonCode, reason: reason})
 	case protocol.Pubcomp:
-		c.completeOutbound(l, ack.PacketID, StoredPubrel, ackResult{code: ack.ReasonCode, reason: reason})
+		// A PUBCOMP answers a PUBREL, which this client sends only after a
+		// successful PUBREC: the receiver had accepted ownership of the
+		// message by then ([MQTT-4.3.3-8]). 0x92 Packet Identifier not
+		// found, the only error a PUBCOMP carries, is a session mismatch
+		// (§3.7.2.1), not a rejection; reporting it as one invites a retry
+		// and a second delivery of an exactly-once message. So the exchange
+		// completes as delivered either way.
+		res := ackResult{code: ack.ReasonCode, reason: reason}
+		if ack.ReasonCode.IsError() {
+			res = ackResult{code: protocol.Success}
+		}
+		signalled := c.completeOutbound(l, ack.PacketID, StoredPubrel, res)
+		if ack.ReasonCode.IsError() {
+			code := slog.String("reason_code", fmt.Sprintf("0x%02X", byte(knownReasonCode(ack.ReasonCode))))
+			if signalled {
+				c.warnPeerNoise(l, "mqtt.tcp.pubcomp_error", slog.Uint64("packet_id", uint64(ack.PacketID)), code)
+			} else {
+				// A replayed PUBREL has no waiter: §3.7.2.1 calls 0x92 "not an
+				// error during recovery".
+				c.logger.Debug("mqtt.tcp.pubcomp_error", slog.Uint64("packet_id", uint64(ack.PacketID)), code)
+			}
+		}
 	case protocol.Pubrec:
 		c.handlePubrec(l, ack, reason)
 	default:
@@ -512,7 +543,7 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 // the original publishAcked goroutine intentionally left held when the
 // send outlived its caller (ctx cancel / ack timeout / a connection drop
 // that resumed the session).
-func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) {
+func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) (signalled bool) {
 	found, signalled, live := c.settleOutbound(l, id, kind, res)
 	switch {
 	case !live:
@@ -522,6 +553,7 @@ func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ac
 	case !signalled:
 		c.logger.Debug("mqtt.tcp.ack_replayed", slog.Uint64("packet_id", uint64(id)))
 	}
+	return signalled
 }
 
 // settleOutbound ends the outbound exchange (id, kind) for a terminal
@@ -534,8 +566,8 @@ func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ac
 // closes l.stop under the same lock. A teardown therefore either waits for
 // a settle in progress, or the settle sees the link stopping and leaves the
 // exchange alone (live = false) — it never lands after the reconnect that
-// teardown permits. A store call can block (a persistent [SessionStore] is
-// an explicitly supported extension point), and a read loop held there
+// teardown permits. A store call can block (the [SessionStore] interface
+// leaves room for a persistent store), and a read loop held there
 // across a teardown and a resumed reconnect would otherwise delete the
 // entry the new session has just replayed and free its identifier, whose
 // generation a resumed session keeps. The identifier and permit releases

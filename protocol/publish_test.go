@@ -206,7 +206,8 @@ func TestDecodePublishMalformed(t *testing.T) {
 		{"missing packet id", V311, 0x32, []byte{0x00, 0x01, 't'}},
 		{"v5 prop overrun", V50, 0x30, []byte{0x00, 0x01, 't', 0x05, 0x01}},
 		{"v5 bad property", V50, 0x30, []byte{0x00, 0x01, 't', 0x02, 0x12, 0x00}},
-		// [MQTT-2.2.1-2]: a QoS>0 PUBLISH requires a non-zero packet id.
+		// [MQTT-2.2.1-4] (v5) / [MQTT-2.3.1-1] (v3.1.1): a QoS>0 PUBLISH
+		// requires a non-zero packet id.
 		{"v3 qos1 zero packet id", V311, 0x32, []byte{0x00, 0x01, 't', 0x00, 0x00}},
 		{"v5 qos2 zero packet id", V50, 0x34, []byte{0x00, 0x01, 't', 0x00, 0x00, 0x00}},
 		// [MQTT-3.3.2-2]: topic names must not contain wildcards.

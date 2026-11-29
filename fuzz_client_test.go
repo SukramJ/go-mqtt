@@ -118,15 +118,9 @@ func newFuzzSession(t *testing.T, v protocol.Version, stream []byte) (*TCPClient
 		{filter: "s/#", handler: check, token: 2, subID: 7},
 	}
 
-	l := &link{
-		r:          bufio.NewReader(bytes.NewReader(stream)),
-		w:          bufio.NewWriter(io.Discard),
-		stop:       make(chan struct{}),
-		aliases:    make(map[uint16]string),
-		inboundMax: c.inboundMax,
-		quotaGen:   c.quota.generation(),
-		idGen:      c.ids.generation(),
-	}
+	l := r8iLink(t, c, bytes.NewReader(stream), nil)
+	l.quotaGen = c.quota.generation()
+	l.idGen = c.ids.generation()
 	c.link.Store(l)
 	return c, l
 }

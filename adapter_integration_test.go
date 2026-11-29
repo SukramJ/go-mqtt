@@ -256,9 +256,10 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 	if len(msgs) != 0 {
 		t.Fatalf("CleanStart=true must discard stored session state, got %d entries", len(msgs))
 	}
-	// Give an (incorrect) replay a chance to happen, then confirm it did not.
-	time.Sleep(150 * time.Millisecond)
-	if got := len(b.Published()); got != beforeReconnect {
+	// A replay would go out before Connect returns; a marker written after
+	// it proves the mock has recorded everything before (MQ-P3-test-09).
+	r8iMarker(t, b, c)
+	if got := len(b.Published()) - r8iCountTopic(b, r8iMarkerTopic); got != beforeReconnect {
 		t.Fatalf("Published() grew by %d after a CleanStart reconnect, want no replay", got-beforeReconnect)
 	}
 }

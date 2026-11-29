@@ -62,6 +62,34 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`InsecureSkipVerify` without a verify callback), once per connection
   attempt, without the password.
 
+### Security
+
+These fixes close paths a broker, the network on a `tcp://` link or a
+publisher on a subscribed topic could use against the client; the lines
+under "Changed" give the new behaviour.
+
+- Any publisher on a subscribed topic could make an MQTT 5.0 client close
+  its connection by publishing a message whose topic or string property
+  breaks the encoding rules (ill-formed UTF-8, U+0000, a wildcard in the
+  topic, a Payload Format Indicator above 1) — repeated on every
+  redelivery, and on every reconnect for a retained message. Now only that
+  message is refused.
+- On MQTT 3.1.1 a publisher could end the connection with a PUBLISH above
+  `MaximumPacketSize` (a retained one on every reconnect). Now it is read
+  past and dropped.
+- A broker that withheld acknowledgements blocked every QoS 1/2 `Publish`
+  for as long as its ctx allowed. Now the wait for a send permit ends after
+  `AckTimeout`.
+- A PUBLISH with many User Properties or Subscription Identifiers cost
+  memory far above its size. Now at most 1024 of each are kept.
+- A handler that panicked on peer data ended the process. Now the panic is
+  recovered and logged.
+- A large frame arriving slowly could trip the keep-alive watchdog and end
+  a healthy connection.
+- The password could reach logs: through `%v` of a `TCPConfig`, and through
+  the error for a `BrokerURL` with userinfo that does not parse. A broker's
+  Reason String reached `ReasonError.Error()` unescaped and unbounded.
+
 ### Changed
 
 - An MQTT 5.0 PUBLISH whose content breaks such a rule no longer closes
@@ -129,7 +157,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Identifier restores the previous identifier with the previous handler.
 - The first connect of a `TCPClient` always sends Clean Start 1, also with
   `CleanStart: false`: the client holds no session state yet, and
-  [MQTT-3.2.2-4] forbids accepting a resumed one. Later reconnects of the
+  MQTT 5.0 [MQTT-3.2.2-4] forbids accepting a resumed one (3.1.1 §3.2.2.2
+  leaves it to the client; this client refuses on both). Later reconnects of the
   same `TCPClient` ask to resume as before; a process restart therefore
   does not resume the broker's session. On MQTT 5.0 with
   `SessionExpirySeconds: 0` every connect starts clean (the session ends
@@ -262,6 +291,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   arrives or the connection ends ([MQTT-2.2.1-3]); the late
   acknowledgement is logged at debug as `mqtt.tcp.late_ack` instead of
   resolving another request that reused the identifier.
+- An invalid inbound topic alias closes the connection with the reason
+  code §3.3.4 assigns: 0x82 Protocol Error for an alias with no mapping
+  (was 0x94) and 0x94 Topic Alias invalid for an alias of 0 (was 0x81
+  Malformed Packet). An alias above `TopicAliasMaximum` still gets 0x94.
+  In `protocol`, a Topic Alias of 0 wraps `ErrProtocolViolation` besides
+  `ErrMalformedPacket`.
+- A QoS 2 `Publish` whose PUBCOMP carries an error code (0x92 Packet
+  Identifier not found) after a successful PUBREC returns nil instead of
+  a `*ReasonError`: the broker owned the message from the PUBREC on. The
+  mismatch is logged as `mqtt.tcp.pubcomp_error` (rate-limited).
+- A 5.0 `Connect` answered with the 3.1.1 CONNACK return code 0x01 (a
+  broker that speaks only 3.1.1) returns a `*ReasonError` with code 0x84
+  Unsupported Protocol Version instead of a malformed-packet error, so
+  the error names the remedy, `ProtocolV311`.
 
 ## [1.8.0] - 2026-11-26
 

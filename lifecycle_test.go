@@ -118,12 +118,18 @@ func TestLifecyclePingWatchdogToleratesSingleDroppedPing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = lc.Stop(context.Background()) })
 
+	before := b.PingCount()
 	b.DropNextPings(1)
 
-	// Give it several ping intervals' worth of headroom (proving a
-	// negative requires waiting out a window, not polling for an event),
-	// then confirm no reconnect happened.
-	time.Sleep(300 * time.Millisecond)
+	// MQ-P3-test-08: wait until the dropped ping and three answered ones
+	// went by (the watchdog ran past its tolerance), not a fixed window
+	// that also passes when no ping is sent at all.
+	if !lcPoll(2*time.Second, func() bool { return b.PingCount() >= before+4 }) {
+		t.Fatalf("PingCount = %d, want at least %d: the keep-alive loop is not pinging", b.PingCount(), before+4)
+	}
+	if n := b.dropNextPings.Load(); n != 0 {
+		t.Fatalf("%d scripted ping drop(s) never happened", n)
+	}
 	if got := b.ConnCount(); got != 1 {
 		t.Fatalf("ConnCount = %d, want 1 (a single dropped ping must not trigger a reconnect)", got)
 	}
@@ -218,10 +224,15 @@ func TestLifecycleConnackRejectionFailsStartWithoutReconnectStorm(t *testing.T) 
 				t.Fatalf("reason code = %v, want ClientIdentifierNotValid", re.Code)
 			}
 
-			// A failed first connect must not leave the loop running: give
-			// it several would-be backoff intervals, then confirm the
-			// attempt count never grew past the single rejected CONNECT.
-			time.Sleep(200 * time.Millisecond)
+			// A failed first connect must not leave the loop running: no
+			// loop goroutine was started (white box, MQ-P3-test-09), so
+			// nothing can dial again, and nothing did.
+			lc.mu.Lock()
+			started, loop := lc.started, lc.loopDone
+			lc.mu.Unlock()
+			if started || loop != nil {
+				t.Fatalf("after a failed Start: started=%v, reconnect loop running=%v; want neither", started, loop != nil)
+			}
 			if got := b.ConnCount(); got != 1 {
 				t.Fatalf("ConnCount = %d after a failed Start, want 1 (no reconnect storm)", got)
 			}

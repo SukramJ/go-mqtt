@@ -99,7 +99,10 @@ fi
 
 # ---------------------------------------------------------------------------
 # Stage 1 — format (gofumpt + goimports). Re-stages mutated files so the
-# commit contains the formatted versions instead of failing the user.
+# commit contains the formatted versions instead of failing the user. A
+# file staged in part (git add -p) is never re-staged: that would put its
+# unstaged hunks into the commit; it fails instead when it needs
+# formatting (MQ-P3-sup-51).
 # ---------------------------------------------------------------------------
 if [[ $NO_GO -eq 0 ]]; then
     step "gofumpt + goimports"
@@ -107,8 +110,18 @@ if [[ $NO_GO -eq 0 ]]; then
     require_bin "$GOIMPORTS_BIN"
 
     formatted=()
+    partial=()
     for f in "${STAGED_GO[@]}"; do
         [[ -f "$f" ]] || continue
+        if ! git diff --quiet -- "$f"; then
+            # Judge the staged copy, not the working tree: that is what
+            # gets committed.
+            staged="$(git show ":$f")"
+            if [[ -n "$(printf '%s\n' "$staged" | "$GOFUMPT_BIN" -l)$(printf '%s\n' "$staged" | "$GOIMPORTS_BIN" -l -local "$MODULE_PATH")" ]]; then
+                partial+=("$f")
+            fi
+            continue
+        fi
         before_hash="$(git hash-object "$f")"
         "$GOFUMPT_BIN" -w "$f"
         "$GOIMPORTS_BIN" -w -local "$MODULE_PATH" "$f"
@@ -117,6 +130,14 @@ if [[ $NO_GO -eq 0 ]]; then
             formatted+=("$f")
         fi
     done
+
+    if [[ ${#partial[@]} -gt 0 ]]; then
+        fail "partially staged and not formatted (re-staging would commit the unstaged hunks); run make fmt and stage again:"
+        for f in "${partial[@]}"; do
+            note "$f"
+        done
+        exit 1
+    fi
 
     if [[ ${#formatted[@]} -gt 0 ]]; then
         warn "auto-formatted ${#formatted[@]} file(s); re-staging"
@@ -142,7 +163,7 @@ if [[ $NO_GO -eq 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Stage 3 — go build (ensures the tree compiles, including test packages).
+# Stage 3 — go build (non-test packages; go vet above compiles the tests).
 # ---------------------------------------------------------------------------
 if [[ $NO_GO -eq 0 ]]; then
     step "go build ./..."

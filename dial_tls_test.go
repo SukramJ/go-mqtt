@@ -180,6 +180,14 @@ func TestConnectTLSHandshakeFailsUntrustedCert(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a certificate verification error, got nil")
 	}
+	// MQ-P3-test-11: the failure must be the verification, not any error
+	// (a dial error or a peer closing the socket would pass err != nil).
+	// *tls.CertificateVerificationError wraps every platform verifier's
+	// failure; the x509 cause underneath differs by OS, so it stays
+	// informational.
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); !ok {
+		t.Fatalf("Connect error = %v, want a *tls.CertificateVerificationError", err)
+	}
 	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); !ok {
 		t.Logf("Connect error (informational, not necessarily UnknownAuthorityError): %v", err)
 	}

@@ -156,7 +156,8 @@ func TestUnsubscribeKeepsNewerRegistration(t *testing.T) {
 
 // TestResumedSessionReplayPrecedesNewPublish proves stored QoS>0 state is
 // re-sent before any concurrently issued fresh PUBLISH can reach the wire
-// ([MQTT-4.4.0-1]): the link pointer is published only after the replay.
+// (this client's ordering on top of [MQTT-4.4.0-1]): the link pointer is
+// published only after the replay.
 func TestResumedSessionReplayPrecedesNewPublish(t *testing.T) {
 	t.Parallel()
 
@@ -342,7 +343,7 @@ func TestWriteFrameDeadlineTearsDownWedgedSocket(t *testing.T) {
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "wedged"})
 	c.cfg.AckTimeout = 200 * time.Millisecond
-	l := &link{conn: client, w: bufio.NewWriter(client), stop: make(chan struct{})}
+	l := c.newLink(client, bufio.NewReader(client), bufio.NewWriter(client))
 	c.link.Store(l)
 
 	pkt := &protocol.PublishPacket{
@@ -535,6 +536,7 @@ func TestBlockedHandlerDoesNotPoisonNextSession(t *testing.T) {
 
 	// Kill the socket while the handler blocks; the keep-alive watchdog's
 	// failing PINGREQ write tears the link down.
+	l := c.link.Load()
 	b.InjectTCPReset()
 	if !lcPoll(3*time.Second, func() bool { return !c.IsConnected() }) {
 		t.Fatal("client never noticed the dead socket")
@@ -542,8 +544,9 @@ func TestBlockedHandlerDoesNotPoisonNextSession(t *testing.T) {
 
 	close(release) // the handler returns into a torn-down link
 
-	// The dedup entry must NOT have been saved.
-	time.Sleep(150 * time.Millisecond)
+	// The dedup entry must NOT have been saved. Once the link's loops have
+	// exited, the handler's return path has run (MQ-P3-test-09).
+	waitLinkDone(t, l)
 	msgs, err := c.store.All()
 	if err != nil {
 		t.Fatalf("store.All: %v", err)

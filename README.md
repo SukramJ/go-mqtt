@@ -25,7 +25,7 @@ duplicated as `internal/mqtt`.
 | MQTT 5.0 | Default protocol (`ProtocolV50`) |
 | MQTT 3.1.1 | Supported via `ProtocolVersion: ProtocolV311` |
 | QoS | 0, 1 and 2, both directions, full PUBREC/PUBREL/PUBCOMP handshake |
-| Session resumption | `CleanStart=false` + Session Expiry; unacked QoS>0 state and inbound QoS 2 dedup state replay in order on a resumed session |
+| Session resumption | `CleanStart=false` + Session Expiry, on the reconnects of one `TCPClient` (its first connect always starts clean, so a process restart does not resume); unacknowledged QoS>0 state and inbound QoS 2 dedup state are replayed in the order they were stored, paced by the new Receive Maximum |
 | Flow control | Receive Maximum (v5) / configurable `MaxInflight` (v3.1.1) enforced as a send-quota semaphore; broker Maximum QoS / Retain Available honored locally |
 | Subscription identifiers | `WithSubscriptionID`-stamped v5 subscriptions are attributed by identifier, not re-matched by topic — see [Subscription identifiers](#subscription-identifiers) for the fail-closed trade |
 | Inbound topic aliases | v5 topic alias table resolved per connection (outbound aliasing is out of scope) |
@@ -162,8 +162,10 @@ _, _ = client.Subscribe(ctx, "home/#", mqtt.QoS0, onAudit,
 	mqtt.WithSubscriptionID(2))
 ```
 
-**Why it exists.** A broker sends one copy of a PUBLISH *per matching
-subscription* (§3.3.4). A client that decides delivery by re-matching
+**Why it exists.** A broker may send one copy of a PUBLISH *per matching
+subscription* (§3.3.4: one copy is required, [MQTT-3.3.4-2], further
+copies are allowed; Mosquitto 2.1.2 sends one per subscription on both
+dialects). A client that decides delivery by re-matching
 each copy's topic against every filter it holds multiplies the two: two
 overlapping filters, two copies, both handlers on each copy — every
 handler runs twice per published message. Measured against Mosquitto
@@ -207,9 +209,14 @@ publisher is not stamping: drop the option on that subscription (and
 accept re-matching, with the doubling it implies for overlapping
 filters) or move the deduplication into your handler. If it never
 appears, identifiers are being honoured. Mixing stamped and unstamped
-subscriptions on one client is supported and each is judged on its own:
-an identifier-less message goes only to the unstamped ones, a stamped
-one only to the subscription it names.
+subscriptions on one client works against a broker that stamps as the
+specification requires: an identifier-less message goes only to the
+unstamped ones, a stamped one only to the subscription it names. It is
+not robust against a broker that forwards a publisher's own Subscription
+Identifier on the copy it sends for an unstamped subscription (measured
+with EMQX 5.8.6): that copy then reaches the stamped subscription the
+identifier names, twice, and the unstamped one never. Where overlapping
+filters must be attributable, stamp all of them.
 
 **Two further refusals**, each because the silent alternative is worse:
 an identifier the client never registered is dropped rather than
@@ -258,6 +265,12 @@ validation errors raised before any bytes reach the broker
 (`protocol.ErrProtocolViolation`, `protocol.ErrMalformedPacket`,
 `protocol.ErrStringTooLong`) are neutral.
 
+A connection drop fails every QoS 1/2 publish in flight with
+`ErrConnectionLost` at once, and each counts: with `FailureThreshold` or more
+publishes in flight, one drop opens the circuit even when the reconnect
+follows at once. Call `Breaker.Reset` from `Lifecycle.OnConnect` to close it
+after a reconnect.
+
 ## Wiring helpers
 
 Decorating only half the client is the usual shape: a `Breaker` guards the
@@ -288,21 +301,60 @@ It returns `ctx.Err()` on cancellation, so an orderly shutdown is
 distinguishable from a broker that never appeared. Once `Start` succeeds,
 reconnection is the `Lifecycle`'s own business and `ConnectWithRetry` returns.
 
+## Security
+
+**Trust model.** The code that configures the client — `TCPConfig`, the
+handlers and callbacks — is trusted. The broker, the network on a `tcp://`
+link and every client that can publish to a topic you subscribe to are not:
+every byte the client reads is treated as untrusted input, and its decoders
+are bounds-checked and fuzzed.
+
+- **`tcp://` is plaintext.** The password and every message cross the
+  network readable and alterable. Use `tls://` beyond a trusted host. The
+  client logs `mqtt.tcp.plaintext_credentials` when it sends a password over
+  `tcp://`, and `mqtt.tcp.tls_verification_disabled` when certificate
+  verification is off. Userinfo in `BrokerURL` is not used to log in; set
+  `Username` and `Password`.
+- **Handlers receive publisher data.** Every `Message` field is set by the
+  publisher or the broker. Strings are well-formed UTF-8 without U+0000 but
+  may hold control characters; `Payload` is arbitrary bytes;
+  `PayloadFormatUTF8` is the publisher's claim, not a check. Validate before
+  acting, and log fields through a structured logger, never verbatim. On
+  MQTT 5.0 a message whose topic or string properties break the encoding
+  rules reaches no handler: it is dropped and logged, and at QoS 1/2 it is
+  answered with PUBACK/PUBREC 0x80; on MQTT 3.1.1 it ends the connection.
+- **Size limits.** `MaximumPacketSize` (1 MiB when zero) caps every inbound
+  packet before memory is allocated for it. On MQTT 5.0 the client
+  advertises it, and a larger packet ends the connection (DISCONNECT 0x95).
+  MQTT 3.1.1 cannot advertise a limit: a larger PUBLISH is read past,
+  acknowledged and dropped (`mqtt.tcp.oversized_publish_dropped`); any other
+  larger packet ends the connection. A property block keeps at most 1024
+  User Properties and 1024 Subscription Identifiers. The topic-alias table
+  holds at most `TopicAliasMaximum` topics per connection.
+- **Credentials stay out of logs and errors.** `TCPConfig` and `TCPClient`
+  format with the password, the password in the `BrokerURL` userinfo (the
+  username stays) and the CONNECT User Property values redacted; a `BrokerURL` that does not parse is reported
+  without its userinfo.
+
+Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).
+
 ## Testing
 
 ```sh
 make test          # race-detector unit + integration tests (mock broker), no network
 make test-cover     # tests + coverage report
 make cover-check    # per-package coverage gate (COVER_MIN=90 by default)
-make fuzz-smoke     # 10s per protocol Fuzz target — cheap CI regression net
-make fuzz           # FUZZTIME per target (default 5m) — longer local/CI fuzz run
+make fuzz-smoke     # 10s per in-process Fuzz target of every package — cheap CI regression net
+make fuzz           # FUZZTIME per Fuzz target of every package (default 5m) — longer local run
 make check          # vet + fmt-check + lint + test — the pre-commit/pre-push gate
 ```
 
 The `e2e/` package exercises real brokers over Docker (mosquitto and
 EMQX, both protocol versions, TLS, auth, QoS 0/1/2, retained replay,
 LWT, session resumption, reconnection). It is gated by environment
-variables and skips itself when no broker is reachable:
+variables and skips itself when no broker is reachable; under
+`make test-e2e` (which sets `MQTT_E2E_REQUIRE=1`) a missing broker fails
+the run instead:
 
 ```sh
 make e2e-up      # start mosquitto (plain/TLS/password listeners) + EMQX via docker

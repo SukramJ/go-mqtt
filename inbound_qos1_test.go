@@ -100,11 +100,13 @@ func TestInboundQoS1DispatchesThenAcks(t *testing.T) {
 	}
 }
 
-// TestInboundUnknownTopicAliasDisconnects0x94 sends a QoS 1 PUBLISH with an
+// TestInboundUnknownTopicAliasDisconnects0x82 sends a QoS 1 PUBLISH with an
 // empty topic and an alias inside the advertised maximum that was never
 // registered: the client must not dispatch or acknowledge it, and must
-// close the connection with DISCONNECT 0x94 (Topic Alias invalid).
-func TestInboundUnknownTopicAliasDisconnects0x94(t *testing.T) {
+// close the connection with DISCONNECT 0x82 Protocol Error (§3.3.4, Topic
+// Alias rule 3a; MQ-P3-peer-104 — 0x94 is for an alias of 0 or above the
+// maximum).
+func TestInboundUnknownTopicAliasDisconnects0x82(t *testing.T) {
 	t.Parallel()
 
 	b := newMockBroker(t)
@@ -133,8 +135,8 @@ func TestInboundUnknownTopicAliasDisconnects0x94(t *testing.T) {
 	if !lcPoll(2*time.Second, func() bool { return b.DisconnectCount() == 1 }) {
 		t.Fatalf("broker received %d DISCONNECTs, want 1", b.DisconnectCount())
 	}
-	if rc, ok := b.LastDisconnectReason(); !ok || rc != protocol.TopicAliasInvalid {
-		t.Fatalf("DISCONNECT reason = %v (ok=%v), want 0x94 Topic Alias invalid", rc, ok)
+	if rc, ok := b.LastDisconnectReason(); !ok || rc != protocol.ProtocolErrorReason {
+		t.Fatalf("DISCONNECT reason = %v (ok=%v), want 0x82 Protocol Error (§3.3.4 rule 3a)", rc, ok)
 	}
 	select {
 	case m := <-delivered:

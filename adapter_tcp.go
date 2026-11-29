@@ -90,21 +90,26 @@ type TCPConfig struct {
 	// client will accept concurrently, advertised to the broker (MQTT 5.0
 	// 0x21). Zero advertises nothing (the 65535 default).
 	ReceiveMaximum uint16
-	// MaximumPacketSize is both the largest packet the client will accept
-	// (advertised in CONNECT, enforced by the read loop) and the read-frame
-	// cap. Zero selects 1 MiB.
+	// MaximumPacketSize is the largest inbound packet the client accepts and
+	// the read-frame cap (zero selects 1 MiB). On MQTT 5.0 it is advertised in
+	// CONNECT and a larger packet ends the connection (DISCONNECT 0x95). MQTT
+	// 3.1.1 cannot advertise it: a larger PUBLISH is read past, acknowledged
+	// and dropped, any other larger packet ends the connection.
 	MaximumPacketSize uint32
 	// TopicAliasMaximum is the highest inbound topic alias the client
 	// accepts, advertised to the broker (MQTT 5.0 0x22). Zero disables
-	// inbound topic aliasing.
+	// inbound topic aliasing. The client keeps one topic name of up to
+	// 65535 bytes per alias for the life of a connection, so the value
+	// bounds that table at TopicAliasMaximum × 64 KiB (4 GiB at 65535);
+	// choose the smallest value the broker needs.
 	TopicAliasMaximum uint16
 	// UserProperties are MQTT 5.0 User Property pairs (0x26) attached to the
 	// CONNECT.
 	UserProperties []UserProperty
 
 	// KeepAlive is the requested keep-alive interval; values below the 30s
-	// floor are raised to it. A broker Server Keep Alive overrides the ping
-	// schedule even below the floor.
+	// floor are raised to it, values above 65535s lowered to it. A broker
+	// Server Keep Alive overrides the ping schedule even below the floor.
 	KeepAlive time.Duration
 	// DialTimeout bounds the dial and the CONNECT/CONNACK round-trip
 	// (default 10s; zero or negative selects the default). The replay of a
@@ -113,7 +118,14 @@ type TCPConfig struct {
 	DialTimeout time.Duration
 	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
 	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
-	// 20s; zero or negative selects the default).
+	// 20s; zero or negative selects the default). When no permit at all came
+	// back during a whole permit wait, data from the broker was read during it
+	// and no message handler is running, the client closes the connection so
+	// the reconnect starts with a fresh quota (mqtt.tcp.send_quota_stalled).
+	// A broker that sends nothing during the wait, or that acknowledges some
+	// messages and withholds others, is not judged this way: the withheld
+	// messages keep their permits until the connection ends, and Publish
+	// returns ErrAckTimeout.
 	AckTimeout time.Duration
 	// MaxInflight caps concurrent in-flight outbound QoS>0 sends on an MQTT
 	// 3.1.1 link (which has no Receive Maximum). Zero selects 65535.
@@ -142,14 +154,17 @@ type TCPConfig struct {
 	// (wildcards, Subscription Identifiers, shared subscriptions; the
 	// SUBSCRIBE is then not sent), or with the write or identifier error.
 	// The registration stays, so the next reconnect tries again; call
-	// Unsubscribe to drop it. It runs on a goroutine of its own and may
-	// call any method of the client.
+	// Unsubscribe to drop it. Each report runs on a goroutine of its own,
+	// so reports — of one reconnect and of successive ones — arrive
+	// concurrently and in no defined order; a callback that keeps "the last
+	// error per filter" must order them itself. It may call any method of
+	// the client.
 	OnResubscribeError func(filter string, err error)
 }
 
 // String renders the configuration for logs and %v with the secrets taken
-// out: Password is "[redacted]" when set, the userinfo of BrokerURL is
-// masked, and the values of the CONNECT User Properties (which may carry
+// out: Password is "[redacted]" when set, so is the password in the
+// userinfo of BrokerURL (the username stays), and the values of the CONNECT User Properties (which may carry
 // tokens) are "[redacted]" with their keys kept. A consumer that logs its configuration — or wraps it in an error
 // — does not leak the broker credentials that way.
 func (c TCPConfig) String() string { return fmt.Sprintf("%+v", c.redacted()) }
@@ -270,7 +285,7 @@ func (a ackClass) String() string {
 // registered with no one reading ch, only to hold its packet identifier
 // (acquired under generation gen) until the acknowledgement arrives or the
 // connection ends — the identifier is not reusable before that
-// ([MQTT-2.2.1-3]). See [TCPClient.abandonWaiter].
+// ([MQTT-2.2.1-3]; 3.1.1 [MQTT-2.3.1-3]). See [TCPClient.abandonWaiter].
 type waiter struct {
 	ch        chan ackResult
 	want      ackClass
@@ -370,27 +385,30 @@ type link struct {
 // [Connector] (Connect + Disconnect) so a [Lifecycle] can drive its full
 // lifecycle, plus [ConnectionNotifier] for event-driven reconnects.
 //
-// Lock ordering. The client holds several independent short-lived locks;
-// to stay deadlock-free they are always acquired in this order and no lock
-// is ever held across a blocking channel receive or a socket write:
+// Lock ordering. Two locks nest; every other lock is a leaf, released
+// before the next one is taken.
 //
-//	connMu → link.settleMu → quota.mu → ids.mu → store.mu → waitersMu → link.sendMu
+// connMu is outermost and held across blocking work by design: it
+// serialises Connect and Disconnect end to end — the dial, the CONNACK
+// read, the session replay writes, Disconnect's DISCONNECT write and the
+// teardown — so two concurrent Connect calls can never establish two live
+// links sharing one session state. Disconnect waits for the loops after
+// releasing it. It is never taken by the read or keep-alive loops or the
+// publish path.
 //
-// connMu is outermost and long-lived by design: it serialises Connect and
-// Disconnect end-to-end (including the dial and the CONNACK round-trip) so
-// two concurrent Connect calls can never establish two live links sharing
-// one session state. It is never taken by the read/keep-alive loops or the
-// publish path. In practice the remaining critical sections do not nest:
-// the read loop signals a waiter (waitersMu) and then, separately, writes
-// a reply (sendMu); the publish path acquires quota, then an id, saves to
-// the store, registers a waiter, and only then writes. link.sendMu is a
-// leaf — nothing else is acquired while it is held. subsMu (the
-// subscription slice) is independent of all the above; the read loop
-// copies the matching handlers out from under it before invoking them.
-// liveMu (the set of links whose loops still run) is a leaf, taken under
-// connMu or alone. link.settleMu is held by the read loop while it settles
-// an outbound exchange (store, waiter, identifier, quota, one after the
+// link.settleMu is held by the read loop while it settles an outbound
+// exchange (store.mu, then waitersMu, ids.mu and quota.mu, one after the
 // other) and by teardownLink only around closing the link's stop channel.
+// A store call therefore delays a teardown — and a Disconnect, under
+// connMu — for as long as it runs.
+//
+// link.sendMu is held across one frame's Write and Flush, bounded by the
+// AckTimeout write deadline and an earlier ctx deadline; nothing else is
+// taken while it is held. teardownLink runs once per link (closeOnce):
+// settleMu, then waitersMu, then quota.mu, and the socket is closed last.
+// The publish path takes quota.mu, ids.mu, waitersMu, store.mu and sendMu
+// in that order, each released before the next. subsMu is released before
+// handlers run; liveMu is taken under connMu or alone.
 type TCPClient struct {
 	cfg     TCPConfig
 	logger  *slog.Logger
@@ -443,10 +461,28 @@ type TCPClient struct {
 	assignedID  string
 }
 
+// newLink builds the per-connection state over one socket. Connect and the
+// package tests that drive the loops on a hand-made link both build it
+// here, so no link reaches the read loop without its stop channel, alias
+// table or inbound QoS 2 set (MQ-P3-test-04); Connect adds the negotiated
+// limits and the session generations.
+func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *link {
+	return &link{
+		conn:        conn,
+		r:           r,
+		w:           w,
+		stop:        make(chan struct{}),
+		aliases:     make(map[uint16]string),
+		inboundQoS2: make(map[uint16]struct{}),
+		inboundMax:  c.inboundMax,
+	}
+}
+
 // cleanStart is the Clean Start bit of the next CONNECT. The first connect
 // of a TCPClient always starts clean: the client holds no session state
-// yet, and a broker that resumed one ([MQTT-3.2.2-4] forbids accepting
-// Session Present = 1 without state) could pair a new exchange with an
+// yet, and a broker that resumed one (5.0 [MQTT-3.2.2-4]: a client
+// without session state MUST close on Session Present = 1; 3.1.1
+// §3.2.2.2 leaves it to the client) could pair a new exchange with an
 // identifier its old session still has in flight. An MQTT 5.0 Session
 // Expiry of zero ends the session with the connection, so there is never
 // one to resume. The caller holds connMu.
@@ -633,6 +669,16 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		_ = conn.Close()
 		return fmt.Errorf("mqtt/tcp: %w: expected CONNACK, got %s", protocol.ErrProtocolViolation, frame.PacketType())
 	}
+	if c.version == protocol.V50 && len(frame.Body) == 2 && frame.Body[0] == 0 && frame.Body[1] == 0x01 {
+		// A broker that speaks only MQTT 3.1.1 answers a level-5 CONNECT
+		// with the 3.1.1 CONNACK return code 0x01, unacceptable protocol
+		// level (3.1.1 [MQTT-3.1.2-2]). A 5.0 CONNACK is never 2 bytes long (its
+		// property length follows the reason code), so this frame is
+		// unambiguous: report it as the 5.0 code with the same meaning
+		// rather than as a malformed packet.
+		_ = conn.Close()
+		return &ReasonError{Packet: "CONNECT", Code: protocol.UnsupportedProtocolVersion}
+	}
 	ack, err := protocol.DecodeConnack(c.version, frame.Body)
 	if err != nil {
 		_ = conn.Close()
@@ -643,21 +689,22 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		return &ReasonError{Packet: "CONNECT", Code: ack.ReasonCode, Reason: reasonStringOf(ack.Properties)}
 	}
 	if err := validateConnackLimits(c.version, ack); err != nil {
-		// The broker advertised a §3.2.2.3 Protocol Error (Receive Maximum or
-		// Maximum Packet Size of 0). Refuse the session rather than proceeding
-		// with a corrupt send quota or packet-size limit.
+		// The broker advertised an MQTT 5.0 §3.2.2.3 Protocol Error (Receive
+		// Maximum or Maximum Packet Size of 0). Refuse the session rather
+		// than proceeding with a corrupt send quota or packet-size limit.
 		return c.refuseConnack(conn, bw, err)
 	}
 	if c.cleanStart() && ack.SessionPresent {
-		// [MQTT-3.2.2-4] (MQTT 3.1.1 §3.2.2.2): a CONNECT carrying Clean
-		// Start / Clean Session = 1 obliges the broker to answer with Session
-		// Present = 0. A broker that reports 1 is handing back session state
+		// 5.0 [MQTT-3.2.2-2] / 3.1.1 [MQTT-3.2.2-1]: a broker accepting
+		// Clean Start / Clean Session = 1 MUST answer with Session Present
+		// = 0. A broker that reports 1 is handing back session state
 		// this client asked it to discard — and has itself discarded locally
 		// (applySession resets the store, the identifiers and the quota on a
 		// clean start), so any QoS>0 exchange the broker still believes is in
 		// flight would be answered by acknowledgements for identifiers this
-		// side no longer knows. The spec's remedy is not to negotiate around
-		// it: the client MUST close the connection.
+		// side no longer knows. On 5.0 the client MUST then close the
+		// connection ([MQTT-3.2.2-4]); 3.1.1 lets the client choose
+		// (§3.2.2.2), and this client closes on both.
 		err := fmt.Errorf("mqtt/tcp: %w: broker reported Session Present=1 for a Clean Start connect",
 			protocol.ErrProtocolViolation)
 		return c.refuseConnack(conn, bw, err)
@@ -673,18 +720,10 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 
 	result := c.buildConnectResult(ack)
 
-	l := &link{
-		conn:         conn,
-		r:            br,
-		w:            bw,
-		stop:         make(chan struct{}),
-		aliases:      make(map[uint16]string),
-		inboundQoS2:  make(map[uint16]struct{}),
-		outboundMax:  result.MaximumPacketSize,
-		inboundMax:   c.inboundMax,
-		pingInterval: c.effectivePingInterval(result),
-		readBytes:    readBytes,
-	}
+	l := c.newLink(conn, br, bw)
+	l.outboundMax = result.MaximumPacketSize
+	l.pingInterval = c.effectivePingInterval(result)
+	l.readBytes = readBytes
 
 	c.applySession(result)
 	// Capture the session generations this link owns, AFTER applySession has
@@ -697,8 +736,9 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 
 	// Replay stored QoS>0 state and prior subscriptions BEFORE publishing
 	// the link pointer: the spec requires unacknowledged PUBLISH/PUBREL
-	// packets to be re-sent ahead of any new traffic on a resumed session
-	// ([MQTT-4.4.0-1] / v5 §4.4), and a concurrent Publish passes the link
+	// packets to be re-sent on a resumed session ([MQTT-4.4.0-1], both
+	// versions, in their original order, [MQTT-4.6.0-1]); this client sends
+	// them before any new traffic, and a concurrent Publish passes the link
 	// check the instant the pointer is stored. Until then it keeps failing
 	// fast with ErrNotConnected, per the documented contract.
 	//
@@ -789,9 +829,9 @@ func (c *TCPClient) liveLoopExits() []chan struct{} {
 	return out
 }
 
-// refuseConnack aborts a connect whose CONNACK the spec forbids this
-// client from proceeding on (a §3.2.2.3 limit of 0, or Session Present = 1
-// against a Clean Start). On MQTT 5.0 it sends a best-effort
+// refuseConnack aborts a connect whose CONNACK this client will not
+// proceed on (a §3.2.2.3 limit of 0, a Protocol Error, §4.13.1; or Session
+// Present = 1 against a Clean Start, 5.0 [MQTT-3.2.2-4]). On MQTT 5.0 it sends a best-effort
 // DISCONNECT(0x82 Protocol Error) so the broker learns why before the
 // socket closes; MQTT 3.1.1 has no reason code and defines DISCONNECT as a
 // CLEAN disconnect that disarms the will ([MQTT-3.14.4-3]), so there the
@@ -1220,28 +1260,26 @@ func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.W
 		l.sendMu.Unlock()
 		return err
 	}
+	// [MQTT-3.2.2-15]: never send a packet above the broker's Maximum
+	// Packet Size.
 	if l.outboundMax != 0 && uint32(l.buf.Len()) > l.outboundMax { //nolint:gosec // buf length is non-negative
 		l.sendMu.Unlock()
 		return ErrPacketTooLarge
 	}
-	// l.conn is nil only for the bare links package tests construct; a
-	// dialed link always carries its socket.
 	var poisoned chan struct{}
 	stopPoison := func() bool { return true }
-	if l.conn != nil {
-		deadline := time.Now().Add(c.cfg.AckTimeout)
-		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-			deadline = d
-		}
-		_ = l.conn.SetWriteDeadline(deadline)
-		if ctx.Done() != nil {
-			conn := l.conn
-			poisoned = make(chan struct{})
-			stopPoison = context.AfterFunc(ctx, func() {
-				_ = conn.SetWriteDeadline(time.Unix(1, 0))
-				close(poisoned)
-			})
-		}
+	deadline := time.Now().Add(c.cfg.AckTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = l.conn.SetWriteDeadline(deadline)
+	if ctx.Done() != nil {
+		conn := l.conn
+		poisoned = make(chan struct{})
+		stopPoison = context.AfterFunc(ctx, func() {
+			_ = conn.SetWriteDeadline(time.Unix(1, 0))
+			close(poisoned)
+		})
 	}
 	_, err := l.w.Write(l.buf.Bytes())
 	if err == nil {
@@ -1252,7 +1290,7 @@ func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.W
 		// finish before the next writer sets its own.
 		<-poisoned
 	}
-	if err == nil && l.conn != nil {
+	if err == nil {
 		_ = l.conn.SetWriteDeadline(time.Time{})
 	}
 	// sendMu is a leaf lock: release it before teardownLink acquires
@@ -1686,9 +1724,10 @@ func buildWill(v protocol.Version, w *Will) *protocol.Will {
 }
 
 // validateConnackLimits rejects the MQTT 5.0 CONNACK limits the spec
-// declares a Protocol Error the client MUST refuse: a Receive Maximum of 0
-// (§3.2.2.3.3) — which would starve the send quota and hang every QoS>0
-// Publish — and a Maximum Packet Size of 0 (§3.2.2.3.6). Both surface an
+// declares a Protocol Error — a Receive Maximum of 0 (§3.2.2.3.3), which
+// would starve the send quota and hang every QoS>0 Publish, and a Maximum
+// Packet Size of 0 (§3.2.2.3.6); the client SHOULD close on a Protocol
+// Error (§4.13.1) and does. Both surface an
 // error wrapping [protocol.ErrProtocolViolation]. On an MQTT 3.1.1 link (no
 // property block) it is always a no-op.
 //
@@ -1773,8 +1812,9 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 // effectivePingInterval is the interval between PINGREQs, or zero when the
 // keep-alive mechanism is off.
 //
-// A broker Server Keep Alive wins even below the client floor (spec
-// §3.2.2.3.15 MUST). A Server Keep Alive of exactly 0 is not "absent": per
+// A broker Server Keep Alive wins even below the client floor (MQTT 5.0
+// §3.2.2.3.14, [MQTT-3.2.2-21]: the client MUST use the Server Keep
+// Alive). A Server Keep Alive of exactly 0 is not "absent": per
 // §3.1.2.10 a zero keep-alive turns the mechanism off entirely, so the
 // client must stop pinging — hence the [ConnectResult.ServerKeepAliveSet]
 // check, and hence that case outranks even the package-test override

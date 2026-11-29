@@ -385,7 +385,7 @@ func TestEncodeUnsupportedVersionRejected(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // F-25: packet identifier 0 is illegal wherever one is carried
-// ([MQTT-2.2.1-3])
+// ([MQTT-2.2.1-3] to -6; 3.1.1 [MQTT-2.3.1-1], -6, -7)
 // ---------------------------------------------------------------------------
 
 func TestPacketIdentifierZeroRejectedOnEncode(t *testing.T) {
@@ -838,7 +838,7 @@ func TestPropertyValueRangesSymmetric(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // F-30: CONNACK Session Present = 1 with a non-zero reason code
-// ([MQTT-3.2.2-4] / v3 §3.2.2.2)
+// ([MQTT-3.2.2-6] v5 / [MQTT-3.2.2-4] v3.1.1)
 // ---------------------------------------------------------------------------
 
 func TestDecodeConnackSessionPresentWithFailure(t *testing.T) {

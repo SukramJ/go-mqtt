@@ -79,6 +79,10 @@ type BreakerConfig struct {
 	// deadlocking (a transition it causes that way is queued and delivered
 	// after it returns, in order). Keep it quick anyway — it runs inline
 	// on a publish path.
+	//
+	// A panic in the callback unwinds into the Publish or Reset that was
+	// delivering it, and the transitions queued behind it are delivered only
+	// with the next transition; recover inside the callback.
 	OnStateChange func(from, to BreakerState)
 }
 
@@ -109,6 +113,12 @@ type BreakerConfig struct {
 //     [ErrPacketIDExhausted], and client-side limit violations (a
 //     [protocol.ErrProtocolViolation], [protocol.ErrMalformedPacket] or
 //     [protocol.ErrStringTooLong] raised before any bytes reach the wire).
+//
+// A connection drop fails every QoS 1/2 publish in flight with
+// [ErrConnectionLost] at once, and each counts: with FailureThreshold or
+// more publishes in flight, one drop opens the circuit even when the
+// reconnect follows at once. Call [Breaker.Reset] from
+// [Lifecycle.OnConnect] to close it after a reconnect.
 //
 // [Breaker.Reset] closes the circuit, for a caller that knows the broker
 // is healthy again — after a reconnect, say.

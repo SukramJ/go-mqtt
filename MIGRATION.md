@@ -7,9 +7,9 @@ options instead of growing more positional parameters. This guide
 covers all four consumers of this module: `go-mtec2mqtt`,
 `go-zendure2mqtt`, `go-homeconnect2mqtt` and `openccu-loom`.
 
-The module path is unchanged (`github.com/SukramJ/go-mqtt`, no `/v2`
-suffix) — `go get -u github.com/SukramJ/go-mqtt@v1` and fix the
-compile errors below.
+The module path did not change in v1.0 (`github.com/SukramJ/go-mqtt`, no
+`/v2` suffix); since v1.8.0 it is `sukramj.dev/go-mqtt` —
+`go get -u sukramj.dev/go-mqtt@v1` and fix the compile errors below.
 
 ## Signature changes
 
@@ -131,11 +131,12 @@ cfg := mqtt.TCPConfig{
 }
 ```
 
-There is no silent downgrade: connecting v5-default against a broker
-that rejects protocol level 5 surfaces a `*ReasonError` (or a CONNACK
-decode error) from `Connect`/`Lifecycle.Start` naming the problem, so
-the fix (set `ProtocolV311`) is discoverable from the error rather than
-a silent fallback.
+There is no silent downgrade. A broker that does not speak MQTT 5.0
+either answers with CONNACK 0x84 (Unsupported Protocol Version, 5.0) or
+with the 3.1.1 return code 0x01 — both reported by `Connect` and
+`Lifecycle.Start` as a `*ReasonError` with `Code` 0x84 — or closes the
+connection, which fails `Connect` with the read error. In either case
+set `ProtocolV311`.
 
 ## Behavior changes (no signature change, but the client acts differently)
 
@@ -168,8 +169,8 @@ a silent fallback.
   broker tear down the whole connection in response. Check
   `ConnectResult()` if you want to branch on these limits proactively.
 - **Subscription replay on reconnect preserves per-filter options,**
-  not just QoS (topic-alias state, No Local, Retain As Published,
-  Retain Handling on a v5 link) — nothing to change in caller code,
+  not just QoS (No Local, Retain As Published, Retain Handling and the
+  Subscription Identifier on a v5 link) — nothing to change in caller code,
   behavior only gets more correct.
 - **QoS 2 now works end-to-end.** v0.x rejected QoS 2 in `Publish` and
   never implemented it inbound. If a bridge was working around this
