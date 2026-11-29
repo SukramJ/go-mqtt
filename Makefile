@@ -97,10 +97,19 @@ FUZZTIME ?= 5m
 COVER_MIN ?= 90
 
 # fuzz-run walks every package that has a Fuzz target and runs each target
-# for FUZZ_FOR. It stops at the first failing target (set -e; a plain for
-# loop reports only the last target's status) and fails on an empty target
-# list, so a moved or renamed fuzz file cannot turn the gate into a no-op.
+# for FUZZ_FOR, except the targets named in FUZZ_EXCLUDE. It stops at the
+# first failing target (set -e; a plain for loop reports only the last
+# target's status) and fails when no target runs, so a moved or renamed
+# fuzz file cannot turn the gate into a no-op.
 FUZZ_FOR ?= 10s
+FUZZ_EXCLUDE ?=
+
+# The two socket-backed client targets open a real TCP connection per
+# execution and fail on wall-clock bounds, so a scheduling stall on a
+# shared runner reads as a crasher. The required fuzz-smoke gate runs the
+# in-process targets only; `make fuzz` runs all of them (decision 29,
+# MQ-P0-test-50).
+FUZZ_SOCKET_TARGETS := FuzzClientBrokerStream FuzzClientConnack
 
 .PHONY: fuzz-run
 fuzz-run:
@@ -108,21 +117,22 @@ fuzz-run:
 	for pkg in $$($(GO) list ./...); do \
 	  list=$$($(GO) test "$$pkg" -list '^Fuzz'); \
 	  for fn in $$(printf '%s\n' "$$list" | grep '^Fuzz' || true); do \
+	    case " $(FUZZ_EXCLUDE) " in *" $$fn "*) echo "== fuzz: skip $$pkg $$fn (FUZZ_EXCLUDE) =="; continue;; esac; \
 	    n=$$((n+1)); \
 	    echo "== fuzz: $$pkg $$fn (fuzztime=$(FUZZ_FOR)) =="; \
 	    $(GO) test "$$pkg" -run '^$$' -fuzz "^$$fn$$" -fuzztime=$(FUZZ_FOR); \
 	  done; \
 	done; \
-	if [ "$$n" -eq 0 ]; then echo "fuzz: no Fuzz targets found" >&2; exit 1; fi; \
+	if [ "$$n" -eq 0 ]; then echo "fuzz: no Fuzz targets ran" >&2; exit 1; fi; \
 	echo "fuzz: $$n targets passed"
 
 .PHONY: fuzz-smoke
-fuzz-smoke: ## run every Fuzz target of every package for 10s each (CI smoke gate)
-	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=10s
+fuzz-smoke: ## run every in-process Fuzz target for 10s each (CI smoke gate; socket targets only in `make fuzz`)
+	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=10s FUZZ_EXCLUDE="$(FUZZ_SOCKET_TARGETS)"
 
 .PHONY: fuzz
 fuzz: ## run every Fuzz target of every package for FUZZTIME (default 5m)
-	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=$(FUZZTIME)
+	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=$(FUZZTIME) FUZZ_EXCLUDE=
 
 .PHONY: cover-check
 cover-check: ## per-package coverage gate (COVER_MIN percent, default 90); NOT part of `check`
