@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,5 +78,53 @@ func TestBlockedHandlerWithProgressIsNotAStall(t *testing.T) {
 	case <-c.ConnectionLost():
 		t.Fatal("MQ-P4-test-142: connection closed over a running handler (send quota judged stalled)")
 	default:
+	}
+}
+
+// TestNoOnDisconnectAfterTheRunContextEnds (MQ-P4-test-145): the lost arm
+// of the reconnect loop checks the run context before it reports the drop.
+// A pending connection-lost token and an ended run context are ready
+// together when the loop selects (both set from OnConnectError, which runs
+// on the loop goroutine); select picks either at random, and whichever it
+// picks, no OnDisconnect may fire for a loop whose run context ended.
+// Without the check in the lost arm about half the runs fire one.
+func TestNoOnDisconnectAfterTheRunContextEnds(t *testing.T) {
+	const runs = 60
+	hits := 0
+	for range runs {
+		g := &r7Connector{lost: make(chan struct{}, 1), firstOK: 1}
+		ctx, cancel := context.WithCancel(context.Background())
+		armed := make(chan struct{})
+		var once sync.Once
+		lc := NewLifecycle(LifecycleConfig{
+			InitialBackoff: time.Hour, MaxBackoff: time.Hour, FlapWindow: -1,
+			OnConnectError: func(error) {
+				once.Do(func() {
+					// Both select arms are ready before the loop selects again.
+					g.lost <- struct{}{}
+					cancel()
+					close(armed)
+				})
+			},
+		}, g)
+		var afterEnd atomic.Int32
+		lc.OnDisconnect(func(ctx context.Context) {
+			if ctx.Err() != nil {
+				afterEnd.Add(1)
+			}
+		})
+		if err := lc.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		g.lost <- struct{}{} // first drop: reconnect attempt 2 fails, the callback arms the race
+		<-armed
+		// Stop waits for the loop to return, so the select has run.
+		_ = lc.Stop(context.Background())
+		if afterEnd.Load() > 0 {
+			hits++
+		}
+	}
+	if hits > 0 {
+		t.Fatalf("MQ-P4-test-145: %d/%d runs fired OnDisconnect after the run context ended; want none", hits, runs)
 	}
 }
