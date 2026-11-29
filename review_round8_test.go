@@ -7,9 +7,11 @@ package mqtt
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"testing"
+	"time"
 )
 
 // r8iLink builds a hand-made link through the production constructor
@@ -28,4 +30,33 @@ func r8iLink(t testing.TB, c *TCPClient, r io.Reader, w io.Writer) *link {
 		w = io.Discard
 	}
 	return c.newLink(conn, bufio.NewReader(r), bufio.NewWriter(w))
+}
+
+// r8iMarkerTopic is the topic r8iMarker publishes on; tests that count
+// b.Published() leave it out.
+const r8iMarkerTopic = "r8i/marker"
+
+// r8iMarker publishes a QoS 0 marker and waits until the mock recorded it.
+// The mock reads one connection in order, so everything the client wrote
+// before the marker has been recorded by then (barrier B2 of MQ-P3-test-09).
+func r8iMarker(t *testing.T, b *mockBroker, c *TCPClient) {
+	t.Helper()
+	before := r8iCountTopic(b, r8iMarkerTopic)
+	if err := c.Publish(context.Background(), r8iMarkerTopic, nil, QoS0, false); err != nil {
+		t.Fatalf("marker publish: %v", err)
+	}
+	if !lcPoll(5*time.Second, func() bool { return r8iCountTopic(b, r8iMarkerTopic) > before }) {
+		t.Fatal("the mock never recorded the marker PUBLISH")
+	}
+}
+
+// r8iCountTopic counts the PUBLISHes the mock recorded on topic.
+func r8iCountTopic(b *mockBroker, topic string) int {
+	n := 0
+	for _, p := range b.Published() {
+		if p.Topic == topic {
+			n++
+		}
+	}
+	return n
 }

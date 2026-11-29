@@ -149,31 +149,32 @@ func (f *flappyConnector) ConnectionLost() <-chan struct{} { return f.lost }
 func TestLifecycleFlappingBrokerIsDamped(t *testing.T) {
 	t.Parallel()
 
-	f := newFlappyConnector()
-	lc := NewLifecycle(LifecycleConfig{
-		InitialBackoff: 50 * time.Millisecond,
-		MaxBackoff:     time.Second,
-		Jitter:         -1, // disable (<=0 returns d unchanged)
-		FlapWindow:     time.Hour,
-	}, f)
+	// MQ-P3-test-08: in a synctest bubble the clock only moves when every
+	// goroutine waits, so the count after 300 ms is exact, not a window
+	// a slow runner can miss.
+	synctest.Test(t, func(t *testing.T) {
+		f := newFlappyConnector()
+		lc := NewLifecycle(LifecycleConfig{
+			InitialBackoff: 50 * time.Millisecond,
+			MaxBackoff:     time.Second,
+			Jitter:         -1, // disable (<=0 returns d unchanged)
+			FlapWindow:     time.Hour,
+		}, f)
 
-	ctx := t.Context()
-	if err := lc.Start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	defer func() { _ = lc.Stop(context.Background()) }()
+		if err := lc.Start(t.Context()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		defer func() { _ = lc.Stop(context.Background()) }()
 
-	time.Sleep(300 * time.Millisecond)
-	got := f.connects.Load()
-	// Damped: first connect plus a handful of delayed retries (50, 100,
-	// 200ms flap delays, plus at most a few timer-driven probes). The
-	// undamped loop measured six-digit connect counts in this window.
-	if got > 15 {
-		t.Fatalf("flapping connector was reconnected %d times in 300ms — event-driven reconnect is undamped", got)
-	}
-	if got < 2 {
-		t.Fatalf("reconnect loop appears dead: %d connects", got)
-	}
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		// Connects at 0, 50 and 150 ms: flap delays of 50 and 100 ms; the
+		// next one (200 ms) is due at 350 ms. The undamped loop measured
+		// six-digit connect counts in this window.
+		if got := f.connects.Load(); got != 3 {
+			t.Fatalf("flapping connector was connected %d times in 300 ms, want 3 (connects at 0, 50, 150 ms)", got)
+		}
+	})
 }
 
 // stableConnector succeeds on every Connect and lets the test signal a

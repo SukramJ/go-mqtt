@@ -91,11 +91,16 @@ func TestAckForQueuedEntryKeepsReceiveMaximum(t *testing.T) {
 	b.SetSessionPresent(true)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &rm})
 	_ = c.Disconnect(context.Background())
-	before := len(b.Published())
+	before := r8iCountTopic(b, "s/q1")
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
-	time.Sleep(100 * time.Millisecond)
-	if n := len(b.Published()) - before; n != 1 {
+	// MQ-P3-test-08: wait for the replay, then a marker the client writes
+	// after its replay, instead of a fixed 100 ms window.
+	if !lcPoll(2*time.Second, func() bool { return r8iCountTopic(b, "s/q1") > before }) {
+		t.Fatal("the resumed session replayed nothing")
+	}
+	r8iMarker(t, b, c)
+	if n := r8iCountTopic(b, "s/q1") - before; n != 1 {
 		t.Fatalf("replay sent %d, want 1", n)
 	}
 	// PUBACK (v5, reason 0) for identifier 3, which was not re-sent here.
@@ -103,7 +108,7 @@ func TestAckForQueuedEntryKeepsReceiveMaximum(t *testing.T) {
 		t.Fatalf("inject: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
-	if n := len(b.Published()) - before; n > int(rm) {
+	if n := r8iCountTopic(b, "s/q1") - before; n > int(rm) {
 		t.Fatalf("%d PUBLISHes unacknowledged on a link whose Receive Maximum is %d", n, rm)
 	}
 }
