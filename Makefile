@@ -153,6 +153,13 @@ cover-check: ## per-package coverage gate (COVER_MIN percent, default 90); NOT p
 	done; \
 	exit $$status
 
+# e2e broker images, pinned by the digest of the multi-arch image index
+# (resolved 2026-11-29 with `docker buildx imagetools inspect <tag>`), so
+# the required e2e check runs the image it was last green against. The tag
+# stays for readability; docker uses the digest. Bump both by hand.
+E2E_MOSQUITTO_IMAGE ?= eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+E2E_EMQX_IMAGE      ?= emqx/emqx:5.8@sha256:a1e3d10fa1dcc8c94325b815a93b5b5974253a97cb36470b44e47d5d3ef9cd13
+
 .PHONY: e2e-certs
 e2e-certs: ## generate the e2e CA + server TLS cert (idempotent unless expired/expiring soon)
 	$(GO) run ./e2e/gencert -out e2e/testdata/certs
@@ -160,22 +167,26 @@ e2e-certs: ## generate the e2e CA + server TLS cert (idempotent unless expired/e
 .PHONY: e2e-up
 e2e-up: e2e-certs ## start the e2e mosquitto + emqx docker containers
 	docker rm -f gomqtt-e2e-mosquitto gomqtt-e2e-emqx >/dev/null 2>&1 || true
-# Both files are disposable, gitignored test credentials. They must be
-# world-readable: on Linux (CI) the bind mount preserves real ownership,
-# and mosquitto runs as uid 1883 in the container — it cannot read a
-# 0600 key owned by the host user, nor a root-owned passwd, so the
-# broker silently never comes up. The passwd chmod runs inside the
-# container because the file belongs to root there.
-	docker run --rm --entrypoint /bin/sh -v $(CURDIR)/e2e/testdata:/work eclipse-mosquitto:2 \
-	  -c 'rm -f /work/passwd && mosquitto_passwd -b -c /work/passwd e2e e2epass && chmod 0644 /work/passwd'
-	chmod 0644 e2e/testdata/certs/server.key
-	docker run -d --name gomqtt-e2e-mosquitto \
-	  -p 1883:1883 -p 8883:8883 -p 1884:1884 \
+# Both files are disposable, gitignored test credentials, and both stay
+# owner-only (0600, as e2e/gencert documents for the key). On Linux (CI)
+# the bind mount preserves real ownership, so both containers run as the
+# invoking user (--user): mosquitto then reads the host user's 0600 key
+# and passwd, and the passwd is written as that user instead of root. A
+# mosquitto started as non-root runs as that uid and skips its privilege
+# drop. The chmod repairs a key left 0644 by an older recipe.
+	chmod 0600 e2e/testdata/certs/server.key
+	docker run --rm --user "$$(id -u):$$(id -g)" --entrypoint /bin/sh \
+	  -v $(CURDIR)/e2e/testdata:/work $(E2E_MOSQUITTO_IMAGE) \
+	  -c 'rm -f /work/passwd && mosquitto_passwd -b -c /work/passwd e2e e2epass && chmod 0600 /work/passwd'
+# Ports are published on loopback only: the plain and TLS listeners are
+# anonymous, and nothing outside this host needs to reach them.
+	docker run -d --name gomqtt-e2e-mosquitto --user "$$(id -u):$$(id -g)" \
+	  -p 127.0.0.1:1883:1883 -p 127.0.0.1:8883:8883 -p 127.0.0.1:1884:1884 \
 	  -v $(CURDIR)/e2e/testdata:/mosquitto/config:ro \
-	  eclipse-mosquitto:2
+	  $(E2E_MOSQUITTO_IMAGE)
 	docker run -d --name gomqtt-e2e-emqx \
-	  -p 2883:1883 \
-	  emqx/emqx:5.8
+	  -p 127.0.0.1:2883:1883 \
+	  $(E2E_EMQX_IMAGE)
 # Block until both brokers actually accept MQTT connections. A TCP probe
 # against the mapped host port is NOT a readiness signal: docker-proxy
 # accepts on the host port the instant the container starts and resets
