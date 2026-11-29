@@ -17,23 +17,26 @@ permissions:
   contents: read
   security-events: write # required to upload CodeQL results
 
+# Stale pull-request runs are cancelled; a run on main (push or the weekly
+# schedule, each in its own group) never is.
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  GO_VERSION: "1.27.4"
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
     name: codeql (go)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          go-version-file: go.mod
+          # No module cache in the one job that holds a write scope
+          # (security-events: write): a cache restored here could be
+          # poisoned by any job that writes it (CR-P1-sup-03 class).
+          cache: false
       - name: Initialize CodeQL
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
@@ -42,6 +45,8 @@ jobs:
           # is rejected for Go). autobuild runs the module's `go build` —
           # the same assumption the `build` CI job already relies on.
           build-mode: autobuild
+          # Query filters for reviewed false positives; see the file.
+          config-file: ./.github/codeql/codeql-config.yml
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
