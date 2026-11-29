@@ -1095,7 +1095,10 @@ func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
 	l.sendMu.Unlock()
 	if err != nil {
 		c.teardownLink(l, l.graceful.Load())
-		return err
+		// The link is gone either way (a socket closed by a concurrent
+		// teardown, a write deadline the broker let expire): report it as
+		// the connection loss it is, with the socket error kept.
+		return fmt.Errorf("mqtt/tcp: %w: %w", ErrConnectionLost, err)
 	}
 	return nil
 }
