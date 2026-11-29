@@ -162,8 +162,10 @@ _, _ = client.Subscribe(ctx, "home/#", mqtt.QoS0, onAudit,
 	mqtt.WithSubscriptionID(2))
 ```
 
-**Why it exists.** A broker sends one copy of a PUBLISH *per matching
-subscription* (§3.3.4). A client that decides delivery by re-matching
+**Why it exists.** A broker may send one copy of a PUBLISH *per matching
+subscription* (§3.3.4: one copy is required, [MQTT-3.3.4-2], further
+copies are allowed; Mosquitto 2.1.2 sends one per subscription on both
+dialects). A client that decides delivery by re-matching
 each copy's topic against every filter it holds multiplies the two: two
 overlapping filters, two copies, both handlers on each copy — every
 handler runs twice per published message. Measured against Mosquitto

@@ -128,7 +128,9 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 //
 // It exists because without it a client cannot tell which of its own
 // subscriptions a delivered message arrived for, and that is not academic:
-// a broker sends one copy of a PUBLISH per matching subscription (§3.3.4),
+// a broker may send one copy of a PUBLISH per matching subscription
+// (§3.3.4: one copy is required, [MQTT-3.3.4-2], further copies are
+// allowed; Mosquitto 2.1.2 sends one per subscription on both dialects),
 // so a client holding two overlapping filters receives two copies and — if
 // it decides delivery by re-matching the topic against every filter it
 // holds — invokes every matching handler for each copy. Two overlapping
