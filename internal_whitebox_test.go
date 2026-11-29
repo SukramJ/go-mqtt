@@ -13,10 +13,10 @@ package mqtt
 // equivalent through a live reconnect would be flaky.
 
 import (
-	"bufio"
+	"bytes"
 	"context"
-	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"sukramj.dev/go-mqtt/protocol"
@@ -55,7 +55,8 @@ func TestReplaySubscriptionsWriteFrameTooLargeSkipsWithWarn(t *testing.T) {
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "replay-toolarge"})
 	c.subs = []subscription{{filter: "topic/too/long/to/fit", options: protocol.SubscribeOptions{QoS: 0}}}
-	l := &link{w: bufio.NewWriter(io.Discard), outboundMax: 5, stop: make(chan struct{})}
+	l := r8iLink(t, c, nil, nil)
+	l.outboundMax = 5
 
 	done := make(chan struct{})
 	go func() {
@@ -83,7 +84,7 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 	t.Parallel()
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "await-stopped"})
-	l := &link{stop: make(chan struct{})}
+	l := r8iLink(t, c, nil, nil)
 	close(l.stop)
 
 	id, gen, err := c.ids.Acquire()
@@ -119,26 +120,33 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 func TestKeepAliveLoopDisabledWhenPingIntervalNonPositive(t *testing.T) {
 	t.Parallel()
 
-	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "keepalive-disabled"})
-	l := &link{stop: make(chan struct{})}
-	l.wg.Add(1)
+	// MQ-P3-test-09: in a synctest bubble an hour of idle passes at once,
+	// and what the loop wrote in it is counted, not assumed.
+	synctest.Test(t, func(t *testing.T) {
+		c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "keepalive-disabled"})
+		var written bytes.Buffer
+		l := r8iLink(t, c, nil, &written)
+		l.wg.Add(1)
 
-	done := make(chan struct{})
-	go func() {
-		c.keepAliveLoop(l)
-		close(done)
-	}()
+		done := make(chan struct{})
+		go func() {
+			c.keepAliveLoop(l)
+			close(done)
+		}()
 
-	// Give a (wrongly) enabled loop a chance to misbehave before closing
-	// stop.
-	time.Sleep(30 * time.Millisecond)
-	close(l.stop)
-
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("keepAliveLoop with a zero ping interval never exited on stop")
-	}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if written.Len() != 0 || l.outstandingPings.Load() != 0 {
+			t.Fatalf("keepAliveLoop with a zero ping interval wrote %d bytes, %d pings outstanding", written.Len(), l.outstandingPings.Load())
+		}
+		close(l.stop)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("keepAliveLoop with a zero ping interval never exited on stop")
+		}
+	})
 }
 
 // TestAddSubscriptionReplacesInPlace proves re-subscribing the same filter

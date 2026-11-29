@@ -112,7 +112,8 @@ func WithNoLocal() SubscribeOption {
 
 // WithRetainAsPublished sets the MQTT 5.0 Retain As Published option: the
 // broker keeps the original PUBLISH retain flag instead of clearing it
-// when forwarding to this subscription.
+// when forwarding to this subscription, so [Message.Retain] no longer
+// tells a retained replay from a live retained publish.
 func WithRetainAsPublished() SubscribeOption {
 	return func(o *subscribeOptions) { o.retainAsPublished = true }
 }
@@ -129,7 +130,9 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 //
 // It exists because without it a client cannot tell which of its own
 // subscriptions a delivered message arrived for, and that is not academic:
-// a broker sends one copy of a PUBLISH per matching subscription (§3.3.4),
+// a broker may send one copy of a PUBLISH per matching subscription
+// (§3.3.4: one copy is required, [MQTT-3.3.4-2], further copies are
+// allowed; Mosquitto 2.1.2 sends one per subscription on both dialects),
 // so a client holding two overlapping filters receives two copies and — if
 // it decides delivery by re-matching the topic against every filter it
 // holds — invokes every matching handler for each copy. Two overlapping
@@ -172,7 +175,7 @@ type SubscribeResult struct {
 // 3.1.1 link they carry their protocol defaults.
 type ConnectResult struct {
 	// SessionPresent reports whether the broker resumed an existing
-	// session (§3.2.2.1.1).
+	// session (5.0 §3.2.2.1.1, 3.1.1 §3.2.2.2).
 	SessionPresent bool
 	// ReasonCode is the CONNACK reason code (Success on a normal accept).
 	ReasonCode ReasonCode

@@ -8,15 +8,17 @@ import (
 	"fmt"
 )
 
-// Sentinel errors returned by the codec. All decode-side failures wrap
-// [ErrMalformedPacket] (or [ErrFrameTooLarge]); all encode-side input
-// violations wrap [ErrProtocolViolation] or [ErrStringTooLong]. Callers
-// match them with [errors.Is].
+// Sentinel errors returned by the codec. A decode failure caused by the
+// bytes wraps [ErrMalformedPacket] (or [ErrFrameTooLarge]); an encode-side
+// input violation wraps [ErrProtocolViolation] or [ErrStringTooLong]. A
+// [Version] other than [V311] or [V50], passed to any encoder or decoder,
+// yields [ErrProtocolViolation]. Callers match them with [errors.Is].
 var (
 	// ErrMalformedPacket indicates a packet whose bytes could not be
 	// decoded per the MQTT spec (truncated field, illegal length,
 	// disallowed/duplicate property, ...). Every decoder returns a value
-	// wrapping this sentinel; decoders never panic on arbitrary input.
+	// wrapping this sentinel for bytes it cannot decode; decoders never
+	// panic on arbitrary input.
 	ErrMalformedPacket = errors.New("mqtt: malformed packet")
 
 	// ErrProtocolViolation indicates a semantically illegal packet — one

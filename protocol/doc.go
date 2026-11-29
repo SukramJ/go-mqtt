@@ -60,19 +60,14 @@
 //
 // Limits and known gaps:
 //
-//   - Memory amplification from repeatable properties is bounded only by
-//     the frame-size cap, not by a count limit — the spec sets none. User
-//     Property (0x26) and, on a PUBLISH, Subscription Identifier (0x0B) may
-//     repeat arbitrarily often, and each occurrence allocates: a User
-//     Property costs 5 wire bytes (id + two empty-string length prefixes)
-//     but roughly 48 bytes of [UserProperty] slice element plus two string
-//     headers, and a Subscription Identifier costs 2 wire bytes for an 8-
-//     byte slot. A hostile 1 MiB frame — the [ReadFrame] cap the client
-//     defaults to — therefore decodes to on the order of 6-7 MB of live
-//     heap (~210k user properties, or ~520k subscription identifiers, plus
-//     slice-growth overshoot) before the packet is handed to the caller.
-//     That is the deliberate bound: lower the packet-size cap the client
-//     advertises (TCPConfig.MaximumPacketSize) to lower it further.
+//   - Repeatable properties are capped per kind: a decoded property block
+//     keeps at most [MaxRepeatedProperties] User Properties (0x26) and as
+//     many Subscription Identifiers (0x0B); further values are still
+//     validated, then counted in [Properties.Dropped] and not kept, and the
+//     packet is accepted. The specification sets no count limit, so the
+//     cap, not the frame size, bounds the memory a hostile property block
+//     can cost; the [ReadFrame] limit (TCPConfig.MaximumPacketSize in the
+//     client) still bounds the bytes read.
 //   - The property allow-table is direction-blind: it encodes which packet
 //     type may carry a property, not which peer may send it, so a
 //     client-encoded PUBLISH carrying a Subscription Identifier

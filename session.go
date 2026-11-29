@@ -68,6 +68,11 @@ type StoredMessage struct {
 // session (CONNACK Session Present = 1). Implementations MUST be safe for
 // concurrent use: the read loop, the keep-alive loop and application
 // Publish calls all touch the store from different goroutines.
+//
+// A TCPClient uses its own in-memory store; no configuration accepts
+// another yet. The methods must return promptly: the read loop calls them
+// while it holds the lock a teardown takes, so a slow store delays
+// Disconnect and every reconnect.
 type SessionStore interface {
 	// Save inserts or replaces the entry keyed by (m.ID, m.Kind). The
 	// store owns the sequence number: a new key is assigned the next
@@ -369,7 +374,8 @@ func (q *quota) releaseAt(gen uint64) bool {
 // limit: none could have been handed out during the wait, since avail
 // stayed at zero. The caller recovers those permits the only way the
 // protocol allows, by closing the connection so the reconnect re-seeds the
-// quota (§4.4 forbids resending on the same connection).
+// quota (5.0 §4.4 forbids resending on the same connection,
+// [MQTT-4.4.0-1]; 3.1.1 makes the reconnect the only required resend).
 func (q *quota) acquireWithin(ctx context.Context, limit time.Duration) (gen uint64, stalled bool, err error) {
 	timer := time.NewTimer(limit)
 	defer timer.Stop()

@@ -23,7 +23,9 @@ import (
 // out a single delayed or dropped PINGRESP — a GC pause, a scheduler stall
 // on a CPU-throttled host, a momentary network blip — without a spurious
 // ping_timeout + reconnect, while still catching a genuinely half-open
-// socket within 2×pingInterval.
+// socket within 2×pingInterval (§3.1.2.10: the client SHOULD close after a
+// reasonable time without PINGRESP; two intervals is this client's
+// reasonable time).
 const pingTimeoutThreshold = 2
 
 // peerNoiseBurst and peerNoiseEvery bound the warnings for repeatable peer
@@ -221,16 +223,18 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 			c.protocolError(l, protocol.MalformedPacketReason)
 			return false
 		}
-		// This client does not participate in enhanced authentication; a
-		// server-initiated AUTH is a protocol error here.
+		// This client does not participate in enhanced authentication and
+		// sends no Authentication Method, so a server AUTH breaks
+		// [MQTT-4.12.0-6]: a Protocol Error (§4.13.1).
 		c.logger.Warn("mqtt.tcp.unexpected_auth")
 		c.protocolError(l, protocol.ProtocolErrorReason)
 		return false
 	default:
 		// CONNECT/CONNACK/SUBSCRIBE/UNSUBSCRIBE/PINGREQ are client→server
 		// only, and a CONNACK is additionally forbidden after the first one
-		// ([MQTT-3.2.0-1]). Receiving any of them is a §4.13 Protocol Error,
-		// not a frame to log and read past: the peer's state machine is
+		// (5.0 [MQTT-3.2.0-2]; 3.1.1 has no numbered statement). Receiving
+		// any of them is a Protocol Error (5.0 §4.13; 3.1.1 §4.8,
+		// [MQTT-4.8.0-1]), not a frame to log and read past: the peer's state machine is
 		// desynchronised from ours, so every subsequent frame it sends is
 		// suspect. Tear the connection down with 0x82 like every other
 		// protocol violation in this file. (Reserved/unknown packet types
@@ -423,12 +427,8 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 // inboundQuotaExceeded reports whether a new inbound QoS 2 exchange would
 // exceed the Receive Maximum this client advertised. Only an MQTT 5.0 link
 // with a configured [TCPConfig.ReceiveMaximum] has one; otherwise the
-// identifier space (65 535) is the bound. It also makes sure the link's
-// exchange set exists (a link built by a test may not have one).
+// identifier space (65 535) is the bound.
 func (c *TCPClient) inboundQuotaExceeded(l *link) bool {
-	if l.inboundQoS2 == nil {
-		l.inboundQoS2 = make(map[uint16]struct{})
-	}
 	if c.version != protocol.V50 || c.cfg.ReceiveMaximum == 0 {
 		return false
 	}
@@ -452,7 +452,7 @@ func (c *TCPClient) dispatchOn(l *link, msg *Message) {
 // An identifier with no dedup record — the broker retrying a PUBREL whose
 // PUBCOMP was lost, or a session this side discarded — is still answered,
 // because leaving it unanswered strands the peer's exchange. But it is
-// answered with 0x92 Packet Identifier not found (§3.6.2.1), not Success:
+// answered with 0x92 Packet Identifier not found (§3.7.2.1), not Success:
 // Success asserts the message was delivered exactly once by this client,
 // which is precisely what it cannot claim for state it does not have. On an
 // MQTT 3.1.1 link the PUBCOMP carries no reason code at all, so the same
@@ -557,8 +557,8 @@ func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ac
 // closes l.stop under the same lock. A teardown therefore either waits for
 // a settle in progress, or the settle sees the link stopping and leaves the
 // exchange alone (live = false) — it never lands after the reconnect that
-// teardown permits. A store call can block (a persistent [SessionStore] is
-// an explicitly supported extension point), and a read loop held there
+// teardown permits. A store call can block (the [SessionStore] interface
+// leaves room for a persistent store), and a read loop held there
 // across a teardown and a resumed reconnect would otherwise delete the
 // entry the new session has just replayed and free its identifier, whose
 // generation a resumed session keeps. The identifier and permit releases

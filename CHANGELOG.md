@@ -157,7 +157,8 @@ under "Changed" give the new behaviour.
   Identifier restores the previous identifier with the previous handler.
 - The first connect of a `TCPClient` always sends Clean Start 1, also with
   `CleanStart: false`: the client holds no session state yet, and
-  [MQTT-3.2.2-4] forbids accepting a resumed one. Later reconnects of the
+  MQTT 5.0 [MQTT-3.2.2-4] forbids accepting a resumed one (3.1.1 §3.2.2.2
+  leaves it to the client; this client refuses on both). Later reconnects of the
   same `TCPClient` ask to resume as before; a process restart therefore
   does not resume the broker's session. On MQTT 5.0 with
   `SessionExpirySeconds: 0` every connect starts clean (the session ends

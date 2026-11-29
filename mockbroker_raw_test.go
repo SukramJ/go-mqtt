@@ -252,12 +252,11 @@ func TestProtocolErrorDisconnectByVersion(t *testing.T) {
 
 			assertTearsDown(t, b, c, byte(protocol.Pubrel)<<4, []byte{0x00, 0x01}, "invalid fixed-header flags")
 
-			// A positive count is polled for; a zero count is read after a
-			// grace period for anything the client flushed before closing.
-			if tc.wantDisconnects > 0 {
-				lcPoll(2*time.Second, func() bool { return b.DisconnectCount() >= tc.wantDisconnects })
-			} else {
-				time.Sleep(150 * time.Millisecond)
+			// The client closed the socket: once the mock has read it to
+			// its end, every DISCONNECT the client wrote is counted
+			// (MQ-P3-test-09).
+			if !lcPoll(2*time.Second, func() bool { return b.ClosedCount() == b.ConnCount() }) {
+				t.Fatal("the client never closed the connection")
 			}
 			if got := b.DisconnectCount(); got != tc.wantDisconnects {
 				t.Fatalf("broker received %d DISCONNECT(s), want %d", got, tc.wantDisconnects)

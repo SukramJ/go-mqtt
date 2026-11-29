@@ -171,6 +171,16 @@ func TestPublishRejectedPubrecYieldsReasonError(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Publish never returned")
 	}
+
+	// MQ-P3-test-03: a PUBREC of 0x80 or above ends the exchange; the
+	// client sends no PUBREL for it ([MQTT-4.3.3-4]). Two QoS 1 round
+	// trips: the second PUBLISH is written after the read loop finished
+	// handling the PUBREC, so any PUBREL it sent is recorded by then.
+	assertStillConnected(t, c)
+	assertStillConnected(t, c)
+	if _, ok := findAck(b.Acks(), protocol.Pubrel, msgs[0].ID); ok {
+		t.Fatal("client sent PUBREL after a PUBREC 0x87; the exchange must end without one")
+	}
 }
 
 // TestQoS2DuplicatePubrecInPubrelStateResendsPubrel proves a second PUBREC

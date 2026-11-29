@@ -162,8 +162,10 @@ _, _ = client.Subscribe(ctx, "home/#", mqtt.QoS0, onAudit,
 	mqtt.WithSubscriptionID(2))
 ```
 
-**Why it exists.** A broker sends one copy of a PUBLISH *per matching
-subscription* (§3.3.4). A client that decides delivery by re-matching
+**Why it exists.** A broker may send one copy of a PUBLISH *per matching
+subscription* (§3.3.4: one copy is required, [MQTT-3.3.4-2], further
+copies are allowed; Mosquitto 2.1.2 sends one per subscription on both
+dialects). A client that decides delivery by re-matching
 each copy's topic against every filter it holds multiplies the two: two
 overlapping filters, two copies, both handlers on each copy — every
 handler runs twice per published message. Measured against Mosquitto
@@ -263,6 +265,12 @@ validation errors raised before any bytes reach the broker
 (`protocol.ErrProtocolViolation`, `protocol.ErrMalformedPacket`,
 `protocol.ErrStringTooLong`) are neutral.
 
+A connection drop fails every QoS 1/2 publish in flight with
+`ErrConnectionLost` at once, and each counts: with `FailureThreshold` or more
+publishes in flight, one drop opens the circuit even when the reconnect
+follows at once. Call `Breaker.Reset` from `Lifecycle.OnConnect` to close it
+after a reconnect.
+
 ## Wiring helpers
 
 Decorating only half the client is the usual shape: a `Breaker` guards the
@@ -336,15 +344,17 @@ Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).
 make test          # race-detector unit + integration tests (mock broker), no network
 make test-cover     # tests + coverage report
 make cover-check    # per-package coverage gate (COVER_MIN=90 by default)
-make fuzz-smoke     # 10s per protocol Fuzz target — cheap CI regression net
-make fuzz           # FUZZTIME per target (default 5m) — longer local/CI fuzz run
+make fuzz-smoke     # 10s per in-process Fuzz target of every package — cheap CI regression net
+make fuzz           # FUZZTIME per Fuzz target of every package (default 5m) — longer local run
 make check          # vet + fmt-check + lint + test — the pre-commit/pre-push gate
 ```
 
 The `e2e/` package exercises real brokers over Docker (mosquitto and
 EMQX, both protocol versions, TLS, auth, QoS 0/1/2, retained replay,
 LWT, session resumption, reconnection). It is gated by environment
-variables and skips itself when no broker is reachable:
+variables and skips itself when no broker is reachable; under
+`make test-e2e` (which sets `MQTT_E2E_REQUIRE=1`) a missing broker fails
+the run instead:
 
 ```sh
 make e2e-up      # start mosquitto (plain/TLS/password listeners) + EMQX via docker

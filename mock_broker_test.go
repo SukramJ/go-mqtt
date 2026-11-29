@@ -81,6 +81,9 @@ type mockBroker struct {
 	cur *mockLink // the most recently accepted connection, nil once closed
 
 	connCount atomic.Int32
+	// closedCount counts connections whose serve loop returned: everything
+	// the client wrote on them before closing has been read and recorded.
+	closedCount atomic.Int32
 
 	// CONNACK scripting.
 	rejectConnect  mockOneShotByte
@@ -110,6 +113,7 @@ type mockBroker struct {
 	dupNextPuback   atomic.Bool
 	dropNextPubrec  atomic.Int32
 	dropNextPubcomp atomic.Int32
+	pubcompReason   mockOneShotByte
 
 	// UNSUBACK scripting.
 	dropNextUnsuback atomic.Int32
@@ -124,6 +128,22 @@ type mockBroker struct {
 	// lastDisconnect holds the reason code of the last DISCONNECT the
 	// client sent, plus 1 so the zero value means "none received".
 	lastDisconnect atomic.Uint32
+
+	// complainHook, when set, receives the mock's complaints about what a
+	// test sent or asked it to send instead of b.t.Errorf (the mock's own
+	// self-tests set it).
+	complainHook atomic.Pointer[func(string)]
+}
+
+// complain reports a frame or a script the mock refuses to play along
+// with: through complainHook when set, otherwise as a test error.
+func (b *mockBroker) complain(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if h := b.complainHook.Load(); h != nil {
+		(*h)(msg)
+		return
+	}
+	b.t.Error(msg)
 }
 
 // newMockBroker starts a listener on a random local port. The listener is
@@ -146,6 +166,13 @@ func (b *mockBroker) URL() string { return "tcp://" + b.listener.Addr().String()
 
 // ConnCount returns the total number of accepted TCP connections.
 func (b *mockBroker) ConnCount() int { return int(b.connCount.Load()) }
+
+// ClosedCount returns how many connections the broker has finished
+// serving (the client closed it, or the broker did). Once it reaches
+// ConnCount, every frame a client sent has been recorded, so a test can
+// assert that something was NOT sent without waiting out a window
+// (MQ-P3-test-09).
+func (b *mockBroker) ClosedCount() int { return int(b.closedCount.Load()) }
 
 // ---------------------------------------------------------------------------
 // Connection lifecycle
@@ -214,6 +241,7 @@ func (b *mockBroker) serve(l *mockLink) {
 		}
 		b.mu.Unlock()
 		_ = l.conn.Close()
+		b.closedCount.Add(1)
 	}()
 
 	connected := false
@@ -223,6 +251,14 @@ func (b *mockBroker) serve(l *mockLink) {
 			return
 		}
 		pt := frame.PacketType()
+		if err := frame.ValidateFlags(); err != nil {
+			// Reserved flags hold fixed values (5.0 [MQTT-2.1.3-1], 3.1.1
+			// [MQTT-2.2.2-1]); a broker closes the connection on wrong ones
+			// (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on 5.0, §4.13)
+			// (MQ-P3-test-05).
+			b.complain("mockbroker: %s with fixed-header flags 0x%X: %v", pt, frame.Header&0x0F, err)
+			return
+		}
 		if !connected && pt != protocol.Connect {
 			b.t.Errorf("mockbroker: expected CONNECT, got %s", pt)
 			return
@@ -238,7 +274,10 @@ func (b *mockBroker) serve(l *mockLink) {
 			l.version = info.version
 			connected = true
 			b.recordConnect(info)
-			if err := l.sendRaw(byte(protocol.Connack)<<4, b.buildConnack(info.version)); err != nil {
+			body, refused := b.buildConnack(info.version)
+			if err := l.sendRaw(byte(protocol.Connack)<<4, body); err != nil || refused {
+				// A server closes the connection after a refusing
+				// CONNACK ([MQTT-3.2.2-7] on 5.0, [MQTT-3.2.2-5] on 3.1.1).
 				return
 			}
 
@@ -306,6 +345,14 @@ func (b *mockBroker) serve(l *mockLink) {
 				return
 			}
 			b.recordAck(ack)
+			if ack.ReasonCode.IsError() {
+				// A PUBREC of 0x80 or above ends the exchange and frees
+				// the identifier; a broker sends no PUBREL after it
+				// (§4.3.3, [MQTT-4.3.3-4]). Resolve the InjectPublish
+				// waiter as a PUBCOMP would (MQ-P3-test-01).
+				l.resolve(l.pubcomps, ack.PacketID)
+				continue
+			}
 			// The broker is the original publisher of an injected QoS 2
 			// message: reply PUBREL right away and wait for PUBCOMP.
 			rel := &protocol.AckPacket{Version: l.version, Type: protocol.Pubrel, PacketID: ack.PacketID}
@@ -827,7 +874,7 @@ func (b *mockBroker) ConnectProperties() *protocol.Properties {
 }
 
 // mockOneShotByte is a scriptable "next call only" byte value, used by
-// RejectNextConnect.
+// RejectNextConnect and PubcompReason.
 type mockOneShotByte struct {
 	mu    sync.Mutex
 	armed bool
@@ -851,47 +898,116 @@ func (o *mockOneShotByte) take() (byte, bool) {
 }
 
 // RejectNextConnect makes the next CONNACK carry reason as a non-success
-// return/reason code, then revert to accepting.
+// return/reason code, with Session Present 0, and close the connection
+// after it as a server must; then revert to accepting.
 func (b *mockBroker) RejectNextConnect(reason byte) { b.rejectConnect.arm(reason) }
 
 // SetSessionPresent sets the CONNACK Session Present bit used for every
 // subsequent connect, until changed again.
 func (b *mockBroker) SetSessionPresent(v bool) { b.sessionPresent.Store(v) }
 
-// SetConnackProperties sets the MQTT 5.0 CONNACK properties (a subset:
-// ReceiveMaximum, ServerKeepAlive, AssignedClientID, TopicAliasMaximum,
-// MaximumPacketSize, MaximumQoS, RetainAvailable, WildcardSubAvailable,
-// SubIDAvailable, SharedSubAvailable) attached to every
-// subsequent v5 CONNACK. Pass nil to stop attaching any. Ignored on an MQTT
-// 3.1.1 link.
-func (b *mockBroker) SetConnackProperties(p *protocol.Properties) { b.connackProps.Store(p) }
-
-// buildConnack assembles the CONNACK body for protocol version v.
-func (b *mockBroker) buildConnack(v protocol.Version) []byte {
-	var body bytes.Buffer
-	var ackFlags byte
-	if b.sessionPresent.Load() {
-		ackFlags = 0x01
+// SetConnackProperties sets the MQTT 5.0 CONNACK properties attached to
+// every subsequent v5 CONNACK: every property §3.2.2.3 allows on CONNACK
+// is written. A property CONNACK cannot carry is a test error, not
+// dropped (MQ-P3-test-05). Pass nil to stop attaching any. Ignored on an
+// MQTT 3.1.1 link.
+func (b *mockBroker) SetConnackProperties(p *protocol.Properties) {
+	if p != nil {
+		if bad := mockNonConnackProps(p); bad != "" {
+			b.complain("mockbroker: SetConnackProperties: %s cannot be sent on CONNACK", bad)
+		}
 	}
-	body.WriteByte(ackFlags)
+	b.connackProps.Store(p)
+}
 
+// mockNonConnackProps names the first set property that §3.2.2.3 does
+// not allow on CONNACK, "" when there is none.
+func mockNonConnackProps(p *protocol.Properties) string {
+	switch {
+	case p.PayloadFormat != nil:
+		return "Payload Format Indicator"
+	case p.MessageExpiryInterval != nil:
+		return "Message Expiry Interval"
+	case p.ContentType != "":
+		return "Content Type"
+	case p.ResponseTopic != "":
+		return "Response Topic"
+	case p.CorrelationData != nil:
+		return "Correlation Data"
+	case len(p.SubscriptionIdentifiers) > 0:
+		return "Subscription Identifier"
+	case p.RequestProblemInfo != nil:
+		return "Request Problem Information"
+	case p.WillDelayInterval != nil:
+		return "Will Delay Interval"
+	case p.RequestResponseInfo != nil:
+		return "Request Response Information"
+	case p.TopicAlias != nil:
+		return "Topic Alias"
+	}
+	return ""
+}
+
+// buildConnack assembles the CONNACK body for protocol version v and
+// reports whether it refuses the connection.
+func (b *mockBroker) buildConnack(v protocol.Version) ([]byte, bool) {
 	reason := byte(protocol.Success)
 	if r, ok := b.rejectConnect.take(); ok {
 		reason = r
 	}
+	refused := reason != byte(protocol.Success)
+
+	var body bytes.Buffer
+	var ackFlags byte
+	if b.sessionPresent.Load() && !refused {
+		// A refusing CONNACK carries Session Present 0 ([MQTT-3.2.2-6] on
+		// 5.0, [MQTT-3.2.2-4] on 3.1.1).
+		ackFlags = 0x01
+	}
+	body.WriteByte(ackFlags)
 	body.WriteByte(reason)
 
 	if v == protocol.V50 {
 		appendMockConnackProps(&body, b.connackProps.Load())
 	}
-	return body.Bytes()
+	return body.Bytes(), refused
 }
 
-// appendMockConnackProps writes the scriptable CONNACK property subset
-// (see [mockBroker.SetConnackProperties]) as a length-prefixed block.
+// appendMockConnackProps writes the CONNACK properties (see
+// [mockBroker.SetConnackProperties]) as a length-prefixed block.
 func appendMockConnackProps(body *bytes.Buffer, p *protocol.Properties) {
 	var props bytes.Buffer
 	if p != nil {
+		if p.SessionExpiryInterval != nil {
+			props.WriteByte(0x11)
+			writeMockU32(&props, *p.SessionExpiryInterval)
+		}
+		if p.AuthMethod != "" {
+			props.WriteByte(0x15)
+			writeMockString(&props, p.AuthMethod)
+		}
+		if p.AuthData != nil {
+			props.WriteByte(0x16)
+			writeMockU16(&props, uint16(len(p.AuthData))) //nolint:gosec // test-scripted short data
+			props.Write(p.AuthData)
+		}
+		if p.ResponseInfo != "" {
+			props.WriteByte(0x1A)
+			writeMockString(&props, p.ResponseInfo)
+		}
+		if p.ServerReference != "" {
+			props.WriteByte(0x1C)
+			writeMockString(&props, p.ServerReference)
+		}
+		if p.ReasonString != "" {
+			props.WriteByte(0x1F)
+			writeMockString(&props, p.ReasonString)
+		}
+		for _, up := range p.UserProperties {
+			props.WriteByte(0x26)
+			writeMockString(&props, up.Key)
+			writeMockString(&props, up.Value)
+		}
 		if p.ReceiveMaximum != nil {
 			props.WriteByte(0x21)
 			writeMockU16(&props, *p.ReceiveMaximum)
@@ -1169,6 +1285,12 @@ func (b *mockBroker) DropNextPubrec(n int) { b.dropNextPubrec.Store(int32(n)) } 
 // otherwise send after an inbound PUBREL.
 func (b *mockBroker) DropNextPubcomp(n int) { b.dropNextPubcomp.Store(int32(n)) } //nolint:gosec // test-only small counts
 
+// PubcompReason makes the next PUBCOMP the broker sends carry reason
+// instead of Success (e.g. 0x92 Packet Identifier not found, §3.7.2.1),
+// then reverts to Success. On a 3.1.1 link the PUBCOMP has no reason code
+// and the knob is ignored.
+func (b *mockBroker) PubcompReason(reason protocol.ReasonCode) { b.pubcompReason.arm(byte(reason)) }
+
 // DropNextUnsuback makes the broker swallow the next n UNSUBACKs it would
 // otherwise send for inbound UNSUBSCRIBEs (the UNSUBSCRIBE is still
 // decoded), so a client's unacknowledged-Unsubscribe path can be exercised.
@@ -1198,6 +1320,9 @@ func (b *mockBroker) replyPubcomp(l *mockLink, id uint16) {
 		return
 	}
 	ack := &protocol.AckPacket{Version: l.version, Type: protocol.Pubcomp, PacketID: id}
+	if r, ok := b.pubcompReason.take(); ok && l.version == protocol.V50 {
+		ack.ReasonCode = protocol.ReasonCode(r)
+	}
 	_ = l.send(ack.EncodeAck)
 }
 
@@ -1253,7 +1378,9 @@ func (l *mockLink) resolve(m map[uint16]chan struct{}, id uint16) {
 // InjectPublish sends a broker-initiated PUBLISH to the connected client
 // and drives the QoS 1/2 handshake to completion: QoS 1 waits for PUBACK;
 // QoS 2 waits for PUBREC, replies PUBREL (handled by [mockBroker.serve]),
-// then waits for PUBCOMP. QoS 0 returns as soon as the frame is written.
+// then waits for PUBCOMP; a PUBREC of 0x80 or above ends the exchange
+// without a PUBREL and returns nil too (read [mockBroker.Acks] for the
+// PUBREC's code). QoS 0 returns as soon as the frame is written.
 // Returns an error if no client is connected, the write fails, or the
 // handshake does not complete within [mockAckTimeout].
 func (b *mockBroker) InjectPublish(topic string, payload []byte, qos byte, retain bool, props *protocol.Properties) error {

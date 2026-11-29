@@ -27,7 +27,6 @@ package mqtt
 // and OnStateChange callbacks firing out of transition order (F-21).
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -150,31 +149,32 @@ func (f *flappyConnector) ConnectionLost() <-chan struct{} { return f.lost }
 func TestLifecycleFlappingBrokerIsDamped(t *testing.T) {
 	t.Parallel()
 
-	f := newFlappyConnector()
-	lc := NewLifecycle(LifecycleConfig{
-		InitialBackoff: 50 * time.Millisecond,
-		MaxBackoff:     time.Second,
-		Jitter:         -1, // disable (<=0 returns d unchanged)
-		FlapWindow:     time.Hour,
-	}, f)
+	// MQ-P3-test-08: in a synctest bubble the clock only moves when every
+	// goroutine waits, so the count after 300 ms is exact, not a window
+	// a slow runner can miss.
+	synctest.Test(t, func(t *testing.T) {
+		f := newFlappyConnector()
+		lc := NewLifecycle(LifecycleConfig{
+			InitialBackoff: 50 * time.Millisecond,
+			MaxBackoff:     time.Second,
+			Jitter:         -1, // disable (<=0 returns d unchanged)
+			FlapWindow:     time.Hour,
+		}, f)
 
-	ctx := t.Context()
-	if err := lc.Start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	defer func() { _ = lc.Stop(context.Background()) }()
+		if err := lc.Start(t.Context()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		defer func() { _ = lc.Stop(context.Background()) }()
 
-	time.Sleep(300 * time.Millisecond)
-	got := f.connects.Load()
-	// Damped: first connect plus a handful of delayed retries (50, 100,
-	// 200ms flap delays, plus at most a few timer-driven probes). The
-	// undamped loop measured six-digit connect counts in this window.
-	if got > 15 {
-		t.Fatalf("flapping connector was reconnected %d times in 300ms — event-driven reconnect is undamped", got)
-	}
-	if got < 2 {
-		t.Fatalf("reconnect loop appears dead: %d connects", got)
-	}
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		// Connects at 0, 50 and 150 ms: flap delays of 50 and 100 ms; the
+		// next one (200 ms) is due at 350 ms. The undamped loop measured
+		// six-digit connect counts in this window.
+		if got := f.connects.Load(); got != 3 {
+			t.Fatalf("flapping connector was connected %d times in 300 ms, want 3 (connects at 0, 50, 150 ms)", got)
+		}
+	})
 }
 
 // stableConnector succeeds on every Connect and lets the test signal a
@@ -361,7 +361,8 @@ func TestCompleteOutboundBooksAgainstItsOwnSession(t *testing.T) {
 
 	// Session A: a single permit, one in-flight QoS 1 PUBLISH holding it.
 	c.quota.reset(1)
-	l := &link{quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+	l := r8iLink(t, c, nil, nil)
+	l.quotaGen, l.idGen = c.quota.generation(), c.ids.generation()
 	id, _, err := c.ids.Acquire()
 	if err != nil {
 		t.Fatalf("acquire id: %v", err)
@@ -448,9 +449,10 @@ func TestGracefulTeardownFromReadLoopDoesNotSignalLost(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// The lost signal is raised after the link pointer is cleared; give the
-	// teardown (and the keep-alive loop's own exit path) room to raise it.
-	time.Sleep(100 * time.Millisecond)
+	// The lost signal is raised after the link pointer is cleared; once
+	// the read and keep-alive loops have exited, every path that could
+	// raise it has run (MQ-P3-test-09).
+	waitLinkDone(t, l)
 	select {
 	case <-c.ConnectionLost():
 		t.Fatal("graceful teardown signalled a lost connection — a Lifecycle would reconnect after an intentional Disconnect")
@@ -717,8 +719,9 @@ func TestNewLifecycleValidatesNegativeAndInvertedConfig(t *testing.T) {
 
 // TestConnectRefusesSessionPresentAfterCleanStart proves a broker that
 // answers a Clean Start CONNECT with Session Present = 1 is refused, on
-// both dialects. [MQTT-3.2.2-4] (3.1.1 §3.2.2.2) makes that combination a
-// protocol error the client MUST close the connection over; before the fix
+// both dialects. 5.0 [MQTT-3.2.2-4] makes that combination one the client
+// MUST close the connection over; on 3.1.1 (§3.2.2.2, [MQTT-3.2.2-1])
+// closing is the client's choice, and this client makes it; before the fix
 // the client accepted it and ran on a session whose broker-side QoS>0
 // state it had itself just discarded. On MQTT 5.0 the refusal is preceded
 // by a DISCONNECT(0x82) so the broker learns why.
@@ -771,7 +774,11 @@ func TestConnectRefusesSessionPresentAfterCleanStart(t *testing.T) {
 			}
 			// MQTT 3.1.1's DISCONNECT is defined as a CLEAN disconnect that
 			// disarms the will, so an abrupt close is the conformant signal.
-			time.Sleep(100 * time.Millisecond)
+			// Once the mock has read the connection to its end, every
+			// DISCONNECT the client wrote is counted (MQ-P3-test-09).
+			if !lcPoll(2*time.Second, func() bool { return b.ClosedCount() == b.ConnCount() }) {
+				t.Fatal("the client never closed the refused connection")
+			}
 			if got := b.DisconnectCount(); got != 0 {
 				t.Fatalf("MQTT 3.1.1 refusal sent %d DISCONNECTs, want 0 (it would disarm the will)", got)
 			}
@@ -1002,9 +1009,10 @@ func TestPingCounterIsIncrementedBeforeTheWrite(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "ping-order"})
-		l := &link{stop: make(chan struct{}), pingInterval: 50 * time.Millisecond}
-		w := &pingRaceWriter{l: l, fired: make(chan struct{})}
-		l.w = bufio.NewWriter(w)
+		w := &pingRaceWriter{fired: make(chan struct{})}
+		l := r8iLink(t, c, nil, w)
+		l.pingInterval = 50 * time.Millisecond
+		w.l = l
 
 		l.wg.Add(1)
 		go c.keepAliveLoop(l)
@@ -1177,32 +1185,37 @@ func TestServerSentClientOnlyPacketIsFatal(t *testing.T) {
 func TestLifecycleDrainsStaleConnectionLostToken(t *testing.T) {
 	t.Parallel()
 
-	s := &stableConnector{lost: make(chan struct{}, 1)}
-	s.lost <- struct{}{} // buffered before Start: a session this Lifecycle never owned
-	lc := NewLifecycle(LifecycleConfig{
-		InitialBackoff: 10 * time.Second, // the timer path must play no part
-		MaxBackoff:     30 * time.Second,
-		Jitter:         -1,
-		FlapWindow:     -1, // flap detection off: a loss event would reconnect immediately
-	}, s)
+	// MQ-P3-test-09: in a synctest bubble, synctest.Wait returns once the
+	// loop is idle in its select, so "no reconnect" is read at a point
+	// where none can still be on its way, not after a window.
+	synctest.Test(t, func(t *testing.T) {
+		s := &stableConnector{lost: make(chan struct{}, 1)}
+		s.lost <- struct{}{} // buffered before Start: a session this Lifecycle never owned
+		lc := NewLifecycle(LifecycleConfig{
+			InitialBackoff: 10 * time.Second, // the timer path must play no part
+			MaxBackoff:     30 * time.Second,
+			Jitter:         -1,
+			FlapWindow:     -1, // flap detection off: a loss event would reconnect immediately
+		}, s)
 
-	ctx := t.Context()
-	if err := lc.Start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	defer func() { _ = lc.Stop(context.Background()) }()
+		if err := lc.Start(t.Context()); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		defer func() { _ = lc.Stop(context.Background()) }()
 
-	time.Sleep(200 * time.Millisecond)
-	if got := s.connects.Load(); got != 1 {
-		t.Fatalf("connector was connected %d times, want 1 — a stale lost token drove a spurious reconnect", got)
-	}
+		synctest.Wait()
+		if got := s.connects.Load(); got != 1 {
+			t.Fatalf("connector was connected %d times, want 1 — a stale lost token drove a spurious reconnect", got)
+		}
 
-	// A token arriving after the first connect is real and must still be
-	// acted on immediately.
-	s.lost <- struct{}{}
-	if !lcPoll(2*time.Second, func() bool { return s.connects.Load() >= 2 }) {
-		t.Fatalf("a genuine loss event did not reconnect (connects=%d)", s.connects.Load())
-	}
+		// A token arriving after the first connect is real and must still
+		// be acted on immediately: no virtual time passes.
+		s.lost <- struct{}{}
+		synctest.Wait()
+		if got := s.connects.Load(); got != 2 {
+			t.Fatalf("a genuine loss event did not reconnect at once (connects=%d)", got)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

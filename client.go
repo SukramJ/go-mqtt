@@ -75,8 +75,11 @@ type Message struct {
 	// QoS is the delivery quality of service of this message.
 	QoS QoS
 	// Retain is the PUBLISH retain bit (§3.3.1.3): true when the broker
-	// re-delivered this as the retained message for the filter on
-	// (re)subscribe rather than as a live publish. See [MessageHandler].
+	// delivered this as a retained message on (re)subscribe rather than as
+	// a live publish — except on a subscription with
+	// [WithRetainAsPublished], where the broker keeps the publisher's flag
+	// ([MQTT-3.3.1-13]) and a live retained publish is true as well. See
+	// [MessageHandler].
 	Retain bool
 	// Dup is the PUBLISH duplicate-delivery flag (§3.3.1.1).
 	Dup bool
@@ -94,8 +97,10 @@ type Message struct {
 	// property (0x02), zero when absent.
 	MessageExpirySeconds uint32
 	// PayloadFormatUTF8 reports the MQTT 5.0 Payload Format Indicator
-	// property (0x01): true when the publisher declared the payload a
-	// UTF-8 string.
+	// property (0x01): true when the publisher declared the payload a UTF-8
+	// string. It is the publisher's declaration, passed on by the broker; the
+	// client does not check the payload against it, so a handler must not
+	// assume Payload is well-formed UTF-8 when it is true.
 	PayloadFormatUTF8 bool
 	// SubscriptionIdentifiers holds the MQTT 5.0 Subscription Identifier
 	// property values (0x0B) the broker attached, one per matching

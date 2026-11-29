@@ -71,13 +71,19 @@ var (
 	ErrLifecycleStopped = errors.New("mqtt.lifecycle: stopped during start")
 )
 
-// ReasonError reports a broker-supplied MQTT 5.0 failure reason code
-// (§2.4) on a packet the client sent. It is returned by Publish for a
-// PUBACK/PUBREC carrying a code >= 0x80, and by Subscribe for a SUBACK
-// grant that is a failure code. Match it with [errors.As]:
+// ReasonError reports a broker's refusal of a packet the client sent, with
+// the MQTT 5.0 reason code (§2.4). Connect returns it for a refusing
+// CONNACK, Publish for a PUBACK/PUBREC with a code >= 0x80, Subscribe and
+// Unsubscribe for a failure code in the SUBACK/UNSUBACK, and
+// [TCPConfig.OnResubscribeError] receives it for a rejected restore. On
+// MQTT 3.1.1 the CONNACK return code and the SUBACK failure 0x80 appear as
+// their MQTT 5.0 equivalents. Match it with [errors.As]; the code constants
+// are in the protocol package:
 //
 //	var re *mqtt.ReasonError
-//	if errors.As(err, &re) && re.Code == mqtt.NotAuthorized { ... }
+//	if errors.As(err, &re) && re.Code == protocol.NotAuthorized { ... }
+//
+// See the ReasonError example for a complete program.
 type ReasonError struct {
 	// Packet names the control packet the broker rejected, e.g.
 	// "PUBLISH", "SUBSCRIBE".

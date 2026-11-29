@@ -144,7 +144,7 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 }
 
 // ConnackPacket is a decoded server CONNACK. In MQTT 3.1.1 the return code
-// is mapped onto the equivalent MQTT 5.0 [ReasonCode] (see [reason.go]);
+// is mapped onto the equivalent MQTT 5.0 [ReasonCode] (see reason.go);
 // Properties is always nil for 3.1.1.
 type ConnackPacket struct {
 	SessionPresent bool
@@ -159,9 +159,9 @@ type ConnackPacket struct {
 // to its v5-equivalent reason code (unknown non-zero codes become
 // [UnspecifiedError]). For [V50] the reason code is followed by a CONNACK
 // property block. Session Present may only be set alongside a success
-// reason code ([MQTT-3.2.2-4] / 3.1.1 §3.2.2.2: a server refusing the
-// connection MUST set Session Present to 0), so the combination is
-// rejected on both versions. Any truncation, reserved-flag violation,
+// reason code (5.0 [MQTT-3.2.2-6], §3.2.2.1.1 / 3.1.1 [MQTT-3.2.2-4],
+// §3.2.2.2: a server refusing the connection MUST set Session Present to
+// 0), so the combination is rejected on both versions. Any truncation, reserved-flag violation,
 // out-of-range property value or trailing byte yields an error wrapping
 // [ErrMalformedPacket]; decoding never panics.
 func DecodeConnack(v Version, body []byte) (*ConnackPacket, error) {
@@ -180,8 +180,8 @@ func DecodeConnack(v Version, body []byte) (*ConnackPacket, error) {
 	if err != nil {
 		return nil, err
 	}
-	// [MQTT-3.2.2-4] (v5) / §3.2.2.2 (v3.1.1): a refused connection carries
-	// Session Present = 0. The pair "session present + refusal" is
+	// [MQTT-3.2.2-6] (v5) / [MQTT-3.2.2-4] (v3.1.1): a refused connection
+	// carries Session Present = 0. The pair "session present + refusal" is
 	// contradictory — the client would resume a session on a connection the
 	// server never accepted — so refuse the packet outright rather than
 	// letting the adapter pick one half to believe.

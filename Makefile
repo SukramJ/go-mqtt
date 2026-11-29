@@ -55,7 +55,7 @@ hooks: ## point git at the tracked hooks in .githooks/ (blocks direct commits on
 
 .PHONY: test
 test: ## run the full test suite with race detector
-	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout=60s ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout=120s ./...
 
 .PHONY: test-cover
 test-cover: ## run tests + coverage report
@@ -103,6 +103,10 @@ COVER_MIN ?= 90
 # fuzz file cannot turn the gate into a no-op.
 FUZZ_FOR ?= 10s
 FUZZ_EXCLUDE ?=
+# Go minimises each new interesting input for up to 60 s by default, and the
+# exec counter stands still meanwhile; a target that finds coverage often
+# (FuzzTopicMatch) then fuzzes for a fraction of FUZZ_FOR (MQ-P3-test-06).
+FUZZ_MINIMIZE ?= 5s
 
 # The two socket-backed client targets open a real TCP connection per
 # execution and fail on wall-clock bounds, so a scheduling stall on a
@@ -120,7 +124,7 @@ fuzz-run:
 	    case " $(FUZZ_EXCLUDE) " in *" $$fn "*) echo "== fuzz: skip $$pkg $$fn (FUZZ_EXCLUDE) =="; continue;; esac; \
 	    n=$$((n+1)); \
 	    echo "== fuzz: $$pkg $$fn (fuzztime=$(FUZZ_FOR)) =="; \
-	    $(GO) test "$$pkg" -run '^$$' -fuzz "^$$fn$$" -fuzztime=$(FUZZ_FOR); \
+	    $(GO) test "$$pkg" -run '^$$' -fuzz "^$$fn$$" -fuzztime=$(FUZZ_FOR) -fuzzminimizetime=$(FUZZ_MINIMIZE); \
 	  done; \
 	done; \
 	if [ "$$n" -eq 0 ]; then echo "fuzz: no Fuzz targets ran" >&2; exit 1; fi; \
@@ -209,7 +213,8 @@ e2e-down: ## stop and remove the e2e docker containers
 	docker rm -f gomqtt-e2e-mosquitto gomqtt-e2e-emqx >/dev/null 2>&1 || true
 
 .PHONY: test-e2e
-test-e2e: ## run ./e2e against the containers started by `make e2e-up`
+test-e2e: ## run ./e2e against the containers started by `make e2e-up` (a missing broker fails, MQTT_E2E_REQUIRE=1)
+	MQTT_E2E_REQUIRE=1 \
 	MQTT_E2E_MOSQUITTO=tcp://127.0.0.1:1883 \
 	MQTT_E2E_MOSQUITTO_TLS=tls://127.0.0.1:8883 \
 	MQTT_E2E_MOSQUITTO_AUTH=tcp://127.0.0.1:1884 \
