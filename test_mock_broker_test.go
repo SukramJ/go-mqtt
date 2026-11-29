@@ -519,3 +519,28 @@ func TestMockBrokerPingAndReset(t *testing.T) {
 		t.Fatal("expected the reset connection to be closed")
 	}
 }
+
+// MQ-P3-test-01: the mock plays a broker, and a broker sends PUBREL only
+// for a PUBREC below 0x80 (§4.3.3, [MQTT-4.3.3-4]); after a PUBREC 0x80
+// the identifier is free again. A PUBREL here would erase the dedup
+// record a regression in the client's refusal path leaves behind, so the
+// guard TestPublishContentRefusedAtQoS2EndsTheExchange would pass on it.
+func TestMockBrokerSendsNoPubrelAfterFailedPubrec(t *testing.T) {
+	b := newMockBroker(t)
+	c, _ := r7Connected(t, b, newIntegrationConfig(b.URL(), "r8i-mock-q2"))
+	if err := b.InjectRawFrame(r7Publish(2, "r8i/a", 9, r7UserProp("k", "\xC3\x28"), nil)); err != nil {
+		t.Fatal(err)
+	}
+	if rc, ok := r7WaitAck(b, protocol.Pubrec, 9); !ok || rc != protocol.UnspecifiedError {
+		t.Fatalf("PUBREC = %v %v, want 0x80 (the client refuses the content)", rc, ok)
+	}
+	// Two QoS 1 round trips: the first PUBACK follows any PUBREL the mock
+	// sent for the PUBREC, the second PUBLISH follows the client's PUBCOMP
+	// answer to it, so after both the mock has recorded that PUBCOMP.
+	assertStillConnected(t, c)
+	assertStillConnected(t, c)
+	if a, ok := findAck(b.Acks(), protocol.Pubcomp, 9); ok {
+		rc := a.ReasonCode
+		t.Fatalf("the mock sent PUBREL after PUBREC 0x80 (a broker must not); client answered PUBCOMP 0x%02X", byte(rc))
+	}
+}

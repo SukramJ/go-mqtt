@@ -306,6 +306,14 @@ func (b *mockBroker) serve(l *mockLink) {
 				return
 			}
 			b.recordAck(ack)
+			if ack.ReasonCode.IsError() {
+				// A PUBREC of 0x80 or above ends the exchange and frees
+				// the identifier; a broker sends no PUBREL after it
+				// (§4.3.3, [MQTT-4.3.3-4]). Resolve the InjectPublish
+				// waiter as a PUBCOMP would (MQ-P3-test-01).
+				l.resolve(l.pubcomps, ack.PacketID)
+				continue
+			}
 			// The broker is the original publisher of an injected QoS 2
 			// message: reply PUBREL right away and wait for PUBCOMP.
 			rel := &protocol.AckPacket{Version: l.version, Type: protocol.Pubrel, PacketID: ack.PacketID}
@@ -1253,7 +1261,9 @@ func (l *mockLink) resolve(m map[uint16]chan struct{}, id uint16) {
 // InjectPublish sends a broker-initiated PUBLISH to the connected client
 // and drives the QoS 1/2 handshake to completion: QoS 1 waits for PUBACK;
 // QoS 2 waits for PUBREC, replies PUBREL (handled by [mockBroker.serve]),
-// then waits for PUBCOMP. QoS 0 returns as soon as the frame is written.
+// then waits for PUBCOMP; a PUBREC of 0x80 or above ends the exchange
+// without a PUBREL and returns nil too (read [mockBroker.Acks] for the
+// PUBREC's code). QoS 0 returns as soon as the frame is written.
 // Returns an error if no client is connected, the write fails, or the
 // handshake does not complete within [mockAckTimeout].
 func (b *mockBroker) InjectPublish(topic string, payload []byte, qos byte, retain bool, props *protocol.Properties) error {
