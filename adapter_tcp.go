@@ -717,8 +717,9 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 
 	// Replay stored QoS>0 state and prior subscriptions BEFORE publishing
 	// the link pointer: the spec requires unacknowledged PUBLISH/PUBREL
-	// packets to be re-sent ahead of any new traffic on a resumed session
-	// ([MQTT-4.4.0-1] / v5 §4.4), and a concurrent Publish passes the link
+	// packets to be re-sent on a resumed session ([MQTT-4.4.0-1], both
+	// versions, in their original order, [MQTT-4.6.0-1]); this client sends
+	// them before any new traffic, and a concurrent Publish passes the link
 	// check the instant the pointer is stored. Until then it keeps failing
 	// fast with ErrNotConnected, per the documented contract.
 	//

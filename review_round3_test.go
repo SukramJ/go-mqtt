@@ -156,7 +156,8 @@ func TestUnsubscribeKeepsNewerRegistration(t *testing.T) {
 
 // TestResumedSessionReplayPrecedesNewPublish proves stored QoS>0 state is
 // re-sent before any concurrently issued fresh PUBLISH can reach the wire
-// ([MQTT-4.4.0-1]): the link pointer is published only after the replay.
+// (this client's ordering on top of [MQTT-4.4.0-1]): the link pointer is
+// published only after the replay.
 func TestResumedSessionReplayPrecedesNewPublish(t *testing.T) {
 	t.Parallel()
 
