@@ -537,9 +537,9 @@ func readPropUint16(c *cursor, id byte) (uint16, error) {
 		if id == 0x23 {
 			// A Topic Alias of 0 is a Protocol Error with its own reason
 			// code, 0x94 (§3.3.4, Topic Alias rule 1): it wraps
-			// ErrProtocolViolation as well, so a receiver can tell it
-			// from other malformed values.
-			return 0, fmt.Errorf("%w: %w: property 0x%02X %s", ErrMalformedPacket, ErrProtocolViolation, id, why)
+			// ErrProtocolViolation and ErrTopicAliasInvalid as well, so a
+			// receiver can tell it from other malformed values.
+			return 0, fmt.Errorf("%w: %w: %w: property 0x%02X %s", ErrMalformedPacket, ErrProtocolViolation, ErrTopicAliasInvalid, id, why)
 		}
 		return 0, fmt.Errorf("%w: property 0x%02X %s", ErrMalformedPacket, id, why)
 	}

@@ -343,10 +343,10 @@ func TestEncodeUnsupportedVersionRejected(t *testing.T) {
 			return (&PublishPacket{Version: v, Topic: "t", Payload: []byte("x")}).Encode
 		},
 		"PUBACK": func(v Version) func(io.Writer) error {
-			return (&AckPacket{Version: v, Type: Puback, PacketID: 1}).EncodeAck
+			return (&AckPacket{Version: v, Type: Puback, PacketID: 1}).Encode
 		},
 		"PUBREL": func(v Version) func(io.Writer) error {
-			return (&AckPacket{Version: v, Type: Pubrel, PacketID: 1}).EncodeAck
+			return (&AckPacket{Version: v, Type: Pubrel, PacketID: 1}).Encode
 		},
 		"SUBSCRIBE": func(v Version) func(io.Writer) error {
 			return (&SubscribePacket{
@@ -393,10 +393,10 @@ func TestPacketIdentifierZeroRejectedOnEncode(t *testing.T) {
 
 	for _, v := range []Version{V311, V50} {
 		for _, typ := range []PacketType{Puback, Pubrec, Pubrel, Pubcomp} {
-			if err := encodeErr((&AckPacket{Version: v, Type: typ, PacketID: 0}).EncodeAck); !errors.Is(err, ErrProtocolViolation) {
+			if err := encodeErr((&AckPacket{Version: v, Type: typ, PacketID: 0}).Encode); !errors.Is(err, ErrProtocolViolation) {
 				t.Errorf("%s %s id 0: got %v, want ErrProtocolViolation", v, typ, err)
 			}
-			if err := encodeErr((&AckPacket{Version: v, Type: typ, PacketID: 1}).EncodeAck); err != nil {
+			if err := encodeErr((&AckPacket{Version: v, Type: typ, PacketID: 1}).Encode); err != nil {
 				t.Errorf("%s %s id 1: %v", v, typ, err)
 			}
 		}

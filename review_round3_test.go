@@ -372,7 +372,8 @@ func TestWriteFrameDeadlineTearsDownWedgedSocket(t *testing.T) {
 }
 
 // TestConnectLogsRedactedBrokerURL proves credentials embedded in the
-// BrokerURL userinfo never reach the structured log stream.
+// BrokerURL userinfo never reach the structured log stream or the error.
+// Since MQ-P0-api-20 Connect refuses such a URL (ErrBadBrokerURL).
 func TestConnectLogsRedactedBrokerURL(t *testing.T) {
 	t.Parallel()
 
@@ -386,17 +387,17 @@ func TestConnectLogsRedactedBrokerURL(t *testing.T) {
 	cfg := newIntegrationConfig("tcp://user:sup3rs3cret@"+addr, "redact")
 	cfg.Logger = logger
 	c := NewTCPClient(cfg)
-	mustConnect(t, c)
-	defer func() { _ = c.Disconnect(context.Background()) }()
+	err := c.Connect(context.Background())
+	if !errors.Is(err, ErrBadBrokerURL) {
+		_ = c.Disconnect(context.Background())
+		t.Fatalf("Connect with userinfo in BrokerURL: err = %v, want ErrBadBrokerURL", err)
+	}
 
 	mu.Lock()
 	out := buf.String()
 	mu.Unlock()
-	if strings.Contains(out, "sup3rs3cret") {
-		t.Fatalf("log leaked the URL password:\n%s", out)
-	}
-	if !strings.Contains(out, "xxxxx") {
-		t.Fatalf("log does not carry the redacted URL marker:\n%s", out)
+	if strings.Contains(out, "sup3rs3cret") || strings.Contains(err.Error(), "sup3rs3cret") {
+		t.Fatalf("log or error leaked the URL password:\n%s\n%v", out, err)
 	}
 }
 

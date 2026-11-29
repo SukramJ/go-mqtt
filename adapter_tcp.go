@@ -58,6 +58,8 @@ const (
 type TCPConfig struct {
 	// BrokerURL is the broker endpoint: tcp://host[:1883] or
 	// tls://host[:8883] (mqtt://, ssl://, mqtts:// are accepted aliases).
+	// Connect refuses a URL without a host or with userinfo
+	// (user:password@): credentials go in Username and Password.
 	BrokerURL string
 	// ClientID is the MQTT client identifier. An empty identifier on an
 	// MQTT 5.0 link asks the broker to assign one (surfaced on
@@ -292,6 +294,10 @@ type waiter struct {
 	want      ackClass
 	abandoned bool
 	gen       uint64
+	// onSuccess, when set, runs on the read loop for a successful
+	// acknowledgement before the waiter is signalled (see
+	// [TCPClient.requestAck]).
+	onSuccess func()
 }
 
 // link is the mutable per-connection state. Every field is owned by one
@@ -365,6 +371,14 @@ type link struct {
 	// (replayNext).
 	replayQueue []StoredMessage
 
+	// permitless holds the identifiers whose PUBREL is in flight on this
+	// link without a send permit: a PUBREL replayed for a PUBLISH of an
+	// earlier connection (the quota counts PUBLISHes sent on this one,
+	// §4.9), or one that superseded a PUBLISH still waiting in
+	// replayQueue. Their PUBCOMP frees no permit. Filled by replaySession
+	// before the loops start, then owned by the read loop.
+	permitless map[uint16]struct{}
+
 	// handlerSince is the UnixNano time the read loop entered a message
 	// handler, zero while none runs (see dispatchOn).
 	handlerSince atomic.Int64
@@ -413,6 +427,10 @@ type TCPClient struct {
 	cfg     TCPConfig
 	logger  *slog.Logger
 	version protocol.Version
+
+	// v5OptionsWarned makes the warning for 5.0-only subscribe options on
+	// an MQTT 3.1.1 link a once-per-client event (see Subscribe).
+	v5OptionsWarned atomic.Bool
 
 	// connMu serialises Connect and Disconnect (see the lock-order note
 	// above).
@@ -474,6 +492,7 @@ func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *li
 		stop:        make(chan struct{}),
 		aliases:     make(map[uint16]string),
 		inboundQoS2: make(map[uint16]struct{}),
+		permitless:  make(map[uint16]struct{}),
 		inboundMax:  c.inboundMax,
 		read:        new(readMeter),
 	}
@@ -614,6 +633,15 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	u, err := url.Parse(c.cfg.BrokerURL)
 	if err != nil {
 		return brokerURLError(c.cfg.BrokerURL, err)
+	}
+	// Credentials go in Username and Password; userinfo in the URL would be
+	// dropped without a word, and the CONNECT sent without them. An empty
+	// host would dial the local system. Neither error carries the URL.
+	if u.User != nil {
+		return fmt.Errorf("mqtt/tcp: %w: userinfo is not used, set Username and Password", ErrBadBrokerURL)
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("mqtt/tcp: %w: no host", ErrBadBrokerURL)
 	}
 	if c.cfg.Will != nil {
 		// Fail fast on an invalid will topic instead of letting the broker
@@ -906,11 +934,14 @@ func (c *TCPClient) quotaSize(result ConnectResult) int {
 	return defaultReceiveMaximum
 }
 
-// inflightPermits counts the outbound QoS>0 exchanges still awaiting a
-// terminal acknowledgement — the StoredPublish and StoredPubrel entries,
-// each of which holds a send-quota permit. StoredInboundID (receiver-side
-// state) does not count. Used to seed the quota on (re)connect so the
-// resumed-session replay set stays accounted for against Receive Maximum.
+// inflightPermits counts the stored PUBLISHes still awaiting a terminal
+// acknowledgement: each one replayed holds a send-quota permit on the new
+// connection. A stored PUBREL does not: its PUBLISH was sent on an earlier
+// connection, and the quota counts the PUBLISHes sent on this one (§4.9),
+// so it is re-sent at once and never waits for a permit ([MQTT-3.3.4-8]).
+// StoredInboundID (receiver-side state) does not count either. Used to
+// seed the quota on (re)connect so the resumed-session replay set stays
+// accounted for against Receive Maximum.
 func (c *TCPClient) inflightPermits() int {
 	msgs, err := c.store.All()
 	if err != nil {
@@ -918,7 +949,7 @@ func (c *TCPClient) inflightPermits() int {
 	}
 	n := 0
 	for _, m := range msgs {
-		if m.Kind == StoredPublish || m.Kind == StoredPubrel {
+		if m.Kind == StoredPublish {
 			n++
 		}
 	}
@@ -931,10 +962,13 @@ func (c *TCPClient) inflightPermits() int {
 // these have no waiter and are logged at debug by the read loop.
 //
 // What the new session cannot carry was dropped before (see
-// [TCPClient.dropUncarriable]). Entries beyond the new Receive Maximum
-// (the quota's queued count, see [TCPClient.applySession]) are not written
-// here: they wait in l.replayQueue, in Seq order, for the read loop to
-// send each as a permit comes back ([TCPClient.replayNext]).
+// [TCPClient.dropUncarriable]). Every stored PUBREL is written: it holds no
+// permit on this connection (l.permitless), and [MQTT-3.3.4-8] forbids
+// delaying anything but a PUBLISH for the quota (MQ-P4-sess-101). PUBLISHes
+// beyond the new Receive Maximum (the quota's queued count, see
+// [TCPClient.applySession]) are not written here: they wait in
+// l.replayQueue, in Seq order, for the read loop to send each as a permit
+// comes back ([TCPClient.replayNext]).
 //
 // It stops at the first write that ends the link or the ctx (Connect then
 // fails); the rest stays stored for the next connect.
@@ -944,17 +978,26 @@ func (c *TCPClient) replaySession(ctx context.Context, l *link) {
 		c.logger.Warn("mqtt.tcp.replay_load", slog.String("err", err.Error()))
 		return
 	}
-	var outbound []StoredMessage
+	var send []StoredMessage
+	publishes, ceiling := 0, c.quota.ceilingSize()
 	for _, m := range msgs {
-		if m.Kind == StoredPublish || m.Kind == StoredPubrel {
-			outbound = append(outbound, m)
+		switch m.Kind {
+		case StoredPubrel:
+			l.permitless[m.ID] = struct{}{}
+			send = append(send, m)
+		case StoredPublish:
+			publishes++
+			if publishes <= ceiling {
+				send = append(send, m)
+			} else {
+				l.replayQueue = append(l.replayQueue, m)
+			}
+		case StoredInboundID:
 		}
 	}
-	ceiling := c.quota.ceilingSize()
-	now := min(len(outbound), ceiling)
-	c.quota.requeue(l.quotaGen, now, len(outbound)-now)
-	l.replayQueue = outbound[now:]
-	for _, m := range outbound[:now] {
+	now := publishes - len(l.replayQueue)
+	c.quota.requeue(l.quotaGen, now, len(l.replayQueue))
+	for _, m := range send {
 		if ctx.Err() != nil || isStopping(l) {
 			return
 		}
@@ -978,7 +1021,7 @@ func (c *TCPClient) replayOne(ctx context.Context, l *link, m StoredMessage) {
 		}
 	case StoredPubrel:
 		ack := &protocol.AckPacket{Version: c.version, Type: protocol.Pubrel, PacketID: m.ID}
-		if err := c.writeFrameCtx(ctx, l, ack.EncodeAck); err != nil {
+		if err := c.writeFrameCtx(ctx, l, ack.Encode); err != nil {
 			c.logger.Warn("mqtt.tcp.replay_pubrel",
 				slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
 		}
@@ -1265,7 +1308,7 @@ func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.W
 	// Packet Size.
 	if l.outboundMax != 0 && uint32(l.buf.Len()) > l.outboundMax { //nolint:gosec // buf length is non-negative
 		l.sendMu.Unlock()
-		return ErrPacketTooLarge
+		return &PacketTooLargeError{Size: l.buf.Len(), Limit: l.outboundMax}
 	}
 	var poisoned chan struct{}
 	stopPoison := func() bool { return true }
@@ -1418,9 +1461,15 @@ func (l *link) closeSocket(graceful bool) {
 // blocked Publish/Subscribe caller. want records which acknowledgement
 // class may resolve the waiter (see [ackClass]).
 func (c *TCPClient) registerWaiter(id uint16, want ackClass) chan ackResult {
+	return c.registerWaiterOn(id, want, nil)
+}
+
+// registerWaiterOn is [TCPClient.registerWaiter] with an onSuccess hook
+// (see [waiter]).
+func (c *TCPClient) registerWaiterOn(id uint16, want ackClass, onSuccess func()) chan ackResult {
 	ch := make(chan ackResult, 1)
 	c.waitersMu.Lock()
-	c.waiters[id] = waiter{ch: ch, want: want}
+	c.waiters[id] = waiter{ch: ch, want: want, onSuccess: onSuccess}
 	c.waitersMu.Unlock()
 	return ch
 }
@@ -1473,6 +1522,9 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 			slog.Uint64("packet_id", uint64(id)),
 			slog.String("got", got.String()), slog.String("want", w.want.String()))
 		return true
+	}
+	if w.onSuccess != nil && res.err == nil && !res.code.IsError() {
+		w.onSuccess()
 	}
 	select {
 	case w.ch <- res:
@@ -1767,9 +1819,15 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 		SubscriptionIDAvailable: true,
 		SharedSubAvailable:      true,
 	}
+	if c.version == protocol.V50 {
+		res.SessionExpirySeconds = c.cfg.SessionExpirySeconds
+	}
 	p := ack.Properties
 	if p == nil {
 		return res
+	}
+	if p.SessionExpiryInterval != nil {
+		res.SessionExpirySeconds = *p.SessionExpiryInterval
 	}
 	res.AssignedClientID = p.AssignedClientID
 	if p.ServerKeepAlive != nil {

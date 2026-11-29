@@ -7,8 +7,12 @@ package mqtt
 // the r9c prefix (the implementer's carry r9i).
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,5 +119,166 @@ func TestBreakerSlowPublishCountsDeadlines(t *testing.T) {
 	}
 	if got := run(10*time.Millisecond, true); got != BreakerClosed {
 		t.Errorf("SlowPublish 10ms, cancelled publishes: state %v, want closed (a cancel is neutral)", got)
+	}
+}
+
+// TestSubackConfirmsBeforeTheWaiterWakes (MQ-P4-sess-141, carried
+// MQ-P2-sess-163): the read loop confirms a Subscribe's registration when
+// it hands over a successful SUBACK, so a reconnect that runs before the
+// Subscribe goroutine resumes still resubscribes the filter; a failure code
+// leaves it pending.
+func TestSubackConfirmsBeforeTheWaiterWakes(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9c-141"))
+	mustConnect(t, c)
+	token := c.addSubscription("cmd", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
+	c.registerWaiterOn(4242, ackClassSuback, func() { c.confirmSubscription("cmd", token) })
+	if !c.signalWaiter(4242, ackClassSuback, ackResult{code: 1}) {
+		t.Fatal("waiter not found")
+	}
+	// The Subscribe goroutine has not resumed yet; a reconnect runs now.
+	_ = c.Disconnect(context.Background())
+	before := len(b.Subscriptions())
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	r8iMarker(t, b, c)
+	found := false
+	for _, s := range b.Subscriptions()[before:] {
+		found = found || s.Filter == "cmd"
+	}
+	if !found {
+		t.Fatal("MQ-P4-sess-141: a SUBACK arrived but the reconnect before the Subscribe resumed sent no SUBSCRIBE cmd; " +
+			"want the read loop to confirm the registration before it wakes the waiter")
+	}
+
+	token2 := c.addSubscription("other", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
+	c.registerWaiterOn(4243, ackClassSuback, func() { c.confirmSubscription("other", token2) })
+	c.signalWaiter(4243, ackClassSuback, ackResult{code: protocol.UnspecifiedError})
+	if snap, ok := c.snapshotSubscription("other"); !ok || !snap.pending {
+		t.Fatalf("a refused SUBACK confirmed the registration: %+v ok=%v", snap, ok)
+	}
+}
+
+// TestBrokerURLRefusesUserinfoAndEmptyHost (MQ-P0-api-20, MQ-P4-api-143):
+// userinfo would be dropped silently and an empty host dials the local
+// system; both are refused, and the error does not carry the URL.
+func TestBrokerURLRefusesUserinfoAndEmptyHost(t *testing.T) {
+	for _, u := range []string{"tcp://user:s3cret@broker:1883", "tcp://user@broker", "tcp://:1883", "tls://"} {
+		c := NewTCPClient(TCPConfig{BrokerURL: u, ClientID: "x"})
+		err := c.Connect(context.Background())
+		if !errors.Is(err, ErrBadBrokerURL) {
+			t.Errorf("%q: err = %v, want ErrBadBrokerURL", u, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "user") && strings.Contains(err.Error(), "@") {
+			t.Errorf("%q: error carries the URL: %v", u, err)
+		}
+	}
+}
+
+// TestPublishSizeAndPacketTooLargeError (MQ-P3-api-16): PublishSize is the
+// size Publish puts on the wire, and Publish refuses exactly the packets
+// above the broker's Maximum Packet Size with a *PacketTooLargeError.
+func TestPublishSizeAndPacketTooLargeError(t *testing.T) {
+	b := newMockBroker(t)
+	limit := uint32(200)
+	b.SetConnackProperties(&protocol.Properties{MaximumPacketSize: &limit})
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9c-a16"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	opts := []PublishOption{WithContentType("text/plain"), WithUserProperties(UserProperty{Key: "k", Value: "v"})}
+	empty, err := c.PublishSize("state/x", nil, QoS1, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fits := make([]byte, int(limit)-empty)
+	if n, _ := c.PublishSize("state/x", fits, QoS1, opts...); n > int(limit) {
+		// The Remaining Length grew a varint byte on the way up.
+		fits = fits[:len(fits)-(n-int(limit))]
+	}
+	if n, _ := c.PublishSize("state/x", fits, QoS1, opts...); n != int(limit) {
+		t.Fatalf("PublishSize with %d payload bytes = %d, want %d", len(fits), n, limit)
+	}
+	if err := c.Publish(context.Background(), "state/x", fits, QoS1, false, opts...); err != nil {
+		t.Fatalf("a packet of exactly the limit: %v", err)
+	}
+	err = c.Publish(context.Background(), "state/x", make([]byte, len(fits)+1), QoS1, false, opts...)
+	var tooLarge *PacketTooLargeError
+	if !errors.As(err, &tooLarge) || !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("a packet one byte above the limit: err = %v, want *PacketTooLargeError matching ErrPacketTooLarge", err)
+	}
+	if tooLarge.Size != int(limit)+1 || tooLarge.Limit != limit {
+		t.Fatalf("PacketTooLargeError = %+v, want Size %d Limit %d", *tooLarge, limit+1, limit)
+	}
+	if err.Error() != ErrPacketTooLarge.Error() {
+		t.Fatalf("text %q, want the sentinel's %q", err.Error(), ErrPacketTooLarge.Error())
+	}
+	if _, err := c.PublishSize("state/+", nil, QoS0); !errors.Is(err, protocol.ErrProtocolViolation) && !errors.Is(err, protocol.ErrMalformedPacket) {
+		t.Fatalf("PublishSize with a wildcard topic: err = %v, want the error Publish returns", err)
+	}
+	if c311 := NewTCPClient(TCPConfig{BrokerURL: "tcp://h", ProtocolVersion: ProtocolV311}); c311 != nil {
+		n5, _ := c.PublishSize("t", []byte("p"), QoS0)
+		n3, _ := c311.PublishSize("t", []byte("p"), QoS0)
+		if n3 != 6 || n5 != 7 {
+			t.Fatalf("QoS 0 \"t\"/\"p\": v5 %d bytes, v3.1.1 %d bytes; want 7 and 6", n5, n3)
+		}
+	}
+}
+
+// TestProtocolVersionAccessor (MQ-P3-api-17): the version with the default
+// applied.
+func TestProtocolVersionAccessor(t *testing.T) {
+	if v := NewTCPClient(TCPConfig{BrokerURL: "tcp://h"}).ProtocolVersion(); v != ProtocolV50 {
+		t.Errorf("default: %v, want 5.0", v)
+	}
+	if v := NewTCPClient(TCPConfig{BrokerURL: "tcp://h", ProtocolVersion: ProtocolV311}).ProtocolVersion(); v != ProtocolV311 {
+		t.Errorf("pinned 3.1.1: %v", v)
+	}
+}
+
+// TestConnectResultSessionExpiry (MQ-P3-peer-19): the broker's CONNACK
+// value wins, the requested value stands when it sent none.
+func TestConnectResultSessionExpiry(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "r9c-p19")
+	cfg.SessionExpirySeconds = 300
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	if res, _ := c.ConnectResult(); res.SessionExpirySeconds != 300 {
+		t.Errorf("no CONNACK value: SessionExpirySeconds = %d, want the requested 300", res.SessionExpirySeconds)
+	}
+	_ = c.Disconnect(context.Background())
+	sev := uint32(60)
+	b.SetConnackProperties(&protocol.Properties{SessionExpiryInterval: &sev})
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	if res, _ := c.ConnectResult(); res.SessionExpirySeconds != 60 {
+		t.Errorf("CONNACK 0x11 = 60: SessionExpirySeconds = %d, want 60", res.SessionExpirySeconds)
+	}
+}
+
+// TestV5OnlySubscribeOptionsWarnOnceOn311 (MQ-P3-api-17, decision 46): on
+// MQTT 3.1.1 the 5.0-only options still subscribe (no refusal in v1) and the
+// first such Subscribe of a client logs one warning.
+func TestV5OnlySubscribeOptionsWarnOnceOn311(t *testing.T) {
+	b := newMockBroker(t)
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	cfg := newIntegrationConfig(b.URL(), "r9c-a17")
+	cfg.ProtocolVersion = ProtocolV311
+	cfg.Logger = slog.New(slog.NewTextHandler(lockedWriter{w: &buf, mu: &mu}, nil))
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	for _, f := range []string{"a", "b"} {
+		if _, err := c.Subscribe(context.Background(), f, QoS1, func(*Message) {}, WithNoLocal()); err != nil {
+			t.Fatalf("Subscribe(%s, WithNoLocal) on 3.1.1: %v (want it accepted in v1)", f, err)
+		}
+	}
+	mu.Lock()
+	n := strings.Count(buf.String(), "mqtt.tcp.subscribe_options_ignored")
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("mqtt.tcp.subscribe_options_ignored logged %d times, want once", n)
 	}
 }

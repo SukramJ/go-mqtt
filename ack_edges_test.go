@@ -85,7 +85,7 @@ func injectAckWithReason(t *testing.T, b *mockBroker, typ protocol.PacketType, i
 		Properties: &protocol.Properties{ReasonString: reason},
 	}
 	var buf bytes.Buffer
-	if err := ack.EncodeAck(&buf); err != nil {
+	if err := ack.Encode(&buf); err != nil {
 		t.Fatalf("encode %s: %v", typ, err)
 	}
 	if err := b.InjectRawFrame(buf.Bytes()); err != nil {

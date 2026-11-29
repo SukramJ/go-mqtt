@@ -150,10 +150,12 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     Expiry, a ClientID to resume under) stored state replays in `Seq`
     order before new traffic, minus what the new CONNACK forbids;
     otherwise `applySession` resets the store, identifiers and quota.
-    When more is in flight than the new Receive Maximum, only that many
-    go out at once; the rest wait in `link.replayQueue` and the read
-    loop sends each as a permit comes back (`replayNext`), before any
-    new Publish can take one.
+    Stored PUBRELs go out at once and hold no permit on the new
+    connection (`link.permitless`, [MQTT-3.3.4-8]). When more PUBLISHes
+    are stored than the new Receive Maximum, only that many go out at
+    once; the rest wait in `link.replayQueue` and the read loop sends
+    each as a permit comes back (`replayNext`), before any new Publish
+    can take one.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
@@ -309,7 +311,7 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   `InjectTCPReset` (simulated abrupt TCP close), and
   `DropPings`/`DropNextPings` (half-open socket simulation exercising
   the PINGRESP watchdog). `review_round*_test.go` (root and
-  `protocol/`, currently rounds 1-8) are regression tests for confirmed
+  `protocol/`, currently rounds 1-9) are regression tests for confirmed
   adversarial-review findings — read them before touching the code
   paths they cover.
 - **E2E** (`e2e/`, no build tag — always compiled and vetted/linted,

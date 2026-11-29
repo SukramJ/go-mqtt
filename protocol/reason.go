@@ -146,6 +146,11 @@ var v3ConnackReason = map[byte]ReasonCode{
 // error. Return code 0 (connection accepted) yields nil; codes 1–5 map
 // to their v5-equivalent descriptive message; any other non-zero code
 // yields a generic refusal error. Every one wraps [ErrConnectionRefused].
+//
+// Deprecated: the client reports a refusing CONNACK as a *mqtt.ReasonError
+// on both versions, and [ConnackPacket].ReasonCode carries the 3.1.1 return
+// code mapped to its 5.0 equivalent; this function will be removed in the
+// next major version.
 func V3ConnackError(code byte) error {
 	if code == 0 {
 		return nil

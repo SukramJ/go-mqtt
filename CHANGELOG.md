@@ -7,6 +7,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `(*TCPClient).PublishSize`: the size in bytes of the PUBLISH packet
+  `Publish` would send for the same arguments, and `PacketTooLargeError`,
+  the error `Publish` now returns for a packet above the broker's Maximum
+  Packet Size (it matches `ErrPacketTooLarge`, with the same text, and
+  carries the size and the limit).
+- `(*TCPClient).ProtocolVersion`: the MQTT version the client speaks.
+- `ConnectResult.SessionExpirySeconds`: the MQTT 5.0 Session Expiry
+  Interval the session runs under — the broker's CONNACK value when it
+  sent one, otherwise the requested one.
+- `protocol.ErrTopicAliasInvalid`, wrapped (with the two sentinels it
+  wrapped before) by the error `DecodePublish` returns for a Topic Alias
+  of 0.
+- `protocol.(*AckPacket).Encode`, the name the other packet types' encoders
+  have.
 - `BreakerConfig.SlowPublish`: when set, a publish that ends with the
   caller's context deadline after running at least that long counts
   toward opening the circuit. Without it a deadline stays neutral, as
@@ -98,6 +112,15 @@ under "Changed" give the new behaviour.
 
 ### Changed
 
+- `Connect` refuses a `BrokerURL` with userinfo (`user:password@`) or
+  without a host with `ErrBadBrokerURL`; the error does not carry the URL.
+  Userinfo was dropped without a word and the CONNECT sent without the
+  credentials; an empty host dialled the local system. Credentials go in
+  `Username` and `Password`.
+- On an MQTT 3.1.1 link, the first `Subscribe` of a client with
+  `WithNoLocal`, `WithRetainAsPublished` or a Retain Handling other than
+  `SendRetained` logs `mqtt.tcp.subscribe_options_ignored`: the options
+  have no effect there.
 - An MQTT 5.0 PUBLISH whose content breaks such a rule no longer closes
   the connection with 0x81: the client refuses that one message (no
   handler call; PUBACK or PUBREC 0x80, a QoS 2 exchange ends there),
@@ -314,8 +337,30 @@ under "Changed" give the new behaviour.
   Unsupported Protocol Version instead of a malformed-packet error, so
   the error names the remedy, `ProtocolV311`.
 
+### Deprecated
+
+- `protocol.(*AckPacket).EncodeAck`: use `Encode`.
+- `SessionStore`, `StoredMessage`, `StoredKind` and its constants: no
+  configuration accepts a store; they will be removed in the next major
+  version.
+- `protocol.V3ConnackError`: the client reports a refusing CONNACK as
+  `*ReasonError` on both versions.
+
 ### Fixed
 
+- A resumed session re-sends every stored PUBREL at once; only stored
+  PUBLISHes wait when the new Receive Maximum is lower than what is in
+  flight. A PUBREL may not wait for the quota ([MQTT-3.3.4-8]), and one
+  re-sent for a PUBLISH of an earlier connection holds no permit on the
+  new one. A PUBREC for a PUBLISH still waiting to be re-sent no longer
+  lets more PUBLISHes than the Receive Maximum go out.
+- A reconnect that lands between a successful SUBACK and the return of
+  its `Subscribe` no longer leaves that filter out of the new session: the
+  registration is confirmed before `Subscribe` is woken.
+- The session-state updates of an inbound QoS 2 exchange and of an
+  outbound PUBREC run under the connection's teardown guard, so a read
+  loop that outlives its connection cannot write them into the session of
+  the next connection.
 - A `Lifecycle.Start` after `Stop` that overlaps an earlier `Start` still
   in its first connect no longer returns `ErrLifecycleStopped` and
   disconnects: the earlier `Start`, failing on the context `Stop`

@@ -87,7 +87,7 @@ func TestReadLoopDropsBufferedFrameAfterLinkStopped(t *testing.T) {
 	// swapped in a new link sharing c.ids/c.quota/c.store).
 	var buf bytes.Buffer
 	ack := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Puback, PacketID: id}
-	if err := ack.EncodeAck(&buf); err != nil {
+	if err := ack.Encode(&buf); err != nil {
 		t.Fatalf("encode puback: %v", err)
 	}
 	l := r8iLink(t, c, &buf, nil)
@@ -122,7 +122,7 @@ func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 	c.cfg.AckTimeout = 50 * time.Millisecond
 	l := r8iLink(t, c, nil, nil)
 
-	_, err := c.requestAck(context.Background(), l, "SUBSCRIBE", ackClassSuback, func(id uint16) frameEncoder {
+	_, err := c.requestAck(context.Background(), l, "SUBSCRIBE", ackClassSuback, nil, func(id uint16) frameEncoder {
 		return &protocol.SubscribePacket{
 			Version:       protocol.V50,
 			PacketID:      id,

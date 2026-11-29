@@ -17,9 +17,17 @@ import (
 // StoredKind classifies a [StoredMessage] held in a [SessionStore]. It
 // distinguishes the three QoS>0 flow-control artefacts the client must
 // persist across a reconnect to complete an in-flight exchange.
+//
+// Deprecated: no configuration accepts a [SessionStore]; the client's
+// session state is internal, and these identifiers will be removed in the
+// next major version (MQ-P1-api-110).
 type StoredKind uint8
 
 // Stored message kinds.
+//
+// Deprecated: no configuration accepts a [SessionStore]; the client's
+// session state is internal, and these identifiers will be removed in the
+// next major version (MQ-P1-api-110).
 const (
 	// StoredPublish is an outbound QoS 1 or QoS 2 PUBLISH that has been
 	// sent but not yet fully acknowledged (awaiting PUBACK, or PUBREC
@@ -56,6 +64,10 @@ func (k StoredKind) String() string {
 // is a store-assigned monotonic sequence that fixes replay order; Publish
 // is the packet to (re)transmit for a [StoredPublish] entry and is nil for
 // the identifier-only kinds.
+//
+// Deprecated: no configuration accepts a [SessionStore]; the client's
+// session state is internal, and these identifiers will be removed in the
+// next major version (MQ-P1-api-110).
 type StoredMessage struct {
 	Publish *protocol.PublishPacket
 	Seq     uint64
@@ -73,6 +85,10 @@ type StoredMessage struct {
 // another yet. The methods must return promptly: the read loop calls them
 // while it holds the lock a teardown takes, so a slow store delays
 // Disconnect and every reconnect.
+//
+// Deprecated: no configuration accepts a [SessionStore]; the client's
+// session state is internal, and these identifiers will be removed in the
+// next major version (MQ-P1-api-110).
 type SessionStore interface {
 	// Save inserts or replaces the entry keyed by (m.ID, m.Kind). The
 	// store owns the sequence number: a new key is assigned the next

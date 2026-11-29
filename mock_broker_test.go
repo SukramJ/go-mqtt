@@ -356,7 +356,7 @@ func (b *mockBroker) serve(l *mockLink) {
 			// The broker is the original publisher of an injected QoS 2
 			// message: reply PUBREL right away and wait for PUBCOMP.
 			rel := &protocol.AckPacket{Version: l.version, Type: protocol.Pubrel, PacketID: ack.PacketID}
-			if err := l.send(rel.EncodeAck); err != nil {
+			if err := l.send(rel.Encode); err != nil {
 				return
 			}
 
@@ -1301,9 +1301,9 @@ func (b *mockBroker) replyPuback(l *mockLink, id uint16) {
 		return
 	}
 	ack := &protocol.AckPacket{Version: l.version, Type: protocol.Puback, PacketID: id}
-	_ = l.send(ack.EncodeAck)
+	_ = l.send(ack.Encode)
 	if b.dupNextPuback.CompareAndSwap(true, false) {
-		_ = l.send(ack.EncodeAck)
+		_ = l.send(ack.Encode)
 	}
 }
 
@@ -1312,7 +1312,7 @@ func (b *mockBroker) replyPubrec(l *mockLink, id uint16) {
 		return
 	}
 	ack := &protocol.AckPacket{Version: l.version, Type: protocol.Pubrec, PacketID: id}
-	_ = l.send(ack.EncodeAck)
+	_ = l.send(ack.Encode)
 }
 
 func (b *mockBroker) replyPubcomp(l *mockLink, id uint16) {
@@ -1323,7 +1323,7 @@ func (b *mockBroker) replyPubcomp(l *mockLink, id uint16) {
 	if r, ok := b.pubcompReason.take(); ok && l.version == protocol.V50 {
 		ack.ReasonCode = protocol.ReasonCode(r)
 	}
-	_ = l.send(ack.EncodeAck)
+	_ = l.send(ack.Encode)
 }
 
 // mockTakeCounter atomically decrements c if positive, reporting whether
