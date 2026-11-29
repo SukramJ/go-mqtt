@@ -768,3 +768,26 @@ func TestReservedPacketTypeOn311(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// TestUnsubscribeTimeoutDropsTheRegistration (MQ-P1-sess-102): an
+// UNSUBSCRIBE whose UNSUBACK never comes returns ErrAckTimeout, and the
+// filter is not subscribed again on the next reconnect.
+func TestUnsubscribeTimeoutDropsTheRegistration(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-unsub-timeout")
+	cfg.AckTimeout = 150 * time.Millisecond
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	ctx := context.Background()
+	if _, err := c.Subscribe(ctx, "sweep/#", QoS0, func(*Message) {}); err != nil {
+		t.Fatal(err)
+	}
+	b.DropNextUnsuback(1)
+	if err := c.Unsubscribe(ctx, "sweep/#"); !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("Unsubscribe err = %v, want ErrAckTimeout", err)
+	}
+	if _, ok := c.snapshotSubscription("sweep/#"); ok {
+		t.Fatal("the registration survived the timed-out Unsubscribe")
+	}
+	_ = c.Disconnect(ctx)
+}
