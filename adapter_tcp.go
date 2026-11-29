@@ -809,9 +809,9 @@ func (c *TCPClient) liveLoopExits() []chan struct{} {
 	return out
 }
 
-// refuseConnack aborts a connect whose CONNACK the spec forbids this
-// client from proceeding on (a §3.2.2.3 limit of 0, or Session Present = 1
-// against a Clean Start). On MQTT 5.0 it sends a best-effort
+// refuseConnack aborts a connect whose CONNACK this client will not
+// proceed on (a §3.2.2.3 limit of 0, a Protocol Error, §4.13.1; or Session
+// Present = 1 against a Clean Start, 5.0 [MQTT-3.2.2-4]). On MQTT 5.0 it sends a best-effort
 // DISCONNECT(0x82 Protocol Error) so the broker learns why before the
 // socket closes; MQTT 3.1.1 has no reason code and defines DISCONNECT as a
 // CLEAN disconnect that disarms the will ([MQTT-3.14.4-3]), so there the
@@ -1702,9 +1702,10 @@ func buildWill(v protocol.Version, w *Will) *protocol.Will {
 }
 
 // validateConnackLimits rejects the MQTT 5.0 CONNACK limits the spec
-// declares a Protocol Error the client MUST refuse: a Receive Maximum of 0
-// (§3.2.2.3.3) — which would starve the send quota and hang every QoS>0
-// Publish — and a Maximum Packet Size of 0 (§3.2.2.3.6). Both surface an
+// declares a Protocol Error — a Receive Maximum of 0 (§3.2.2.3.3), which
+// would starve the send quota and hang every QoS>0 Publish, and a Maximum
+// Packet Size of 0 (§3.2.2.3.6); the client SHOULD close on a Protocol
+// Error (§4.13.1) and does. Both surface an
 // error wrapping [protocol.ErrProtocolViolation]. On an MQTT 3.1.1 link (no
 // property block) it is always a no-op.
 //
