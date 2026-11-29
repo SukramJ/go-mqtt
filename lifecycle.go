@@ -162,7 +162,7 @@ func (l *Lifecycle) Start(ctx context.Context) error {
 	l.mu.Lock()
 	if l.started {
 		l.mu.Unlock()
-		return errors.New("mqtt.lifecycle: already started")
+		return ErrLifecycleStarted
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	l.cancel = cancel
@@ -216,7 +216,7 @@ func (l *Lifecycle) Start(ctx context.Context) error {
 		// contract.)
 		l.mu.Unlock()
 		_ = l.connector.Disconnect(ctx)
-		return errors.New("mqtt.lifecycle: stopped during start")
+		return ErrLifecycleStopped
 	}
 	l.loopDone = done
 	l.mu.Unlock()

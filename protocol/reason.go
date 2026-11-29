@@ -139,13 +139,13 @@ var v3ConnackReason = map[byte]ReasonCode{
 // V3ConnackError translates an MQTT 3.1.1 CONNACK return code into an
 // error. Return code 0 (connection accepted) yields nil; codes 1–5 map
 // to their v5-equivalent descriptive message; any other non-zero code
-// yields a generic refusal error.
+// yields a generic refusal error. Every one wraps [ErrConnectionRefused].
 func V3ConnackError(code byte) error {
 	if code == 0 {
 		return nil
 	}
 	if rc, ok := v3ConnackReason[code]; ok {
-		return fmt.Errorf("mqtt: connection refused: %s", rc)
+		return fmt.Errorf("%w: %s", ErrConnectionRefused, rc)
 	}
-	return fmt.Errorf("mqtt: connection refused with unknown return code 0x%02X", code)
+	return fmt.Errorf("%w with unknown return code 0x%02X", ErrConnectionRefused, code)
 }

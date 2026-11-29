@@ -4,7 +4,12 @@
 package mqtt
 
 import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -20,6 +25,13 @@ import (
 // socket within 2×pingInterval.
 const pingTimeoutThreshold = 2
 
+// peerNoiseBurst and peerNoiseEvery bound the warnings for repeatable peer
+// events per link (see warnPeerNoise).
+const (
+	peerNoiseBurst = 10
+	peerNoiseEvery = 1000
+)
+
 // readLoop decodes inbound frames until the socket errors or the link
 // stops. It runs the single synchronous dispatch goroutine: inbound PUBLISH
 // handlers, PUBACK/PUBREC/PUBCOMP session transitions, SUBACK/UNSUBACK
@@ -30,6 +42,9 @@ func (c *TCPClient) readLoop(l *link) {
 	for {
 		frame, err := protocol.ReadFrame(l.r, l.inboundMax)
 		if err != nil {
+			if !isStopping(l) && c.readFrameError(l, err) {
+				continue
+			}
 			if !isStopping(l) {
 				c.logger.Warn("mqtt.tcp.read", slog.String("err", err.Error()))
 			}
@@ -65,6 +80,103 @@ func (c *TCPClient) readLoop(l *link) {
 			return
 		}
 	}
+}
+
+// readFrameError reacts to a [protocol.ReadFrame] failure that is the
+// peer's fault rather than the socket's. It returns true when the read
+// loop may go on reading; otherwise the caller tears the link down as for
+// any read error (protocolError, when it ran, already has).
+//
+// On MQTT 5.0 an oversized packet is a Protocol Error the client answers
+// with DISCONNECT 0x95 Packet too large (§3.1.2.11.4), and a malformed
+// remaining length with 0x81 (§4.13.1); a conforming server never sends a
+// packet above the Maximum Packet Size this client advertised.
+//
+// MQTT 3.1.1 has no packet size negotiation: a PUBLISH up to 256 MB is
+// legal, so a broker forwards whatever a publisher sent, and dropping the
+// connection would bring the same retained or unacknowledged message back
+// on every reconnect. The client's size limit is a fixed policy of this
+// receiver, not a transient error, so the oversized PUBLISH is read past
+// and acknowledged as accepted ([MQTT-4.3.2-2], [MQTT-4.3.3-2] only
+// require the receiver to have taken ownership) without reaching a
+// handler. Any other oversized 3.1.1 packet still ends the connection.
+func (c *TCPClient) readFrameError(l *link, err error) bool {
+	var tooLarge *protocol.FrameTooLargeError
+	switch {
+	case errors.As(err, &tooLarge):
+		if c.version == protocol.V50 {
+			c.logger.Warn("mqtt.tcp.packet_too_large",
+				slog.Uint64("size", tooLarge.Size), slog.Uint64("limit", uint64(tooLarge.Limit)))
+			c.protocolError(l, protocol.PacketTooLargeReason)
+			return false
+		}
+		return c.skipOversizedPublish(l, tooLarge)
+	case errors.Is(err, protocol.ErrMalformedPacket):
+		c.logger.Warn("mqtt.tcp.malformed_frame", slog.String("err", err.Error()))
+		c.protocolError(l, protocol.MalformedPacketReason)
+		return false
+	}
+	return false
+}
+
+// skipOversizedPublish reads an MQTT 3.1.1 PUBLISH that exceeds the
+// inbound limit off the stream without buffering it, and acknowledges it
+// as the QoS handshake requires — a QoS 2 one through the same duplicate
+// record as a delivered message, so the broker's PUBREL completes. The
+// message reaches no handler. It reports false when the frame is not a
+// PUBLISH, is malformed, or the stream fails; the caller then tears the
+// link down.
+func (c *TCPClient) skipOversizedPublish(l *link, e *protocol.FrameTooLargeError) bool {
+	if protocol.PacketType(e.Header>>4) != protocol.Publish {
+		return false
+	}
+	qos := (e.Header >> 1) & 0x03
+	if qos == 3 {
+		return false
+	}
+	// Variable header: two-byte topic length, the topic, and for QoS > 0
+	// the two-byte packet identifier. Only the identifier is kept; the
+	// topic is not read into memory.
+	var two [2]byte
+	if _, err := io.ReadFull(l.r, two[:]); err != nil {
+		return false
+	}
+	topicLen := int64(binary.BigEndian.Uint16(two[:]))
+	need := 2 + topicLen
+	if qos > 0 {
+		need += 2
+	}
+	if need > int64(e.Remaining) {
+		return false
+	}
+	if _, err := io.CopyN(io.Discard, l.r, topicLen); err != nil {
+		return false
+	}
+	var id uint16
+	if qos > 0 {
+		if _, err := io.ReadFull(l.r, two[:]); err != nil {
+			return false
+		}
+		id = binary.BigEndian.Uint16(two[:])
+		if id == 0 {
+			return false
+		}
+	}
+	if _, err := io.CopyN(io.Discard, l.r, int64(e.Remaining)-need); err != nil {
+		return false
+	}
+	c.logger.Warn("mqtt.tcp.oversized_publish_dropped",
+		slog.Uint64("size", e.Size), slog.Uint64("limit", uint64(e.Limit)), slog.Int("qos", int(qos)))
+	switch qos {
+	case 1:
+		c.sendAck(l, protocol.Puback, id)
+	case 2:
+		if !c.storeContains(id, StoredInboundID) {
+			_ = c.store.Save(StoredMessage{ID: id, Kind: StoredInboundID})
+		}
+		c.sendAck(l, protocol.Pubrec, id)
+	}
+	return !isStopping(l)
 }
 
 // handleFrame dispatches one decoded frame. It returns false when the read
@@ -137,12 +249,16 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 		return false
 	}
 	pub.Topic = topic
+	if n := pub.Properties.Dropped(); n > 0 {
+		c.logger.Warn("mqtt.tcp.properties_dropped",
+			slog.Int("count", n), slog.Int("limit", protocol.MaxRepeatedProperties))
+	}
 
 	switch pub.QoS {
 	case 0:
-		c.dispatch(toMessage(pub))
+		c.dispatchOn(l, toMessage(pub))
 	case 1:
-		c.dispatch(toMessage(pub))
+		c.dispatchOn(l, toMessage(pub))
 		// dispatch runs handlers synchronously and a handler may block
 		// across a teardown + reconnect; do not ack on a link that has
 		// since died (the write would fail anyway, this just skips the
@@ -194,7 +310,18 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 		c.sendAck(l, protocol.Pubrec, pub.PacketID)
 		return true
 	}
-	c.dispatch(toMessage(pub))
+	if c.inboundQuotaExceeded() {
+		// MQTT 5.0 §3.3.4: a Client that receives more unacknowledged QoS > 0
+		// PUBLISHes than the Receive Maximum it sent uses DISCONNECT 0x93.
+		// QoS 1 is acknowledged before the next frame is read, so only QoS 2
+		// exchanges awaiting PUBREL count — and each is a dedup record this
+		// client holds, which is what bounds them.
+		c.logger.Warn("mqtt.tcp.receive_maximum_exceeded",
+			slog.Uint64("receive_maximum", uint64(c.cfg.ReceiveMaximum)))
+		c.protocolError(l, protocol.ReceiveMaximumExceeded)
+		return false
+	}
+	c.dispatchOn(l, toMessage(pub))
 	if isStopping(l) {
 		// The handler blocked across a teardown — and possibly a reconnect
 		// whose applySession reset the shared store. The message was
@@ -209,6 +336,45 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 	_ = c.store.Save(StoredMessage{ID: pub.PacketID, Kind: StoredInboundID})
 	c.sendAck(l, protocol.Pubrec, pub.PacketID)
 	return true
+}
+
+// inboundQuotaExceeded reports whether a new inbound QoS 2 exchange would
+// exceed the Receive Maximum this client advertised. Only an MQTT 5.0 link
+// with a configured [TCPConfig.ReceiveMaximum] has one; otherwise the
+// identifier space (65 535) is the bound.
+func (c *TCPClient) inboundQuotaExceeded() bool {
+	if c.version != protocol.V50 || c.cfg.ReceiveMaximum == 0 {
+		return false
+	}
+	return c.storeCount(StoredInboundID) >= int(c.cfg.ReceiveMaximum)
+}
+
+// storeCount reports how many entries of kind the store holds, through the
+// store's [countStore] fast path when it has one.
+func (c *TCPClient) storeCount(kind StoredKind) int {
+	if cs, ok := c.store.(countStore); ok {
+		return cs.Count(kind)
+	}
+	msgs, err := c.store.All()
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, m := range msgs {
+		if m.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// dispatchOn dispatches msg for link l and marks the link as running a
+// handler meanwhile, so the keep-alive watchdog can tell a blocked handler
+// from a dead network (see keepAliveLoop).
+func (c *TCPClient) dispatchOn(l *link, msg *Message) {
+	l.handlerSince.Store(time.Now().UnixNano())
+	defer l.handlerSince.Store(0)
+	c.dispatch(msg)
 }
 
 // handleInboundPubrel completes the receiver-side QoS 2 handshake: PUBCOMP
@@ -232,7 +398,7 @@ func (c *TCPClient) handleInboundPubrel(l *link, frame protocol.Frame) bool {
 		return false
 	}
 	if !c.storeContains(ack.PacketID, StoredInboundID) {
-		c.logger.Warn("mqtt.tcp.pubrel_unknown_id", slog.Uint64("packet_id", uint64(ack.PacketID)))
+		c.warnPeerNoise(l, "mqtt.tcp.pubrel_unknown_id", slog.Uint64("packet_id", uint64(ack.PacketID)))
 		c.sendAckReason(l, protocol.Pubcomp, ack.PacketID, protocol.PacketIdentifierNotFound)
 		return true
 	}
@@ -288,7 +454,7 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 // credit that session's quota past the negotiated Receive Maximum.
 func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) {
 	if !c.storeContains(id, kind) {
-		c.logger.Warn("mqtt.tcp.ack_unknown_id",
+		c.warnPeerNoise(l, "mqtt.tcp.ack_unknown_id",
 			slog.Uint64("packet_id", uint64(id)), slog.String("kind", kind.String()))
 		return
 	}
@@ -343,7 +509,7 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 	// 0x92 Packet Identifier not found (§3.6.2.1), the reason code that says
 	// exactly what happened; on an MQTT 3.1.1 link the PUBREL carries no
 	// reason code and the bare packet unsticks the peer just the same.
-	c.logger.Warn("mqtt.tcp.pubrec_unknown_id", slog.Uint64("packet_id", uint64(id)))
+	c.warnPeerNoise(l, "mqtt.tcp.pubrec_unknown_id", slog.Uint64("packet_id", uint64(id)))
 	c.sendAckReason(l, protocol.Pubrel, id, protocol.PacketIdentifierNotFound)
 }
 
@@ -364,7 +530,7 @@ func (c *TCPClient) handleSuback(l *link, frame protocol.Frame) bool {
 		res.code = sp.ReasonCodes[0]
 	}
 	if !c.signalWaiter(sp.PacketID, ackClassSuback, res) {
-		c.logger.Warn("mqtt.tcp.suback_unknown_id", slog.Uint64("packet_id", uint64(sp.PacketID)))
+		c.warnPeerNoise(l, "mqtt.tcp.suback_unknown_id", slog.Uint64("packet_id", uint64(sp.PacketID)))
 	}
 	return true
 }
@@ -384,7 +550,7 @@ func (c *TCPClient) handleUnsuback(l *link, frame protocol.Frame) bool {
 		res.code = up.ReasonCodes[0]
 	}
 	if !c.signalWaiter(up.PacketID, ackClassUnsuback, res) {
-		c.logger.Warn("mqtt.tcp.unsuback_unknown_id", slog.Uint64("packet_id", uint64(up.PacketID)))
+		c.warnPeerNoise(l, "mqtt.tcp.unsuback_unknown_id", slog.Uint64("packet_id", uint64(up.PacketID)))
 	}
 	return true
 }
@@ -483,12 +649,22 @@ func (c *TCPClient) storeContains(id uint16, kind StoredKind) bool {
 func (c *TCPClient) dispatch(msg *Message) {
 	c.subsMu.RLock()
 	handlers := make([]MessageHandler, 0, len(c.subs))
-	stamped := 0
+	stamped, mismatched := 0, 0
 	if ids := msg.SubscriptionIdentifiers; len(ids) > 0 {
 		for i := range c.subs {
-			if c.subs[i].subID != 0 && containsID(ids, c.subs[i].subID) {
-				handlers = append(handlers, c.subs[i].handler)
+			if c.subs[i].subID == 0 || !containsID(ids, c.subs[i].subID) {
+				continue
 			}
+			// The identifier says which subscription the broker forwarded
+			// the copy for; the topic must still be one that subscription's
+			// filter covers. A copy stamped for a filter it does not match
+			// would hand a handler a topic outside what it asked for, and a
+			// handler is entitled to rely on its filter's shape.
+			if !protocol.MatchTopic(c.subs[i].filter, msg.Topic) {
+				mismatched++
+				continue
+			}
+			handlers = append(handlers, c.subs[i].handler)
 		}
 	} else {
 		// No identifier means this message was forwarded for no
@@ -527,9 +703,46 @@ func (c *TCPClient) dispatch(msg *Message) {
 		c.logger.Warn("mqtt.tcp.unstamped_publish_dropped",
 			slog.Int("stamped_subscriptions", stamped))
 	}
-	for _, h := range handlers {
-		h(msg)
+	if mismatched > 0 {
+		// As above, the topic is not logged.
+		c.logger.Warn("mqtt.tcp.stamped_publish_topic_mismatch",
+			slog.Int("subscriptions", mismatched))
 	}
+	for _, h := range handlers {
+		c.callHandler(h, msg)
+	}
+}
+
+// callHandler runs one handler and contains a panic in it. Handler input is
+// the peer's: a handler that panics on one hostile message would otherwise
+// take down the whole process, because it runs on the read loop's
+// goroutine. The panic is logged with its stack — not its value and not the
+// topic, both of which may carry peer data — and delivery continues; the
+// message is acknowledged as if the handler had returned, as an HTTP server
+// does for a panicking request handler. A consumer that wants a panic to be
+// fatal recovers and exits itself.
+func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.logger.Error("mqtt.handler_panic",
+				slog.String("panic_type", fmt.Sprintf("%T", r)),
+				slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	h(msg)
+}
+
+// warnPeerNoise logs a warning for a peer event that a broker can repeat at
+// line rate — an acknowledgement for an identifier the client has no
+// exchange for — without letting the peer turn its bytes into log volume:
+// the first peerNoiseBurst occurrences on a link are logged, then one in
+// every peerNoiseEvery, each with the running count.
+func (c *TCPClient) warnPeerNoise(l *link, msg string, args ...any) {
+	n := l.peerNoise.Add(1)
+	if n > peerNoiseBurst && n%peerNoiseEvery != 0 {
+		return
+	}
+	c.logger.Warn(msg, append(args, slog.Uint64("count", n))...)
 }
 
 // containsID reports whether id is among the identifiers a PUBLISH carried.
@@ -593,7 +806,14 @@ func (c *TCPClient) keepAliveLoop(l *link) {
 			return
 		case <-ticker.C:
 			if l.outstandingPings.Load() >= pingTimeoutThreshold {
-				c.logger.Warn("mqtt.tcp.ping_timeout")
+				// While a handler runs, the read loop cannot read the
+				// PINGRESPs; say so rather than blame the network.
+				if since := l.handlerSince.Load(); since != 0 {
+					c.logger.Warn("mqtt.tcp.handler_blocked",
+						slog.Duration("blocked_for", time.Since(time.Unix(0, since))))
+				} else {
+					c.logger.Warn("mqtt.tcp.ping_timeout")
+				}
 				c.teardownLink(l, l.graceful.Load())
 				return
 			}

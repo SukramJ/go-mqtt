@@ -52,6 +52,30 @@ type Properties struct {
 	WildcardSubAvailable    *byte          // 0x28 Wildcard Subscription Available
 	SubIDAvailable          *byte          // 0x29 Subscription Identifier Available
 	SharedSubAvailable      *byte          // 0x2A Shared Subscription Available
+
+	// dropped counts the repeatable properties the decoder read past
+	// because the block held more than [MaxRepeatedProperties] of a kind.
+	dropped int
+}
+
+// MaxRepeatedProperties caps how many values of each repeatable property —
+// User Property (0x26) and Subscription Identifier (0x0B) — a decoded
+// property block keeps. The specification sets no count; a block may fill
+// the whole packet, and a packet of empty User Properties costs the
+// receiver a slice element per five bytes. Values past the cap are still
+// checked (a malformed one still fails the packet) but not kept; the
+// packet itself is well formed and is not rejected for it. See
+// [Properties.Dropped].
+const MaxRepeatedProperties = 1024
+
+// Dropped reports how many repeatable property values the decoder read
+// past because their kind exceeded [MaxRepeatedProperties]. It is zero for
+// every block built by a caller and for every decoded block within the cap.
+func (p *Properties) Dropped() int {
+	if p == nil {
+		return 0
+	}
+	return p.dropped
 }
 
 // propTarget is a bitmask of the contexts in which a property is legal.
@@ -565,6 +589,10 @@ func (p *Properties) decodeOne(c *cursor, id byte) error {
 		if v == 0 {
 			return wrapMalformed("subscription identifier 0")
 		}
+		if len(p.SubscriptionIdentifiers) >= MaxRepeatedProperties {
+			p.dropped++
+			return nil
+		}
 		p.SubscriptionIdentifiers = append(p.SubscriptionIdentifiers, v)
 	case 0x11:
 		v, err := readPropUint32(c, id)
@@ -663,6 +691,16 @@ func (p *Properties) decodeOne(c *cursor, id byte) error {
 		}
 		p.RetainAvailable = &v
 	case 0x26:
+		if len(p.UserProperties) >= MaxRepeatedProperties {
+			if err := c.skipString(); err != nil {
+				return err
+			}
+			if err := c.skipString(); err != nil {
+				return err
+			}
+			p.dropped++
+			return nil
+		}
 		k, err := c.readString()
 		if err != nil {
 			return err
