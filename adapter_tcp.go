@@ -633,6 +633,16 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		_ = conn.Close()
 		return fmt.Errorf("mqtt/tcp: %w: expected CONNACK, got %s", protocol.ErrProtocolViolation, frame.PacketType())
 	}
+	if c.version == protocol.V50 && len(frame.Body) == 2 && frame.Body[0] == 0 && frame.Body[1] == 0x01 {
+		// A broker that speaks only MQTT 3.1.1 answers a level-5 CONNECT
+		// with the 3.1.1 CONNACK return code 0x01, unacceptable protocol
+		// level ([MQTT-3.1.2-2]). A 5.0 CONNACK is never 2 bytes long (its
+		// property length follows the reason code), so this frame is
+		// unambiguous: report it as the 5.0 code with the same meaning
+		// rather than as a malformed packet.
+		_ = conn.Close()
+		return &ReasonError{Packet: "CONNECT", Code: protocol.UnsupportedProtocolVersion}
+	}
 	ack, err := protocol.DecodeConnack(c.version, frame.Body)
 	if err != nil {
 		_ = conn.Close()

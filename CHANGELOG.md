@@ -272,6 +272,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Identifier not found) after a successful PUBREC returns nil instead of
   a `*ReasonError`: the broker owned the message from the PUBREC on. The
   mismatch is logged as `mqtt.tcp.pubcomp_error` (rate-limited).
+- A 5.0 `Connect` answered with the 3.1.1 CONNACK return code 0x01 (a
+  broker that speaks only 3.1.1) returns a `*ReasonError` with code 0x84
+  Unsupported Protocol Version instead of a malformed-packet error, so
+  the error names the remedy, `ProtocolV311`.
 
 ## [1.8.0] - 2026-11-26
 

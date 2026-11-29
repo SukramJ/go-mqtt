@@ -5,6 +5,8 @@ package mqtt
 
 import (
 	"context"
+	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -104,5 +106,37 @@ func TestPubcompErrorAfterSuccessfulPubrecIsDelivered(t *testing.T) {
 	}
 	if !c.IsConnected() {
 		t.Fatal("client dropped the connection after a PUBCOMP 0x92")
+	}
+}
+
+// MQ-P3-doc-69: a 5.0 client against a broker that speaks only 3.1.1 gets
+// the 3.1.1 CONNACK return code 0x01 ([MQTT-3.1.2-2]); Connect reports it as
+// a *ReasonError with 0x84 Unsupported Protocol Version, so the caller can
+// see that ProtocolV311 is the remedy.
+func TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion(t *testing.T) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 256)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte{0x20, 0x02, 0x00, 0x01})
+		_, _ = conn.Read(buf) // until the client closes
+	}()
+	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://" + ln.Addr().String(), ClientID: "r8c-v311", CleanStart: true})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = c.Connect(ctx)
+	var re *ReasonError
+	if !errors.As(err, &re) || re.Code != protocol.UnsupportedProtocolVersion || re.Packet != "CONNECT" {
+		t.Fatalf("Connect = %v, want *ReasonError{CONNECT, 0x84 Unsupported Protocol Version}", err)
 	}
 }
