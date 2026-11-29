@@ -142,8 +142,11 @@ type TCPConfig struct {
 	// (wildcards, Subscription Identifiers, shared subscriptions; the
 	// SUBSCRIBE is then not sent), or with the write or identifier error.
 	// The registration stays, so the next reconnect tries again; call
-	// Unsubscribe to drop it. It runs on a goroutine of its own and may
-	// call any method of the client.
+	// Unsubscribe to drop it. Each report runs on a goroutine of its own,
+	// so reports — of one reconnect and of successive ones — arrive
+	// concurrently and in no defined order; a callback that keeps "the last
+	// error per filter" must order them itself. It may call any method of
+	// the client.
 	OnResubscribeError func(filter string, err error)
 }
 
