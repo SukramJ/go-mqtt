@@ -261,8 +261,9 @@ make lint          # golangci-lint run ./...
 make vuln          # govulncheck ./...
 make tidy          # go mod tidy
 make check         # vet + fmt-check + lint + test — the pre-commit/pre-push gate
-make fuzz-smoke    # 10s per ./protocol Fuzz target (CI smoke gate)
-make fuzz          # FUZZTIME per ./protocol Fuzz target (default 5m; local/periodic)
+make fuzz-smoke    # 10s per in-process Fuzz target of every package (CI smoke gate; socket targets only in `make fuzz`)
+make fuzz          # FUZZTIME per Fuzz target of every package (default 5m; local/periodic)
+                   # both minimise a new input for at most FUZZ_MINIMIZE (default 5s, Go's own default is 60s)
 make e2e-certs     # generate the e2e CA + server TLS cert (idempotent unless expired/expiring soon, gitignored output)
 make e2e-up        # start the e2e mosquitto (plain/TLS/password listeners) + EMQX containers
 make e2e-down      # stop and remove them
