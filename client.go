@@ -94,8 +94,10 @@ type Message struct {
 	// property (0x02), zero when absent.
 	MessageExpirySeconds uint32
 	// PayloadFormatUTF8 reports the MQTT 5.0 Payload Format Indicator
-	// property (0x01): true when the publisher declared the payload a
-	// UTF-8 string.
+	// property (0x01): true when the publisher declared the payload a UTF-8
+	// string. It is the publisher's declaration, passed on by the broker; the
+	// client does not check the payload against it, so a handler must not
+	// assume Payload is well-formed UTF-8 when it is true.
 	PayloadFormatUTF8 bool
 	// SubscriptionIdentifiers holds the MQTT 5.0 Subscription Identifier
 	// property values (0x0B) the broker attached, one per matching
