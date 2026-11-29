@@ -439,7 +439,7 @@ func (c *TCPClient) dispatchOn(l *link, msg *Message) {
 // An identifier with no dedup record — the broker retrying a PUBREL whose
 // PUBCOMP was lost, or a session this side discarded — is still answered,
 // because leaving it unanswered strands the peer's exchange. But it is
-// answered with 0x92 Packet Identifier not found (§3.6.2.1), not Success:
+// answered with 0x92 Packet Identifier not found (§3.7.2.1), not Success:
 // Success asserts the message was delivered exactly once by this client,
 // which is precisely what it cannot claim for state it does not have. On an
 // MQTT 3.1.1 link the PUBCOMP carries no reason code at all, so the same
