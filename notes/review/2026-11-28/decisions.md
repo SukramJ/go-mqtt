@@ -84,8 +84,7 @@ Each applies to every fix wave here.
 
 ## 2026-11-29, go-mqtt
 
-None yet. The plan's open questions 1–3 (`README.md`, "Open questions for
-the owner") go to the owner as one wizard before phase 0 starts.
+Rows 21–23 below answer the plan's open questions 1–3 (wizard, 2026-11-29).
 
 Owner decisions on the go-mqtt plan's open questions, 2026-11-29 (wizard):
 
