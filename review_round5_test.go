@@ -183,8 +183,16 @@ func TestOversizedPublishV311SkippedAndAcknowledged(t *testing.T) {
 		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "ok", QoS: 1, PacketID: 12, Payload: []byte("y")}),
 	))
 	got := s.recorder("#", 0)
+	var pingsAfterSkip []int32
+	s.c.subs = append(s.c.subs, subscription{filter: "ok", token: 9, handler: func(*Message) {
+		pingsAfterSkip = append(pingsAfterSkip, s.l.outstandingPings.Load())
+	}})
+	s.l.outstandingPings.Store(1)
 	s.run()
 
+	if fmt.Sprint(pingsAfterSkip) != "[0]" {
+		t.Fatalf("outstanding pings after the skipped frames = %v, want [0]: a frame read is liveness", pingsAfterSkip)
+	}
 	if want := []string{"ok"}; fmt.Sprint(*got) != fmt.Sprint(want) {
 		t.Fatalf("handler saw %v, want %v: an oversized PUBLISH reached it or the link died early", *got, want)
 	}
@@ -351,18 +359,24 @@ func TestInboundQoS2BeyondReceiveMaximum(t *testing.T) {
 
 // MQ-P0-conc-20: a watchdog that fires while a handler runs names the
 // handler, not the network.
+//
+// The handler runs through the read loop, so the test fails if dispatch
+// stops marking the link.
 func TestWatchdogNamesBlockedHandler(t *testing.T) {
-	s := newR5(t, protocol.V50, nil, nil)
+	v := protocol.V50
+	s := newR5(t, v, nil, r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "slow", Payload: []byte("x")}))
 	s.l.pingInterval = 5 * time.Millisecond
 	s.l.outstandingPings.Store(pingTimeoutThreshold)
-	s.l.handlerSince.Store(time.Now().UnixNano())
-	s.l.wg.Add(1)
-	go s.c.keepAliveLoop(s.l)
-	select {
-	case <-s.l.stop:
-	case <-time.After(5 * time.Second):
-		t.Fatal("watchdog did not fire")
-	}
+	s.c.subs = []subscription{{filter: "#", token: 1, handler: func(*Message) {
+		s.l.wg.Add(1)
+		go s.c.keepAliveLoop(s.l)
+		select {
+		case <-s.l.stop: // the watchdog fired while this handler ran
+		case <-time.After(5 * time.Second):
+			t.Error("watchdog did not fire")
+		}
+	}}}
+	s.run()
 	s.l.wg.Wait()
 	if s.log.count("mqtt.tcp.handler_blocked") != 1 || s.log.count("mqtt.tcp.ping_timeout") != 0 {
 		t.Fatalf("watchdog log:\n%s", s.log)
@@ -398,7 +412,11 @@ func TestBrokerURLErrorRedactsUserinfo(t *testing.T) {
 // MQ-P0-leak-21: formatting a TCPConfig, by value or pointer, through fmt
 // or slog, never prints the password or the URL's userinfo password.
 func TestTCPConfigFormattingRedactsSecrets(t *testing.T) {
-	cfg := TCPConfig{BrokerURL: "tcp://u:urlpw@broker:1883", ClientID: "c", Username: "u", Password: "pw-secret"}
+	cfg := TCPConfig{
+		BrokerURL: "tcp://u:urlpw@broker:1883", ClientID: "c", Username: "u", Password: "pw-secret",
+		UserProperties: []UserProperty{{Key: "token", Value: "prop-secret"}},
+	}
+	client := NewTCPClient(cfg)
 	var logs bytes.Buffer
 	lg := slog.New(slog.NewTextHandler(&logs, nil))
 	lg.Info("cfg", slog.Any("cfg", cfg))
@@ -407,23 +425,28 @@ func TestTCPConfigFormattingRedactsSecrets(t *testing.T) {
 	slog.New(slog.NewJSONHandler(&jsonLogs, nil)).Info("cfg", slog.Any("cfg", cfg))
 	// Each verb is a formatting path under test, so the Sprintf calls stay.
 	outs := []string{
-		fmt.Sprintf("%v", cfg),   //nolint:gocritic,staticcheck // this verb is the path under test
-		fmt.Sprintf("%+v", cfg),  //nolint:gocritic,staticcheck // this verb is the path under test
-		fmt.Sprintf("%#v", cfg),  //nolint:gocritic,staticcheck // this verb is the path under test
-		fmt.Sprintf("%s", cfg),   //nolint:gocritic,staticcheck // this verb is the path under test
-		fmt.Sprintf("%v", &cfg),  //nolint:gocritic,staticcheck // this verb is the path under test
-		fmt.Sprintf("%+v", &cfg), //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%v", cfg),     //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%+v", cfg),    //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%#v", cfg),    //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%s", cfg),     //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%v", &cfg),    //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%+v", &cfg),   //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%v", client),  //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%+v", client), //nolint:gocritic,staticcheck // this verb is the path under test
 		logs.String(), jsonLogs.String(),
 	}
 	for i, out := range outs {
-		if strings.Contains(out, "pw-secret") || strings.Contains(out, "urlpw") {
+		if strings.Contains(out, "pw-secret") || strings.Contains(out, "urlpw") || strings.Contains(out, "prop-secret") {
 			t.Errorf("format %d leaks a secret: %s", i, out)
 		}
 		if !strings.Contains(out, "ClientID") {
 			t.Errorf("format %d lost the non-secret fields: %s", i, out)
 		}
 	}
-	if cfg.Password != "pw-secret" {
+	if g := fmt.Sprintf("%#v", cfg); !strings.HasPrefix(g, "mqtt.TCPConfig{") {
+		t.Errorf("GoString = %.40s…, want the exported type name", g)
+	}
+	if cfg.Password != "pw-secret" || cfg.UserProperties[0].Value != "prop-secret" {
 		t.Fatal("formatting changed the config")
 	}
 }
@@ -485,25 +508,19 @@ func TestCredentialTransportWarnings(t *testing.T) {
 	}
 }
 
-// MQ-P0-bound-19: the in-memory store's per-kind count follows Save,
-// Delete and Reset.
-func TestMemStoreCountTracksKinds(t *testing.T) {
-	s := newMemStore()
-	_ = s.Save(StoredMessage{ID: 1, Kind: StoredInboundID})
-	_ = s.Save(StoredMessage{ID: 1, Kind: StoredInboundID}) // overwrite, not a new entry
-	_ = s.Save(StoredMessage{ID: 2, Kind: StoredInboundID})
-	_ = s.Save(StoredMessage{ID: 2, Kind: StoredPubrel})
-	_ = s.Delete(9, StoredInboundID) // absent
-	if s.Count(StoredInboundID) != 2 || s.Count(StoredPubrel) != 1 {
-		t.Fatalf("counts %d/%d, want 2/1", s.Count(StoredInboundID), s.Count(StoredPubrel))
+// MQ-P0-flow-60: the inbound Receive Maximum counts the exchanges that
+// began on this connection (§4.9), not the duplicate records a resumed
+// session carried over.
+func TestInboundReceiveMaximumIgnoresCarriedOverRecords(t *testing.T) {
+	v := protocol.V50
+	s := newR5(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 },
+		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "q2", QoS: 2, PacketID: 9, Payload: []byte("x")}))
+	for _, id := range []uint16{1, 2} { // records of the previous connection
+		_ = s.c.store.Save(StoredMessage{ID: id, Kind: StoredInboundID})
 	}
-	_ = s.Delete(1, StoredInboundID)
-	if s.Count(StoredInboundID) != 1 {
-		t.Fatalf("after Delete: %d", s.Count(StoredInboundID))
-	}
-	_ = s.Reset()
-	if s.Count(StoredInboundID) != 0 || s.Count(StoredPubrel) != 0 {
-		t.Fatal("Reset left counts behind")
+	s.run()
+	if want := "[PUBREC 9]"; fmt.Sprint(s.acks(t, v)) != want {
+		t.Fatalf("client wrote %v, want %s", s.acks(t, v), want)
 	}
 }
 

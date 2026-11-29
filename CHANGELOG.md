@@ -8,22 +8,28 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `protocol.FrameTooLargeError`, the error `ReadFrame` now returns for a
-  frame above its limit. It matches `protocol.ErrFrameTooLarge` as before
-  and carries the frame's header byte and remaining length; the reader is
-  left at the frame's body.
+  frame above its limit. It matches `protocol.ErrFrameTooLarge` as before,
+  with the same text, and carries the frame's header byte and remaining
+  length; the reader is left at the frame's body.
 - `protocol.MaxRepeatedProperties` and `(*protocol.Properties).Dropped`:
   a decoded property block keeps at most 1024 User Properties and 1024
   Subscription Identifiers; further values are still validated, counted
-  and not kept. The packet is not rejected for them.
+  and not kept, and the packet is accepted. A PUBLISH with dropped values
+  logs `mqtt.tcp.properties_dropped`.
 - Sentinels for errors that had none: `ErrBadBrokerURL` (a `BrokerURL`
   that does not parse or names an unsupported scheme),
   `ErrInvalidCAFile`, `ErrLifecycleStarted`, `ErrLifecycleStopped`,
-  `protocol.ErrConnectionRefused` (every `V3ConnackError`). A first frame
-  that is not a CONNACK now wraps `protocol.ErrProtocolViolation`. Error
-  texts are unchanged except for the broker URL (below).
+  `protocol.ErrConnectionRefused` (every `V3ConnackError`); a first frame
+  that is not a CONNACK now wraps `protocol.ErrProtocolViolation`. The
+  texts of the CA-file, lifecycle and CONNACK-refusal errors are unchanged;
+  the unsupported-scheme and expected-CONNACK texts now include the
+  sentinel's (`mqtt/tcp: mqtt: bad broker url: unsupported scheme "ws"`,
+  `mqtt/tcp: mqtt: protocol violation: expected CONNACK, got …`), and the
+  broker URL text changed as described below.
 - `TCPConfig` implements `fmt.Stringer`, `fmt.GoStringer` and
-  `slog.LogValuer`: formatting a configuration prints `Password` as
-  `[redacted]` and masks the password in `BrokerURL`.
+  `slog.LogValuer`, and `*TCPClient` `fmt.Stringer` and `slog.LogValuer`:
+  formatting either prints `Password` and the CONNECT User Property values
+  as `[redacted]` and masks the password in `BrokerURL`.
 - Warnings `mqtt.tcp.plaintext_credentials` (a password on a `tcp://`
   connection) and `mqtt.tcp.tls_verification_disabled`
   (`InsecureSkipVerify` without a verify callback), once per connection
@@ -31,30 +37,36 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- MQTT 3.1.1: a PUBLISH larger than `MaximumPacketSize` is read past and
-  acknowledged (PUBACK, or PUBREC with the usual duplicate record for
-  QoS 2) instead of ending the connection; no handler sees it, and
-  `mqtt.tcp.oversized_publish_dropped` is logged without the topic.
-  MQTT 3.1.1 has no packet size negotiation, so a broker forwards such a
-  message; ending the connection brought it back on every reconnect.
-- MQTT 5.0: a packet larger than `MaximumPacketSize` now ends the
-  connection with DISCONNECT 0x95 (Packet too large), a malformed
-  remaining length with 0x81, instead of a silent close (§3.1.2.11.4,
-  §4.13.1).
-- MQTT 5.0 with `ReceiveMaximum` set: an inbound QoS 2 exchange beyond it
-  ends the connection with DISCONNECT 0x93 (§3.3.4).
+- MQTT 3.1.1: a PUBLISH larger than the inbound limit
+  (`MaximumPacketSize`, 1 MiB when zero) is read past and acknowledged
+  (PUBACK, or PUBREC with the usual duplicate record for QoS 2) instead of
+  ending the connection; no handler sees it, and
+  `mqtt.tcp.oversized_publish_dropped` is logged without the topic. MQTT
+  3.1.1 allows packets up to 256 MB and has no size negotiation; this
+  client reads its limit as a permanent policy, not the Transient Error
+  that [MQTT-4.8.0-2] says ends the connection. Any other oversized 3.1.1
+  packet still ends it.
+- MQTT 5.0: a packet larger than the inbound limit now ends the connection
+  with DISCONNECT 0x95 (Packet too large, §3.1.2.11.4) and
+  `mqtt.tcp.packet_too_large`, a malformed remaining length with 0x81
+  (§4.13.1) and `mqtt.tcp.malformed_frame`; before, the connection closed
+  without a DISCONNECT and logged `mqtt.tcp.read`.
+- MQTT 5.0 with `ReceiveMaximum` set: an inbound QoS 2 exchange beyond it,
+  counted per connection, ends the connection with DISCONNECT 0x93
+  (§3.3.4) and `mqtt.tcp.receive_maximum_exceeded`.
 - A handler that panics no longer ends the process: the panic is
-  recovered, logged as `mqtt.handler_panic` with its stack (not its value
+  recovered, logged as `mqtt.handler_panic` (with the stack for the first
+  ten, then one line in every thousand with a count; never the panic value
   or the topic), the message is acknowledged as if the handler had
-  returned, and delivery continues.
+  returned, and delivery continues. See `MessageHandler`.
 - A PUBLISH carrying a Subscription Identifier reaches that subscription
   only when its topic matches the subscription's filter; otherwise it is
   dropped with `mqtt.tcp.stamped_publish_topic_mismatch`.
-- Warnings for acknowledgements with an unknown packet identifier
-  (`ack_unknown_id`, `pubrec_unknown_id`, `pubrel_unknown_id`,
-  `suback_unknown_id`, `unsuback_unknown_id`) are logged for the first
-  ten per connection, then one in every thousand, each with a `count`.
-  The acknowledgements themselves are answered as before.
+- The warnings `ack_unknown_id`, `pubrec_unknown_id`, `pubrel_unknown_id`,
+  `suback_unknown_id`, `unsuback_unknown_id` and
+  `oversized_publish_dropped` share one counter per connection: the first
+  ten are logged, then one in every thousand, each with a `count`. The
+  frames themselves are answered as before.
 - A keep-alive timeout while a handler runs is logged as
   `mqtt.tcp.handler_blocked` with the time the handler has run, instead
   of `mqtt.tcp.ping_timeout`.
@@ -67,7 +79,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A `BrokerURL` that does not parse and contains `@` yields an error
   without the URL or the parser's message (`mqtt/tcp: mqtt: bad broker
   url (userinfo redacted)`); the parser's error stays reachable with
-  `errors.As`. Without `@` the text is as before, after the sentinel.
+  `errors.As`. Without `@` the text is `mqtt/tcp: mqtt: bad broker url: `
+  followed by the parser's.
 
 ## [1.8.0] - 2026-11-26
 

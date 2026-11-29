@@ -25,5 +25,8 @@ Acceptance on `HEAD` (`a2077a5`, scratch copy): `go vet ./...` clean;
 `GOMAXPROCS=2 go test -race -p 2 -count=1 ./...` ok (root, e2e, protocol).
 
 Owner calls (`gh api`): add `cover-check` and `vuln` to the required checks
-of `main` (app 15368) once a run has reported them; dismiss alert #2 (the
-filter stops recurrence, the open alert stays until dismissed).
+of `main` (app 15368) once a run has reported them; dismiss alert #2. The
+CodeQL filter of 4a4a1b2 was taken out again by the coordinator (58e0b2c):
+a repository-wide exclude of go/clear-text-logging would hide a real
+leak too; the flagged line logs the reason code as a number instead.
+Whether CodeQL accepts that is known after the first run.

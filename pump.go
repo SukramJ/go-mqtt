@@ -93,13 +93,15 @@ func (c *TCPClient) readLoop(l *link) {
 // packet above the Maximum Packet Size this client advertised.
 //
 // MQTT 3.1.1 has no packet size negotiation: a PUBLISH up to 256 MB is
-// legal, so a broker forwards whatever a publisher sent, and dropping the
-// connection would bring the same retained or unacknowledged message back
-// on every reconnect. The client's size limit is a fixed policy of this
-// receiver, not a transient error, so the oversized PUBLISH is read past
-// and acknowledged as accepted ([MQTT-4.3.2-2], [MQTT-4.3.3-2] only
-// require the receiver to have taken ownership) without reaching a
-// handler. Any other oversized 3.1.1 packet still ends the connection.
+// legal (§2.2.3), so the receiver's size limit is a policy of its own
+// rather than a protocol violation. The client takes ownership of such a
+// PUBLISH — the condition [MQTT-4.3.2-2] and [MQTT-4.3.3-2] set for the
+// PUBACK and PUBREC — and discards it without a handler seeing it; the
+// QoS 2 duplicate and PUBREL rules of [MQTT-4.3.3-2] still apply. This
+// reads the limit as a permanent policy, not the Transient Error that
+// [MQTT-4.8.0-2] says MUST close the connection (owner decision 24 of the
+// November 2026 review). Any other oversized 3.1.1 packet still ends the
+// connection.
 func (c *TCPClient) readFrameError(l *link, err error) bool {
 	var tooLarge *protocol.FrameTooLargeError
 	switch {
@@ -165,7 +167,13 @@ func (c *TCPClient) skipOversizedPublish(l *link, e *protocol.FrameTooLargeError
 	if _, err := io.CopyN(io.Discard, l.r, int64(e.Remaining)-need); err != nil {
 		return false
 	}
-	c.logger.Warn("mqtt.tcp.oversized_publish_dropped",
+	// The broker just delivered a whole frame: the link is alive, whatever
+	// the PINGRESPs queued behind it say.
+	l.outstandingPings.Store(0)
+	if isStopping(l) {
+		return false
+	}
+	c.warnPeerNoise(l, "mqtt.tcp.oversized_publish_dropped",
 		slog.Uint64("size", e.Size), slog.Uint64("limit", uint64(e.Limit)), slog.Int("qos", int(qos)))
 	switch qos {
 	case 1:
@@ -310,12 +318,13 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 		c.sendAck(l, protocol.Pubrec, pub.PacketID)
 		return true
 	}
-	if c.inboundQuotaExceeded() {
+	if c.inboundQuotaExceeded(l) {
 		// MQTT 5.0 §3.3.4: a Client that receives more unacknowledged QoS > 0
 		// PUBLISHes than the Receive Maximum it sent uses DISCONNECT 0x93.
 		// QoS 1 is acknowledged before the next frame is read, so only QoS 2
-		// exchanges awaiting PUBREL count — and each is a dedup record this
-		// client holds, which is what bounds them.
+		// exchanges awaiting PUBREL count. The quota is per Network
+		// Connection (§4.9): exchanges carried over from a resumed session
+		// are not counted, only those that began on this link.
 		c.logger.Warn("mqtt.tcp.receive_maximum_exceeded",
 			slog.Uint64("receive_maximum", uint64(c.cfg.ReceiveMaximum)))
 		c.protocolError(l, protocol.ReceiveMaximumExceeded)
@@ -334,6 +343,7 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 		return false
 	}
 	_ = c.store.Save(StoredMessage{ID: pub.PacketID, Kind: StoredInboundID})
+	l.inboundQoS2[pub.PacketID] = struct{}{}
 	c.sendAck(l, protocol.Pubrec, pub.PacketID)
 	return true
 }
@@ -341,31 +351,16 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 // inboundQuotaExceeded reports whether a new inbound QoS 2 exchange would
 // exceed the Receive Maximum this client advertised. Only an MQTT 5.0 link
 // with a configured [TCPConfig.ReceiveMaximum] has one; otherwise the
-// identifier space (65 535) is the bound.
-func (c *TCPClient) inboundQuotaExceeded() bool {
+// identifier space (65 535) is the bound. It also makes sure the link's
+// exchange set exists (a link built by a test may not have one).
+func (c *TCPClient) inboundQuotaExceeded(l *link) bool {
+	if l.inboundQoS2 == nil {
+		l.inboundQoS2 = make(map[uint16]struct{})
+	}
 	if c.version != protocol.V50 || c.cfg.ReceiveMaximum == 0 {
 		return false
 	}
-	return c.storeCount(StoredInboundID) >= int(c.cfg.ReceiveMaximum)
-}
-
-// storeCount reports how many entries of kind the store holds, through the
-// store's [countStore] fast path when it has one.
-func (c *TCPClient) storeCount(kind StoredKind) int {
-	if cs, ok := c.store.(countStore); ok {
-		return cs.Count(kind)
-	}
-	msgs, err := c.store.All()
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, m := range msgs {
-		if m.Kind == kind {
-			n++
-		}
-	}
-	return n
+	return len(l.inboundQoS2) >= int(c.cfg.ReceiveMaximum)
 }
 
 // dispatchOn dispatches msg for link l and marks the link as running a
@@ -403,6 +398,7 @@ func (c *TCPClient) handleInboundPubrel(l *link, frame protocol.Frame) bool {
 		return true
 	}
 	_ = c.store.Delete(ack.PacketID, StoredInboundID)
+	delete(l.inboundQoS2, ack.PacketID)
 	c.sendAck(l, protocol.Pubcomp, ack.PacketID)
 	return true
 }
@@ -718,20 +714,31 @@ func (c *TCPClient) dispatch(msg *Message) {
 	}
 }
 
-// callHandler runs one handler and contains a panic in it. Handler input is
-// the peer's: a handler that panics on one hostile message would otherwise
-// take down the whole process, because it runs on the read loop's
-// goroutine. The panic is logged with its stack — not its value and not the
+// callHandler runs one handler and contains a panic in it. A handler runs
+// on the read loop's goroutine, so an unrecovered panic would end the
+// process. The panic is logged with its stack — not its value and not the
 // topic, both of which may carry peer data — and delivery continues; the
 // message is acknowledged as if the handler had returned, as an HTTP server
 // does for a panicking request handler. A consumer that wants a panic to be
 // fatal recovers and exits itself.
+//
+// The first peerNoiseBurst panics of a client are logged with the stack,
+// later ones without it at the warnPeerNoise rate, each with a count.
 func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 	defer func() {
-		if r := recover(); r != nil {
+		r := recover()
+		if r == nil {
+			return
+		}
+		n := c.handlerPanics.Add(1)
+		switch {
+		case n <= peerNoiseBurst:
 			c.logger.Error("mqtt.handler_panic",
 				slog.String("panic_type", fmt.Sprintf("%T", r)),
-				slog.String("stack", string(debug.Stack())))
+				slog.String("stack", string(debug.Stack())), slog.Uint64("count", n))
+		case n%peerNoiseEvery == 0:
+			c.logger.Error("mqtt.handler_panic",
+				slog.String("panic_type", fmt.Sprintf("%T", r)), slog.Uint64("count", n))
 		}
 	}()
 	h(msg)
@@ -739,9 +746,10 @@ func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at
 // line rate — an acknowledgement for an identifier the client has no
-// exchange for — without letting the peer turn its bytes into log volume:
-// the first peerNoiseBurst occurrences on a link are logged, then one in
-// every peerNoiseEvery, each with the running count.
+// exchange for, a dropped oversized message — without letting the peer
+// turn its bytes into log volume: the first peerNoiseBurst such events on
+// a link (one counter shared by every key) are logged, then one in every
+// peerNoiseEvery, each with the running count.
 func (c *TCPClient) warnPeerNoise(l *link, msg string, args ...any) {
 	n := l.peerNoise.Add(1)
 	if n > peerNoiseBurst && n%peerNoiseEvery != 0 {

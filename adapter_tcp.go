@@ -119,13 +119,16 @@ type TCPConfig struct {
 }
 
 // String renders the configuration for logs and %v with the secrets taken
-// out: Password is "[redacted]" when set, and the userinfo of BrokerURL is
-// masked. A consumer that logs its configuration — or wraps it in an error
+// out: Password is "[redacted]" when set, the userinfo of BrokerURL is
+// masked, and the values of the CONNECT User Properties (which may carry
+// tokens) are "[redacted]" with their keys kept. A consumer that logs its configuration — or wraps it in an error
 // — does not leak the broker credentials that way.
 func (c TCPConfig) String() string { return fmt.Sprintf("%+v", c.redacted()) }
 
 // GoString is String for %#v.
-func (c TCPConfig) GoString() string { return fmt.Sprintf("%#v", c.redacted()) }
+func (c TCPConfig) GoString() string {
+	return "mqtt.TCPConfig" + strings.TrimPrefix(fmt.Sprintf("%#v", c.redacted()), "mqtt.tcpConfigFields")
+}
 
 // LogValue implements [slog.LogValuer] with the same redaction as String.
 func (c TCPConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
@@ -140,6 +143,13 @@ func (c TCPConfig) redacted() tcpConfigFields {
 		r.Password = "[redacted]"
 	}
 	r.BrokerURL = redactBrokerURL(r.BrokerURL)
+	if len(r.UserProperties) > 0 {
+		props := make([]UserProperty, len(r.UserProperties))
+		for i, p := range r.UserProperties {
+			props[i] = UserProperty{Key: p.Key, Value: "[redacted]"}
+		}
+		r.UserProperties = props
+	}
 	return r
 }
 
@@ -275,6 +285,11 @@ type link struct {
 	// handlerSince is the UnixNano time the read loop entered a message
 	// handler, zero while none runs (see dispatchOn).
 	handlerSince atomic.Int64
+
+	// inboundQoS2 holds the inbound QoS 2 identifiers that began on this
+	// link and await their PUBREL: the per-connection count the Receive
+	// Maximum bounds. Read loop only.
+	inboundQoS2 map[uint16]struct{}
 }
 
 // TCPClient is a reconnecting MQTT 3.1.1 / 5.0 client over TCP or TLS. It
@@ -315,6 +330,9 @@ type TCPClient struct {
 	pingInterval time.Duration
 
 	link atomic.Pointer[link]
+
+	// handlerPanics counts recovered handler panics (see callHandler).
+	handlerPanics atomic.Uint64
 
 	ids   idAllocator
 	store SessionStore
@@ -374,6 +392,14 @@ func NewTCPClient(cfg TCPConfig) *TCPClient {
 		lostCh:     make(chan struct{}, 1),
 	}
 }
+
+// String renders the client by its configuration, redacted as
+// [TCPConfig.String] does, so a %v of the client or of a struct holding it
+// does not print the password the client keeps.
+func (c *TCPClient) String() string { return "mqtt.TCPClient{" + c.cfg.String() + "}" }
+
+// LogValue implements [slog.LogValuer] with the same redaction as String.
+func (c *TCPClient) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // ConnectionLost returns a channel that receives a value whenever the
 // client detects its connection dropped. It is buffered (size 1) so a drop
@@ -527,6 +553,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		w:            bw,
 		stop:         make(chan struct{}),
 		aliases:      make(map[uint16]string),
+		inboundQoS2:  make(map[uint16]struct{}),
 		outboundMax:  result.MaximumPacketSize,
 		inboundMax:   c.inboundMax,
 		pingInterval: c.effectivePingInterval(result),

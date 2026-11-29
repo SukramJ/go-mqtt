@@ -60,9 +60,9 @@ type Properties struct {
 
 // MaxRepeatedProperties caps how many values of each repeatable property —
 // User Property (0x26) and Subscription Identifier (0x0B) — a decoded
-// property block keeps. The specification sets no count; a block may fill
-// the whole packet, and a packet of empty User Properties costs the
-// receiver a slice element per five bytes. Values past the cap are still
+// property block keeps. The specification sets no count, so the decoder
+// sets one to keep its memory proportional to what it keeps. Values past
+// the cap are still
 // checked (a malformed one still fails the packet) but not kept; the
 // packet itself is well formed and is not rejected for it. See
 // [Properties.Dropped].

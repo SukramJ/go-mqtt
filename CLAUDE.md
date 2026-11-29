@@ -166,7 +166,7 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   - **Subscription identifiers** (v5 only, `WithSubscriptionID`):
     `dispatch` has two paths and they do not overlap. A PUBLISH that
     carries identifiers goes to the subscriptions those identifiers
-    name, and to nothing else (an unregistered identifier is dropped,
+    name whose filter its topic matches, and to nothing else (an unregistered identifier is dropped,
     not broadened into a topic match). A PUBLISH that carries none is
     topic-matched against **unstamped subscriptions only**, because
     §3.3.4 requires the server to include the identifier of every

@@ -99,10 +99,9 @@ func MatchTopic(filter, topic string) bool {
 // exactly one (possibly empty) topic level; any other filter level
 // must match the corresponding topic level byte-for-byte.
 //
-// It walks both strings in place instead of splitting them: the topic
-// comes from the peer and may hold tens of thousands of levels, and the
-// match runs once per subscription for every inbound message, so it must
-// not allocate.
+// It walks both strings in place instead of splitting them: the match runs
+// once per subscription for every inbound message, so it does not
+// allocate.
 func matchLevels(filter, topic string) bool {
 	topicDone := false
 	for {

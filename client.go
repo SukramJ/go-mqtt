@@ -59,6 +59,12 @@ type UserProperty = protocol.UserProperty
 // [MessageHandler]. Beyond the MQTT 3.1.1 fields (Topic, Payload, QoS,
 // Retain, Dup) it carries the MQTT 5.0 PUBLISH properties the broker set;
 // on an MQTT 3.1.1 link every v5-only field is zero.
+//
+// Every field is set by the publisher or the broker, not by this client:
+// strings are well-formed UTF-8 without U+0000 but may hold control
+// characters, and sizes go up to [TCPConfig.MaximumPacketSize]. Log them
+// through a structured logger or quoted, never verbatim into a
+// line-oriented sink.
 type Message struct {
 	// Topic is the topic name the message was published to. For an
 	// inbound PUBLISH that used a topic alias, the alias has already been
@@ -96,7 +102,8 @@ type Message struct {
 	// subscription that carried an identifier. Nil when absent.
 	SubscriptionIdentifiers []uint32
 	// UserProperties holds the MQTT 5.0 User Property pairs (0x26) in the
-	// order the publisher sent them. Nil when absent.
+	// order the publisher sent them, at most
+	// [protocol.MaxRepeatedProperties] of them. Nil when absent.
 	UserProperties []UserProperty
 }
 
@@ -119,10 +126,15 @@ type Message struct {
 // locks, or anything else of unbounded duration. If the work takes real
 // time, hand it off to a queue or a goroutine instead of doing it inline
 // — otherwise acknowledgement and PINGRESP processing stalls behind it
-// and the keep-alive watchdog can declare the connection lost (spurious
-// `ping_timeout`) even though the broker and network are fine. The
-// *Message and its slices are owned by the caller for the duration of the
-// call only; a handler that retains them past return must copy.
+// and the keep-alive watchdog can declare the connection lost (logged as
+// `mqtt.tcp.handler_blocked`) even though the broker and network are fine.
+// The *Message and its slices are owned by the caller for the duration of
+// the call only; a handler that retains them past return must copy.
+//
+// A handler that panics does not end the process: [TCPClient] recovers
+// the panic, logs `mqtt.handler_panic` with the stack, acknowledges the
+// message as if the handler had returned, and goes on delivering. A
+// consumer that wants a panic to be fatal recovers and exits itself.
 type MessageHandler func(msg *Message)
 
 // Publisher is the outbound contract the bridge publishes through.

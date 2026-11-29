@@ -104,32 +104,23 @@ type containsStore interface {
 	Contains(id uint16, kind StoredKind) bool
 }
 
-// countStore is the optional extension that answers how many entries of a
-// kind a store holds without a snapshot; the read loop asks it once per new
-// inbound QoS 2 identifier. Unexported and additive, like [containsStore].
-type countStore interface {
-	Count(kind StoredKind) int
-}
-
 // memStore is the default in-memory [SessionStore]: a mutex-guarded map
 // with a monotonic sequence counter. It is constructor-internal in v1.0;
 // there is no configuration hook to substitute a persistent store yet.
 type memStore struct {
-	msgs  map[storeKey]StoredMessage
-	kinds map[StoredKind]int
-	mu    sync.Mutex
-	seq   uint64
+	msgs map[storeKey]StoredMessage
+	mu   sync.Mutex
+	seq  uint64
 }
 
 var (
 	_ SessionStore  = (*memStore)(nil)
 	_ containsStore = (*memStore)(nil)
-	_ countStore    = (*memStore)(nil)
 )
 
 // newMemStore returns an empty in-memory session store.
 func newMemStore() *memStore {
-	return &memStore{msgs: make(map[storeKey]StoredMessage), kinds: make(map[StoredKind]int)}
+	return &memStore{msgs: make(map[storeKey]StoredMessage)}
 }
 
 // Save implements [SessionStore].
@@ -142,7 +133,6 @@ func (s *memStore) Save(m StoredMessage) error {
 	} else {
 		s.seq++
 		m.Seq = s.seq
-		s.kinds[m.Kind]++
 	}
 	s.msgs[k] = m
 	return nil
@@ -151,11 +141,7 @@ func (s *memStore) Save(m StoredMessage) error {
 // Delete implements [SessionStore].
 func (s *memStore) Delete(id uint16, kind StoredKind) error {
 	s.mu.Lock()
-	k := storeKey{id: id, kind: kind}
-	if _, ok := s.msgs[k]; ok {
-		delete(s.msgs, k)
-		s.kinds[kind]--
-	}
+	delete(s.msgs, storeKey{id: id, kind: kind})
 	s.mu.Unlock()
 	return nil
 }
@@ -167,14 +153,6 @@ func (s *memStore) Contains(id uint16, kind StoredKind) bool {
 	_, ok := s.msgs[storeKey{id: id, kind: kind}]
 	s.mu.Unlock()
 	return ok
-}
-
-// Count implements [countStore].
-func (s *memStore) Count(kind StoredKind) int {
-	s.mu.Lock()
-	n := s.kinds[kind]
-	s.mu.Unlock()
-	return n
 }
 
 // All implements [SessionStore].
@@ -196,7 +174,6 @@ func (s *memStore) Reset() error {
 	s.mu.Lock()
 	s.msgs = make(map[storeKey]StoredMessage)
 	s.seq = 0
-	s.kinds = make(map[StoredKind]int)
 	s.mu.Unlock()
 	return nil
 }
