@@ -831,7 +831,7 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 			p := *m.Publish
 			p.Dup = true
 			var buf bytes.Buffer
-			if p.Encode(&buf) == nil && uint64(buf.Len()) > uint64(res.MaximumPacketSize) {
+			if p.Encode(&buf) == nil && int64(buf.Len()) > int64(res.MaximumPacketSize) {
 				reason = "packet too large"
 			}
 		}
