@@ -66,10 +66,12 @@ func (c *TCPClient) readLoop(l *link) {
 			// it would run completeOutbound/handlePubrec against the NEW
 			// session's store and waiter table, dropping a stored PUBLISH the
 			// new session owns and resolving its waiter with a stale
-			// acknowledgement. (The identifier and quota releases are
-			// generation-checked against this link, so those two survive the
-			// race on their own — this check is what protects the rest.) Drop
-			// the frame and exit — teardownLink has already run for this link.
+			// acknowledgement. (A frame that passes this check and is then
+			// held up — in a slow store, say — is still covered where it
+			// would free an identifier or a permit: settleOutbound re-checks
+			// under link.settleMu, which teardownLink takes to close stop.)
+			// Drop the frame and exit — teardownLink has
+			// already run for this link.
 			return
 		}
 		if err := frame.ValidateFlags(); err != nil {
@@ -504,33 +506,62 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 	return true
 }
 
-// completeOutbound finalises a terminal outbound QoS>0 exchange: it drops
-// the stored entry, frees the identifier, releases the send-quota permit the
-// in-flight message held, and signals the waiter. When the entry is absent
-// the acknowledgement is unknown (warn); when present but unwaited it is a
-// resumed-session completion (debug) — in which case the permit released
-// here is the one the original publishAcked goroutine intentionally left
-// held when the send outlived its caller (ctx cancel / ack timeout / a
-// connection drop that resumed the session).
-//
-// The identifier and permit are freed against the generations l was
-// established under: a store call can block (a persistent [SessionStore] is
-// an explicitly supported extension point) long enough for this read loop to
-// outlive its own link, and an unguarded release would then free an
-// identifier the reconnected session already handed to another exchange and
-// credit that session's quota past the negotiated Receive Maximum.
+// completeOutbound finalises a terminal outbound QoS>0 exchange (see
+// [TCPClient.settleOutbound]). When the entry is absent the acknowledgement
+// is unknown (warn); when present but unwaited it is a resumed-session
+// completion (debug) — in which case the permit released here is the one
+// the original publishAcked goroutine intentionally left held when the
+// send outlived its caller (ctx cancel / ack timeout / a connection drop
+// that resumed the session).
 func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) {
-	if !c.storeContains(id, kind) {
+	found, signalled, live := c.settleOutbound(l, id, kind, res)
+	switch {
+	case !live:
+	case !found:
 		c.warnPeerNoise(l, "mqtt.tcp.ack_unknown_id",
 			slog.Uint64("packet_id", uint64(id)), slog.String("kind", kind.String()))
-		return
-	}
-	_ = c.store.Delete(id, kind)
-	c.ids.ReleaseAt(id, l.idGen)
-	c.releasePermit(l)
-	if !c.signalWaiter(id, ackClassPublish, res) {
+	case !signalled:
 		c.logger.Debug("mqtt.tcp.ack_replayed", slog.Uint64("packet_id", uint64(id)))
 	}
+}
+
+// settleOutbound ends the outbound exchange (id, kind) for a terminal
+// acknowledgement read on l: it drops the stored entry, signals the waiter,
+// and only then frees the identifier and releases the send-quota permit —
+// the order requestAck and publishAcked use, so a Publish that acquires the
+// freed identifier cannot register a waiter this acknowledgement resolves.
+//
+// It runs under l.settleMu and only while l is not stopping; teardownLink
+// closes l.stop under the same lock. A teardown therefore either waits for
+// a settle in progress, or the settle sees the link stopping and leaves the
+// exchange alone (live = false) — it never lands after the reconnect that
+// teardown permits. A store call can block (a persistent [SessionStore] is
+// an explicitly supported extension point), and a read loop held there
+// across a teardown and a resumed reconnect would otherwise delete the
+// entry the new session has just replayed and free its identifier, whose
+// generation a resumed session keeps. The identifier and permit releases
+// stay generation-checked against l as a second line.
+func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackResult) (found, signalled, live bool) {
+	l.settleMu.Lock()
+	if isStopping(l) {
+		l.settleMu.Unlock()
+		return false, false, false
+	}
+	if !c.storeContains(id, kind) {
+		l.settleMu.Unlock()
+		return false, false, true
+	}
+	_ = c.store.Delete(id, kind)
+	signalled = c.signalWaiter(id, ackClassPublish, res)
+	c.ids.ReleaseAt(id, l.idGen)
+	handoff := c.quota.releaseAt(l.quotaGen)
+	l.settleMu.Unlock()
+	if handoff {
+		// The permit passed to a resumed-session entry still waiting for
+		// one (see applySession); it is written outside settleMu.
+		c.replayNext(l)
+	}
+	return true, signalled, true
 }
 
 // handlePubrec advances a QoS 2 exchange past the PUBREC leg. A success
@@ -542,15 +573,12 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 	id := ack.PacketID
 	if c.storeContains(id, StoredPublish) {
 		if ack.ReasonCode.IsError() {
-			// Terminal abort of the exchange: drop the stored PUBLISH, free
-			// the id and release the send-quota permit it held — both against
-			// l's session generations, so a read loop that stalled in the
-			// store across a reconnect cannot corrupt the new session's
-			// accounting (see completeOutbound).
-			_ = c.store.Delete(id, StoredPublish)
-			c.ids.ReleaseAt(id, l.idGen)
-			c.releasePermit(l)
-			if !c.signalWaiter(id, ackClassPublish, ackResult{code: ack.ReasonCode, reason: reason}) {
+			// Terminal abort of the exchange: drop the stored PUBLISH, signal
+			// the waiter, free the id and release the send-quota permit it
+			// held (see settleOutbound for the order and the stale-link
+			// guard).
+			found, signalled, _ := c.settleOutbound(l, id, StoredPublish, ackResult{code: ack.ReasonCode, reason: reason})
+			if found && !signalled {
 				c.logger.Debug("mqtt.tcp.pubrec_error_replayed", slog.Uint64("packet_id", uint64(id)))
 			}
 			return

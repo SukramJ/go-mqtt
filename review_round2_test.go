@@ -117,9 +117,11 @@ func TestReadLoopDropsBufferedFrameAfterLinkStopped(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestRequestAckTimeoutReleasesIDAndWaiter proves the ack-timeout cleanup path
-// both removes the waiter and frees the packet id. With removeWaiter ordered
-// before ids.Release, a concurrent Acquire of the reused id cannot have its
-// fresh waiter clobbered by this cleanup.
+// leaves no live waiter behind and frees the packet id once the connection
+// ends. Since MQ-P2-sess-110 the id is held by an abandoned waiter until the
+// acknowledgement or the connection's end ([MQTT-2.2.1-3]); marking it
+// abandoned only while its own channel is registered means a concurrent
+// Acquire of a reused id cannot have its fresh waiter clobbered.
 func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 	t.Parallel()
 
@@ -139,12 +141,24 @@ func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 	}
 
 	c.waitersMu.Lock()
-	n := len(c.waiters)
+	n, live := len(c.waiters), 0
+	for _, w := range c.waiters {
+		if !w.abandoned {
+			live++
+		}
+	}
+	c.waitersMu.Unlock()
+	if n != 1 || live != 0 {
+		t.Fatalf("waiters = %d (%d live) after a timed-out requestAck, want 1 abandoned", n, live)
+	}
+	c.failAllWaiters() // the connection ends
+	c.waitersMu.Lock()
+	n = len(c.waiters)
 	c.waitersMu.Unlock()
 	if n != 0 {
-		t.Fatalf("waiters = %d after a timed-out requestAck, want 0 (waiter removed)", n)
+		t.Fatalf("waiters = %d after the connection ended, want 0", n)
 	}
-	if _, _, aerr := c.ids.Acquire(); aerr != nil {
-		t.Fatalf("Acquire after a timed-out requestAck: %v (id not released)", aerr)
+	if n := r7IDsInUse(c); n != 0 {
+		t.Fatalf("%d packet ids held after the connection ended, want 0 (id not released)", n)
 	}
 }

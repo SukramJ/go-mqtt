@@ -340,7 +340,7 @@ func (q *quota) acquire(ctx context.Context) (uint64, error) {
 // the generation captured on its own link.
 //
 // It reports true when the permit passed to a queued replay entry instead:
-// the caller then owes that entry its write (see [TCPClient.releasePermit]).
+// the caller then owes that entry its write (see [TCPClient.replayNext]).
 func (q *quota) releaseAt(gen uint64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()

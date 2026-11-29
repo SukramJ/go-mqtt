@@ -117,7 +117,8 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   `keepAliveLoop` each hold their own `*link` pointer, so there is no
   shared nil-able field for a reconnect to race against (see the lock
   ordering comment on `TCPClient` before touching any of `connMu` /
-  `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` / `link.sendMu`;
+  `link.settleMu` / `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` /
+  `link.sendMu`;
   `connMu` is outermost and serialises Connect and Disconnect's teardown;
   Disconnect waits for the loops after releasing it).
   `writeFrame` encodes a whole packet into `link.buf` under `sendMu`
@@ -125,7 +126,10 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   deadline, so a partial encode can never leave a truncated frame on
   the wire and a broker that stops reading cannot wedge the send path
   (a failed write/flush tears the link down — the stream may hold a
-  truncated frame). Ack waiters are typed by acknowledgement class
+  truncated frame). The caller's ctx bounds it too (`writeFrameCtx`:
+  the `sendMu` wait ends with the ctx, an earlier ctx deadline is the
+  write deadline, a cancel cuts the write and tears the link down);
+  Connect's session replay runs under the dial ctx (DialTimeout). Ack waiters are typed by acknowledgement class
   (`ackClass`), and `quota`/`idAllocator` releases are
   generation-checked so a goroutine stalled across a reconnect cannot
   corrupt the new session's accounting. Malformed inbound acks
@@ -148,7 +152,7 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     otherwise `applySession` resets the store, identifiers and quota.
     When more is in flight than the new Receive Maximum, only that many
     go out at once; the rest wait in `link.replayQueue` and the read
-    loop sends each as a permit comes back (`releasePermit`), before any
+    loop sends each as a permit comes back (`replayNext`), before any
     new Publish can take one.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's

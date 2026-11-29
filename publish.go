@@ -84,7 +84,7 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 	}
 
 	if qos == QoS0 {
-		return c.writeFrame(l, pkt.Encode)
+		return c.writeFrameCtx(ctx, l, pkt.Encode)
 	}
 	return c.publishAcked(ctx, l, pkt)
 }
@@ -158,7 +158,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		return err
 	}
 
-	if err := c.writeFrame(l, pkt.Encode); err != nil {
+	if err := c.writeFrameCtx(ctx, l, pkt.Encode); err != nil {
 		c.removeWaiter(id, ch)
 		// The stored entry, the identifier and the send-quota permit are one
 		// unit: either this failed send owns all three and tears them all
@@ -402,31 +402,31 @@ type frameEncoder interface {
 
 // requestAck sends a SUBSCRIBE/UNSUBSCRIBE built by mk (given the freshly
 // allocated packet identifier), waits for its acknowledgement, and returns a
-// *ReasonError for a failure reason code. The identifier is always freed
-// afterwards (generation-checked, so a session reset in between — which
-// already freed it, possibly to a new owner — turns the release into a
-// no-op) — these requests are never replayed, so they hold no session state
-// across a reconnect.
+// *ReasonError for a failure reason code. The identifier is freed once the
+// acknowledgement has arrived or the connection has ended — also when the
+// caller gives up first, in which case the abandoned waiter holds it until
+// then ([MQTT-2.2.1-3]; see [TCPClient.abandonWaiter]). Every release is
+// generation-checked, so a session reset in between — which already freed
+// it, possibly to a new owner — turns the release into a no-op. These
+// requests are never replayed, so they hold no session state across a
+// reconnect.
 func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, mk func(id uint16) frameEncoder) (ackResult, error) {
 	id, gen, err := c.ids.Acquire()
 	if err != nil {
 		return ackResult{}, err
 	}
 	ch := c.registerWaiter(id, want)
-	if err := c.writeFrame(l, mk(id).Encode); err != nil {
+	if err := c.writeFrameCtx(ctx, l, mk(id).Encode); err != nil {
 		c.removeWaiter(id, ch)
 		c.ids.ReleaseAt(id, gen)
 		return ackResult{}, err
 	}
 	res, werr := c.waitAck(ctx, ch)
 	if werr != nil {
-		// ctx cancel / ack timeout: remove the waiter BEFORE freeing the id.
-		// Releasing first would let a concurrent Acquire hand this id to
-		// another SUBSCRIBE/UNSUBSCRIBE that registers its own waiter, which
-		// this trailing removeWaiter would then delete — stranding that
-		// request until its own AckTimeout despite a valid broker ack.
-		c.removeWaiter(id, ch)
-		c.ids.ReleaseAt(id, gen)
+		// ctx cancel / ack timeout: the request is still unanswered, so the
+		// identifier is not free yet; the abandoned waiter keeps it until the
+		// acknowledgement or the connection's end.
+		c.abandonWaiter(id, ch, gen)
 		return ackResult{}, werr
 	}
 	c.ids.ReleaseAt(id, gen)

@@ -223,6 +223,41 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   url (userinfo redacted)`); the parser's error stays reachable with
   `errors.As`. Without `@` the text is `mqtt/tcp: mqtt: bad broker url: `
   followed by the parser's.
+- `Lifecycle`: once the run context has ended (`Stop`, or a cancel of
+  `Start`'s ctx) the reconnect loop makes no further connect attempt and
+  fires no `OnDisconnect` or `OnConnectError` for one, also when a
+  connection-lost signal was pending at the same moment.
+- A `tls://` link torn down after a failed write, or by the client
+  without a `Disconnect`, closes the socket without a TLS close_notify, and
+  every teardown fails the waiters, clears `IsConnected` and signals the
+  lost connection before it closes the socket; before, a peer that stopped
+  reading delayed all of it by up to 5 s.
+- A broker that stops reading holds `Publish`, `Subscribe`, `Unsubscribe`
+  and `Disconnect` only as long as their ctx, no longer up to `AckTimeout`:
+  the wait for another write to finish ends with the ctx (nothing is
+  written, the link stays up), and a ctx deadline earlier than
+  `AckTimeout` bounds the write itself (a write cut that way ends the
+  link, as a write past `AckTimeout` did, and its error wraps the ctx's).
+  A `Disconnect` whose ctx has already ended still sends its DISCONNECT
+  within `AckTimeout`.
+- `Connect` replays a resumed session within its ctx and `DialTimeout`;
+  when they end during the replay it fails with the ctx's error and keeps
+  the stored state for the next connect. Before, each replayed frame could
+  take up to `AckTimeout`.
+- `Disconnect` (and so `Lifecycle.Stop`) waits, bounded by its ctx, for
+  the loops of every earlier connection too, not only the current one: a
+  second concurrent `Disconnect`, or one after a drop, no longer returns
+  nil while a read loop of a torn-down connection still runs a handler; it
+  returns the ctx's error instead.
+- A PUBACK, PUBCOMP or failed PUBREC resolves its `Publish` before the
+  packet identifier and the send permit are freed, and one read from a
+  connection that is being torn down no longer completes the exchange a
+  resumed session has just resent (it stays in flight there).
+- A `Subscribe` or `Unsubscribe` whose ctx or `AckTimeout` ends before the
+  SUBACK/UNSUBACK keeps its packet identifier until the acknowledgement
+  arrives or the connection ends ([MQTT-2.2.1-3]); the late
+  acknowledgement is logged at debug as `mqtt.tcp.late_ack` instead of
+  resolving another request that reused the identifier.
 
 ## [1.8.0] - 2026-11-26
 
