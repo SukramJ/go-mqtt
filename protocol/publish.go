@@ -103,7 +103,10 @@ func (p *PublishPacket) Encode(w io.Writer) error {
 // yields [ErrProtocolViolation] rather than silently decoding v5 property
 // bytes as payload. The payload is whatever bytes remain after the
 // variable header. Any truncation or illegal property yields an error
-// wrapping [ErrMalformedPacket]; decoding never panics.
+// wrapping [ErrMalformedPacket]; decoding never panics. A Topic Alias of 0
+// wraps [ErrProtocolViolation] as well: §3.3.4 (Topic Alias rule 1) makes
+// it a Protocol Error that the receiver answers with DISCONNECT 0x94
+// rather than 0x81.
 //
 // On [V50] a content failure — a rule the publisher controls rather than
 // the server, see [PublishContentError] — does not stop the decode: it

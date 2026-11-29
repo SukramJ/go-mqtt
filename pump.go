@@ -253,6 +253,14 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	if errors.As(err, &content) && pub != nil {
 		return c.refusePublish(l, pub, content)
 	}
+	if err != nil && errors.Is(err, protocol.ErrProtocolViolation) && errors.Is(err, protocol.ErrMalformedPacket) {
+		// A Topic Alias of 0 is a Protocol Error with its own reason code
+		// (§3.3.4, Topic Alias rule 1): DISCONNECT 0x94, not 0x81. The
+		// decoder marks it with both sentinels (see protocol.DecodePublish).
+		c.logger.Warn("mqtt.tcp.topic_alias_invalid", slog.Uint64("alias", 0))
+		c.protocolError(l, protocol.TopicAliasInvalid)
+		return false
+	}
 	if err != nil {
 		// A Malformed Packet is fatal (§4.13.1): close the connection with
 		// reason 0x81 rather than logging and reading on. Swallowing it would
@@ -266,9 +274,9 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	}
 
 	aliasOnly := pub.Topic == ""
-	topic, ok := c.resolveTopicAlias(l, pub)
-	if !ok {
-		c.protocolError(l, protocol.TopicAliasInvalid)
+	topic, rc := c.resolveTopicAlias(l, pub)
+	if rc != 0 {
+		c.protocolError(l, rc)
 		return false
 	}
 	if aliasOnly && protocol.ValidateTopicName(topic) != nil {
@@ -312,12 +320,13 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 //
 // The topic-alias table is kept in step: a refused PUBLISH that sets an
 // alias still sets it, so a later PUBLISH that uses only the alias is
-// judged on its own content; an invalid alias stays fatal (0x94). A QoS 2
+// judged on its own content; an invalid alias stays fatal (0x94 or 0x82,
+// see [TCPClient.resolveTopicAlias]). A QoS 2
 // identifier that already has a dedup record is a retransmission of a
 // message delivered before and gets the usual success PUBREC.
 func (c *TCPClient) refusePublish(l *link, pub *protocol.PublishPacket, content *protocol.PublishContentError) bool {
-	if _, ok := c.resolveTopicAlias(l, pub); !ok {
-		c.protocolError(l, protocol.TopicAliasInvalid)
+	if _, rc := c.resolveTopicAlias(l, pub); rc != 0 {
+		c.protocolError(l, rc)
 		return false
 	}
 	return c.refuseMessage(l, pub, content.Reason)
@@ -345,29 +354,30 @@ func (c *TCPClient) refuseMessage(l *link, pub *protocol.PublishPacket, reason s
 
 // resolveTopicAlias applies MQTT 5.0 inbound topic aliasing (§3.3.2.3.4).
 // A first publish on an alias registers topic→alias; a later publish with
-// an empty topic resolves through the table. An alias of zero, an alias
-// above the advertised maximum, or an unknown alias is a protocol
-// violation and reports ok=false. On MQTT 3.1.1 (no properties) the topic
-// is returned unchanged.
-func (c *TCPClient) resolveTopicAlias(l *link, pub *protocol.PublishPacket) (string, bool) {
+// an empty topic resolves through the table. A violation returns the
+// DISCONNECT reason code §3.3.4 assigns it (Topic Alias rules 1 and 3a):
+// 0x94 for an alias of zero or above the advertised maximum, 0x82 for an
+// alias with no mapping; 0 means the alias is valid. On MQTT 3.1.1 (no
+// properties) the topic is returned unchanged.
+func (c *TCPClient) resolveTopicAlias(l *link, pub *protocol.PublishPacket) (string, protocol.ReasonCode) {
 	if pub.Properties == nil || pub.Properties.TopicAlias == nil {
-		return pub.Topic, true
+		return pub.Topic, 0
 	}
 	alias := *pub.Properties.TopicAlias
 	if alias == 0 || alias > c.cfg.TopicAliasMaximum {
 		c.logger.Warn("mqtt.tcp.topic_alias_invalid", slog.Uint64("alias", uint64(alias)))
-		return "", false
+		return "", protocol.TopicAliasInvalid
 	}
 	if pub.Topic == "" {
 		topic, known := l.aliases[alias]
 		if !known {
 			c.logger.Warn("mqtt.tcp.topic_alias_unknown", slog.Uint64("alias", uint64(alias)))
-			return "", false
+			return "", protocol.ProtocolErrorReason
 		}
-		return topic, true
+		return topic, 0
 	}
 	l.aliases[alias] = pub.Topic
-	return pub.Topic, true
+	return pub.Topic, 0
 }
 
 // handleInboundQoS2 implements the exactly-once receiver (method A): the

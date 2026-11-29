@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 OpenCCU-Loom authors.
+
+package mqtt
+
+import (
+	"testing"
+	"time"
+
+	"sukramj.dev/go-mqtt/protocol"
+)
+
+// r8cLastDisconnect waits for the broker to record a client DISCONNECT and
+// returns its reason code.
+func r8cLastDisconnect(t *testing.T, b *mockBroker) protocol.ReasonCode {
+	t.Helper()
+	var rc protocol.ReasonCode
+	if !lcPoll(2*time.Second, func() bool {
+		var ok bool
+		rc, ok = b.LastDisconnectReason()
+		return ok
+	}) {
+		t.Fatal("broker received no DISCONNECT")
+	}
+	return rc
+}
+
+// MQ-P3-peer-104: a Topic Alias of 0 is a Protocol Error answered with
+// DISCONNECT 0x94 Topic Alias invalid (§3.3.4, Topic Alias rule 1), not
+// with 0x81 Malformed Packet.
+func TestTopicAliasZeroDisconnects0x94(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "r8c-alias-zero")
+	cfg.TopicAliasMaximum = 10
+	c, _ := r7Connected(t, b, cfg)
+	if err := b.InjectRawFrame(r7Publish(1, "r8c/a", 51, []byte{0x23, 0x00, 0x00}, nil)); err != nil {
+		t.Fatalf("InjectRawFrame: %v", err)
+	}
+	select {
+	case <-c.ConnectionLost():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a Topic Alias of 0 did not close the connection")
+	}
+	if rc := r8cLastDisconnect(t, b); rc != protocol.TopicAliasInvalid {
+		t.Fatalf("DISCONNECT reason = 0x%02X, want 0x94 Topic Alias invalid (§3.3.4 rule 1: alias 0)", byte(rc))
+	}
+}
+
+// MQ-P3-peer-104: a refused PUBLISH (content error) that uses an alias with
+// no mapping still closes with 0x82, like an accepted one.
+func TestRefusedPublishWithUnknownAliasDisconnects0x82(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "r8c-alias-refused-unknown")
+	cfg.TopicAliasMaximum = 10
+	c, _ := r7Connected(t, b, cfg)
+	// Payload Format Indicator 1 with an ill-formed UTF-8 payload: a content
+	// error; Topic Alias 3 with an empty topic: never registered.
+	if err := b.InjectRawFrame(r7Publish(1, "", 52, []byte{0x01, 0x01, 0x23, 0x00, 0x03}, []byte{0xff})); err != nil {
+		t.Fatalf("InjectRawFrame: %v", err)
+	}
+	select {
+	case <-c.ConnectionLost():
+	case <-time.After(2 * time.Second):
+		t.Fatal("an unknown topic alias did not close the connection")
+	}
+	if rc := r8cLastDisconnect(t, b); rc != protocol.ProtocolErrorReason {
+		t.Fatalf("DISCONNECT reason = 0x%02X, want 0x82 Protocol Error (§3.3.4 rule 3a)", byte(rc))
+	}
+}

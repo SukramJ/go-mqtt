@@ -167,8 +167,9 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     for replay; `avail` never grows past the ceiling.
   - **Inbound topic aliases**: resolved per-connection
     (`link.aliases`) against `TCPConfig.TopicAliasMaximum`; an invalid
-    alias closes the connection with reason `0x94` (outbound aliasing
-    is out of scope).
+    alias closes the connection with the reason §3.3.4 assigns: `0x94`
+    for an alias of 0 or above the maximum, `0x82` for an alias with no
+    mapping (outbound aliasing is out of scope).
   - **PINGRESP watchdog** in `keepAliveLoop` (`pump.go`) detects
     half-open sockets: `pingTimeoutThreshold = 2` consecutive
     unanswered PINGREQs before declaring the connection lost — rides

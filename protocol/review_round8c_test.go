@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 OpenCCU-Loom authors.
+
+package protocol
+
+import (
+	"errors"
+	"testing"
+)
+
+// MQ-P3-peer-104: a Topic Alias of 0 keeps wrapping ErrMalformedPacket for
+// existing callers and also wraps ErrProtocolViolation, so the receiver can
+// answer it with 0x94 (§3.3.4, Topic Alias rule 1); any other illegal
+// property value wraps only ErrMalformedPacket.
+func TestTopicAliasZeroWrapsProtocolViolation(t *testing.T) {
+	publish := func(props []byte) []byte {
+		body := []byte{0x00, 0x01, 'a', 0x00, 0x01, byte(len(props))}
+		return append(body, props...)
+	}
+	_, err := DecodePublish(V50, 0x32, publish([]byte{0x23, 0x00, 0x00}))
+	if !errors.Is(err, ErrMalformedPacket) || !errors.Is(err, ErrProtocolViolation) {
+		t.Fatalf("Topic Alias 0: err = %v, want both ErrMalformedPacket and ErrProtocolViolation", err)
+	}
+	_, err = DecodePublish(V50, 0x32, publish([]byte{0x01, 0x02}))
+	if !errors.Is(err, ErrMalformedPacket) || errors.Is(err, ErrProtocolViolation) {
+		t.Fatalf("Payload Format Indicator 2: err = %v, want ErrMalformedPacket only", err)
+	}
+}

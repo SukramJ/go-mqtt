@@ -262,6 +262,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   arrives or the connection ends ([MQTT-2.2.1-3]); the late
   acknowledgement is logged at debug as `mqtt.tcp.late_ack` instead of
   resolving another request that reused the identifier.
+- An invalid inbound topic alias closes the connection with the reason
+  code §3.3.4 assigns: 0x82 Protocol Error for an alias with no mapping
+  (was 0x94) and 0x94 Topic Alias invalid for an alias of 0 (was 0x81
+  Malformed Packet). An alias above `TopicAliasMaximum` still gets 0x94.
+  In `protocol`, a Topic Alias of 0 wraps `ErrProtocolViolation` besides
+  `ErrMalformedPacket`.
 
 ## [1.8.0] - 2026-11-26
 
