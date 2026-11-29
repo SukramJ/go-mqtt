@@ -14,7 +14,8 @@ import (
 // property value wraps only ErrMalformedPacket.
 func TestTopicAliasZeroWrapsProtocolViolation(t *testing.T) {
 	publish := func(props []byte) []byte {
-		body := []byte{0x00, 0x01, 'a', 0x00, 0x01, byte(len(props))}
+		body := make([]byte, 0, 6+len(props))
+		body = append(body, 0x00, 0x01, 'a', 0x00, 0x01, byte(len(props)))
 		return append(body, props...)
 	}
 	_, err := DecodePublish(V50, 0x32, publish([]byte{0x23, 0x00, 0x00}))

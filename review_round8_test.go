@@ -19,10 +19,10 @@ import (
 // writes go to w (io.Discard when nil), reads come from r (the pipe when
 // nil). The pipe gives writeFrame a socket to set its deadlines on, as a
 // dialed link has.
-func r8iLink(t testing.TB, c *TCPClient, r io.Reader, w io.Writer) *link {
-	t.Helper()
+func r8iLink(tb testing.TB, c *TCPClient, r io.Reader, w io.Writer) *link {
+	tb.Helper()
 	conn, peer := net.Pipe()
-	t.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
+	tb.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
 	if r == nil {
 		r = conn
 	}

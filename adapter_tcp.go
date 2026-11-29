@@ -380,23 +380,6 @@ type link struct {
 	inboundQoS2 map[uint16]struct{}
 }
 
-// newLink builds the per-connection state over one socket. Connect and the
-// package tests that drive the loops on a hand-made link both build it
-// here, so no link reaches the read loop without its stop channel, alias
-// table or inbound QoS 2 set (MQ-P3-test-04); Connect adds the negotiated
-// limits and the session generations.
-func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *link {
-	return &link{
-		conn:        conn,
-		r:           r,
-		w:           w,
-		stop:        make(chan struct{}),
-		aliases:     make(map[uint16]string),
-		inboundQoS2: make(map[uint16]struct{}),
-		inboundMax:  c.inboundMax,
-	}
-}
-
 // TCPClient is a reconnecting MQTT 3.1.1 / 5.0 client over TCP or TLS. It
 // implements both [Client] (Publish + Subscribe/Unsubscribe) and
 // [Connector] (Connect + Disconnect) so a [Lifecycle] can drive its full
@@ -476,6 +459,23 @@ type TCPClient struct {
 	// empty ClientID. Both are guarded by connMu.
 	established bool
 	assignedID  string
+}
+
+// newLink builds the per-connection state over one socket. Connect and the
+// package tests that drive the loops on a hand-made link both build it
+// here, so no link reaches the read loop without its stop channel, alias
+// table or inbound QoS 2 set (MQ-P3-test-04); Connect adds the negotiated
+// limits and the session generations.
+func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *link {
+	return &link{
+		conn:        conn,
+		r:           r,
+		w:           w,
+		stop:        make(chan struct{}),
+		aliases:     make(map[uint16]string),
+		inboundQoS2: make(map[uint16]struct{}),
+		inboundMax:  c.inboundMax,
+	}
 }
 
 // cleanStart is the Clean Start bit of the next CONNECT. The first connect

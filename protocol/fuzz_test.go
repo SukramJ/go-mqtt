@@ -610,7 +610,11 @@ func fuzzWireTopicAlias(b []byte) (alias *uint16, ok bool) {
 		case 0x03, 0x08, 0x09, 0x12, 0x15, 0x16, 0x1A, 0x1C, 0x1F:
 			ok = lenPrefixed()
 		case 0x26:
-			ok = lenPrefixed() && lenPrefixed()
+			// A User Property is two length-prefixed strings in a row.
+			ok = lenPrefixed()
+			if ok {
+				ok = lenPrefixed()
+			}
 		default:
 			ok = false
 		}
