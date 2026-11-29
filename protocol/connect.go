@@ -29,6 +29,11 @@ type Will struct {
 // level 4 and no property blocks; [V50] writes level 5, a CONNECT property
 // block after the keep-alive, and a will property block before the will
 // topic.
+//
+// An empty Username means "no user name": the User Name Flag stays clear
+// and no user name field is written, so a present-but-empty user name
+// (User Name Flag set, zero-length string) cannot be sent with this type.
+// Password behaves the same way.
 type ConnectPacket struct {
 	Version    Version
 	ClientID   string
