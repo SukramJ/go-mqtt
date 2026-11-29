@@ -114,6 +114,12 @@ type BreakerConfig struct {
 //     [protocol.ErrProtocolViolation], [protocol.ErrMalformedPacket] or
 //     [protocol.ErrStringTooLong] raised before any bytes reach the wire).
 //
+// A connection drop fails every QoS 1/2 publish in flight with
+// [ErrConnectionLost] at once, and each counts: with FailureThreshold or
+// more publishes in flight, one drop opens the circuit even when the
+// reconnect follows at once. Call [Breaker.Reset] from
+// [Lifecycle.OnConnect] to close it after a reconnect.
+//
 // [Breaker.Reset] closes the circuit, for a caller that knows the broker
 // is healthy again — after a reconnect, say.
 //
