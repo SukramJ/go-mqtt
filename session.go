@@ -79,8 +79,10 @@ type SessionStore interface {
 	// is a no-op.
 	Delete(id uint16, kind StoredKind) error
 	// All returns every stored entry ordered by ascending Seq — i.e. in
-	// the order entries were first saved, which is the order they must be
-	// replayed on a resumed session.
+	// the order entries were first saved, which is the replay order on a
+	// resumed session. For one publishing goroutine that is the order the
+	// PUBLISHes went out; for concurrent publishers it can differ from the
+	// wire order.
 	All() ([]StoredMessage, error)
 	// Reset discards all entries and restarts the sequence counter. Called
 	// when the broker reports Session Present = 0, or on a clean start.

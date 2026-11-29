@@ -24,7 +24,7 @@ import (
 // reach: there is no way to build a config here that forgets it.
 // Callers assembling a *tls.Config by hand are covered too — the dial
 // fills an empty ServerName in from the broker URL's hostname before
-// handshaking (see [TCPClient.dial]) — but that fallback is a safety
+// handshaking — but that fallback is a safety
 // net, not the documented path.
 //
 // insecureSkipVerify must only be true when the operator has

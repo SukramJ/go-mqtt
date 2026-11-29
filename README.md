@@ -25,7 +25,7 @@ duplicated as `internal/mqtt`.
 | MQTT 5.0 | Default protocol (`ProtocolV50`) |
 | MQTT 3.1.1 | Supported via `ProtocolVersion: ProtocolV311` |
 | QoS | 0, 1 and 2, both directions, full PUBREC/PUBREL/PUBCOMP handshake |
-| Session resumption | `CleanStart=false` + Session Expiry; unacked QoS>0 state and inbound QoS 2 dedup state replay in order on a resumed session |
+| Session resumption | `CleanStart=false` + Session Expiry, on the reconnects of one `TCPClient` (its first connect always starts clean, so a process restart does not resume); unacknowledged QoS>0 state and inbound QoS 2 dedup state are replayed in the order they were stored, paced by the new Receive Maximum |
 | Flow control | Receive Maximum (v5) / configurable `MaxInflight` (v3.1.1) enforced as a send-quota semaphore; broker Maximum QoS / Retain Available honored locally |
 | Subscription identifiers | `WithSubscriptionID`-stamped v5 subscriptions are attributed by identifier, not re-matched by topic — see [Subscription identifiers](#subscription-identifiers) for the fail-closed trade |
 | Inbound topic aliases | v5 topic alias table resolved per connection (outbound aliasing is out of scope) |
@@ -207,9 +207,14 @@ publisher is not stamping: drop the option on that subscription (and
 accept re-matching, with the doubling it implies for overlapping
 filters) or move the deduplication into your handler. If it never
 appears, identifiers are being honoured. Mixing stamped and unstamped
-subscriptions on one client is supported and each is judged on its own:
-an identifier-less message goes only to the unstamped ones, a stamped
-one only to the subscription it names.
+subscriptions on one client works against a broker that stamps as the
+specification requires: an identifier-less message goes only to the
+unstamped ones, a stamped one only to the subscription it names. It is
+not robust against a broker that forwards a publisher's own Subscription
+Identifier on the copy it sends for an unstamped subscription (measured
+with EMQX 5.8.6): that copy then reaches the stamped subscription the
+identifier names, twice, and the unstamped one never. Where overlapping
+filters must be attributable, stamp all of them.
 
 **Two further refusals**, each because the silent alternative is worse:
 an identifier the client never registered is dropped rather than

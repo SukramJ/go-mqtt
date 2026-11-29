@@ -89,8 +89,9 @@ const (
 )
 
 // SubscribeOption sets an MQTT 5.0 subscription option on a single
-// [Subscriber.Subscribe] call. Options have no effect on an MQTT 3.1.1
-// link (that dialect carries only QoS in the options byte).
+// [Subscriber.Subscribe] call. Options other than [WithSubscriptionID]
+// have no effect on an MQTT 3.1.1 link (that dialect carries only QoS in
+// the options byte); [WithSubscriptionID] is refused there.
 type SubscribeOption func(*subscribeOptions)
 
 // subscribeOptions accumulates the MQTT 5.0 subscription options selected
@@ -144,10 +145,13 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 // a broker fan-out the client can attribute and one it can only guess at.
 //
 // The value must be in 1..268435455; zero means "no identifier" and is the
-// default. MQTT 3.1.1 carries no property block, so this option has no
-// effect there and the re-matching behaviour is all a v3.1.1 link has —
-// which is why a client that must be correct on both dialects cannot rely
-// on identifiers alone.
+// default. Subscribe refuses the option, with an error wrapping
+// protocol.ErrProtocolViolation, for a value out of range, on an MQTT 3.1.1
+// link (which carries no property block, so re-matching is all it has), and
+// when the broker advertised Subscription Identifiers as unavailable. It is
+// refused rather than dropped because a caller who believes its deliveries
+// are attributable while the client re-matches topics has the failure this
+// option exists to prevent, invisibly.
 func WithSubscriptionID(id uint32) SubscribeOption {
 	return func(o *subscribeOptions) { o.subscriptionID = id }
 }

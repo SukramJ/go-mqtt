@@ -90,9 +90,11 @@ type TCPConfig struct {
 	// client will accept concurrently, advertised to the broker (MQTT 5.0
 	// 0x21). Zero advertises nothing (the 65535 default).
 	ReceiveMaximum uint16
-	// MaximumPacketSize is both the largest packet the client will accept
-	// (advertised in CONNECT, enforced by the read loop) and the read-frame
-	// cap. Zero selects 1 MiB.
+	// MaximumPacketSize is the largest inbound packet the client accepts and
+	// the read-frame cap (zero selects 1 MiB). On MQTT 5.0 it is advertised in
+	// CONNECT and a larger packet ends the connection (DISCONNECT 0x95). MQTT
+	// 3.1.1 cannot advertise it: a larger PUBLISH is read past, acknowledged
+	// and dropped, any other larger packet ends the connection.
 	MaximumPacketSize uint32
 	// TopicAliasMaximum is the highest inbound topic alias the client
 	// accepts, advertised to the broker (MQTT 5.0 0x22). Zero disables
@@ -113,7 +115,14 @@ type TCPConfig struct {
 	DialTimeout time.Duration
 	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
 	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
-	// 20s; zero or negative selects the default).
+	// 20s; zero or negative selects the default). When no permit at all came
+	// back during a whole permit wait, data from the broker was read during it
+	// and no message handler is running, the client closes the connection so
+	// the reconnect starts with a fresh quota (mqtt.tcp.send_quota_stalled).
+	// A broker that sends nothing during the wait, or that acknowledges some
+	// messages and withholds others, is not judged this way: the withheld
+	// messages keep their permits until the connection ends, and Publish
+	// returns ErrAckTimeout.
 	AckTimeout time.Duration
 	// MaxInflight caps concurrent in-flight outbound QoS>0 sends on an MQTT
 	// 3.1.1 link (which has no Receive Maximum). Zero selects 65535.

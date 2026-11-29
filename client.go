@@ -133,11 +133,16 @@ type Message struct {
 // reconnect the same handler can run again, concurrently, for the new
 // connection's messages, and a handler that never returns keeps its
 // goroutine for good.
-// The *Message and its slices are owned by the caller for the duration of
-// the call only; a handler that retains them past return must copy.
+// Every handler a message reaches is called with the same *Message, one
+// after the other: treat it and its slices as read-only. A handler that
+// changes a field changes it for the handlers called after it; copy the
+// Message (and any slice you change) first. The *Message and its slices
+// belong to the client for the duration of the call only; a handler that
+// keeps them past return must copy them.
 //
 // A handler that panics does not end the process: [TCPClient] recovers
-// the panic, logs `mqtt.handler_panic` with the stack, acknowledges the
+// the panic, logs `mqtt.handler_panic` (with the stack for the first ten
+// panics of a client), acknowledges the
 // message as if the handler had returned, and goes on delivering. A
 // consumer that wants a panic to be fatal recovers and exits itself.
 type MessageHandler func(msg *Message)
@@ -159,6 +164,9 @@ type Publisher interface {
 	// a caller publishing out of a reused scratch buffer would otherwise
 	// corrupt the replayed message's bytes under its original packet
 	// identifier, a wrong-payload delivery no acknowledgement can catch.
+	//
+	// An error after the message was sent can leave its delivery open; see
+	// [TCPClient.Publish].
 	Publish(ctx context.Context, topic string, payload []byte, qos QoS, retain bool, opts ...PublishOption) error
 }
 
