@@ -1338,15 +1338,38 @@ func (p *togglePublisher) Publish(context.Context, string, []byte, QoS, bool, ..
 // callback sequence is chain-consistent: every from equals the previous
 // to, with no duplicate or skipped state. This is the probabilistic
 // counterpart to the deterministic ordering test above.
+//
+// It runs in a synctest bubble, in rounds: per round the publisher's
+// outcome flips, eight workers publish concurrently, the round waits for
+// all of them, then sleeps RecoveryTimeout on the virtual clock so an
+// open circuit is due for a probe in the next round. The concurrency
+// stays inside each round; the number of rounds no longer depends on the
+// host's monotonic clock granularity (MQ-P0-test-01: on Windows the clock
+// did not move during the whole run, so only one transition was seen).
 func TestOnStateChangeChainUnderConcurrency(t *testing.T) {
 	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		testOnStateChangeChainRounds(t)
+	})
+}
+
+func testOnStateChangeChainRounds(t *testing.T) {
+	t.Helper()
+
+	const (
+		rounds          = 20
+		workers         = 8
+		publishesPerRun = 25
+		recoveryTimeout = time.Millisecond
+	)
 
 	var mu sync.Mutex
 	var seen []stateChange
 	p := &togglePublisher{}
 	b := NewBreaker(p, BreakerConfig{
 		FailureThreshold: 1,
-		RecoveryTimeout:  time.Nanosecond, // every open state is probed at once
+		RecoveryTimeout:  recoveryTimeout,
 		HalfOpenMax:      2,
 		OnStateChange: func(from, to BreakerState) {
 			mu.Lock()
@@ -1356,24 +1379,28 @@ func TestOnStateChangeChainUnderConcurrency(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			for range 200 {
-				_ = b.Publish(ctx, "chain/t", []byte("x"), QoS1, false)
-			}
-		})
-	}
-	for range 20 {
+	for range rounds {
 		p.fail.Store(!p.fail.Load())
-		time.Sleep(time.Millisecond)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for range publishesPerRun {
+					_ = b.Publish(ctx, "chain/t", []byte("x"), QoS1, false)
+				}
+			})
+		}
+		wg.Wait()
+		time.Sleep(recoveryTimeout) // virtual: the open state expires
 	}
-	wg.Wait()
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) < 2 {
-		t.Fatalf("only %d transitions observed — the sweep did not exercise the breaker", len(seen))
+	// Every round after the first changes the state at least once (a
+	// failing round opens a closed circuit; a succeeding round probes the
+	// expired open state and closes it), so fewer than rounds transitions
+	// means the rounds did not reach the breaker.
+	if len(seen) < rounds {
+		t.Fatalf("only %d transitions observed over %d rounds — the sweep did not exercise the breaker", len(seen), rounds)
 	}
 	prev := BreakerClosed
 	for i, sc := range seen {
