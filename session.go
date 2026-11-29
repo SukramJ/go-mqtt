@@ -300,11 +300,20 @@ type quota struct {
 	// (no permit came back for the whole wait).
 	released uint64
 	failed   bool
+	// ceiling is the negotiated maximum of permits (Receive Maximum);
+	// avail never grows past it ([MQTT-3.3.4-7], §4.9: the send quota is
+	// not incremented past its initial value).
+	ceiling int
+	// queued counts resumed-session entries that wait for a permit to be
+	// re-sent (see [TCPClient.replaySession]). While it is above zero a
+	// returned permit passes to the next of them, not to a new Publish, so
+	// the replay stays ahead of new traffic.
+	queued int
 }
 
 // newQuota returns a quota seeded with n permits.
 func newQuota(n int) *quota {
-	return &quota{avail: n, wake: make(chan struct{})}
+	return &quota{avail: n, ceiling: n, wake: make(chan struct{})}
 }
 
 // acquire takes one permit, blocking until one is available, and returns
@@ -329,14 +338,25 @@ func (q *quota) acquire(ctx context.Context) (uint64, error) {
 // can block in a slow [SessionStore] past its stop-channel check, outlive
 // the teardown and land after the reconnect — so it too releases against
 // the generation captured on its own link.
-func (q *quota) releaseAt(gen uint64) {
+//
+// It reports true when the permit passed to a queued replay entry instead:
+// the caller then owes that entry its write (see [TCPClient.replayNext]).
+func (q *quota) releaseAt(gen uint64) bool {
 	q.mu.Lock()
-	if gen == q.gen {
-		q.avail++
-		q.released++
-		q.broadcast()
+	defer q.mu.Unlock()
+	if gen != q.gen {
+		return false
 	}
-	q.mu.Unlock()
+	q.released++
+	if q.queued > 0 {
+		q.queued--
+		return true
+	}
+	if q.avail < q.ceiling {
+		q.avail++
+	}
+	q.broadcast()
+	return false
 }
 
 // acquireWithin is [quota.acquire] bounded by limit: when no permit becomes
@@ -410,12 +430,53 @@ func (q *quota) acquireUntil(ctx context.Context, expired <-chan time.Time, limi
 // reset releases through [quota.releaseAt], which the generation bump below
 // turns into a no-op.
 func (q *quota) reset(n int) {
+	q.seed(n, 0, 0)
+}
+
+// seed starts a new quota generation for a connection whose ceiling is
+// ceiling, with inflight permits already held by entries on the wire and
+// queued entries waiting for one.
+func (q *quota) seed(ceiling, inflight, queued int) {
 	q.mu.Lock()
-	q.avail = n
+	q.ceiling = ceiling
+	q.avail = max(ceiling-inflight, 0)
+	q.queued = queued
 	q.gen++
 	q.failed = false
 	q.broadcast()
 	q.mu.Unlock()
+}
+
+// requeue sets, within generation gen, how many entries are on the wire
+// (inflight) and how many wait for a permit (queued), keeping the ceiling.
+// replaySession calls it with the store snapshot it actually replays, so
+// the count cannot drift from applySession's earlier read.
+func (q *quota) requeue(gen uint64, inflight, queued int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if gen != q.gen {
+		return
+	}
+	q.avail = max(q.ceiling-inflight, 0)
+	q.queued = queued
+	q.broadcast()
+}
+
+// unqueue drops one waiting entry within generation gen: it completed
+// without being re-sent, so it held no permit and frees none.
+func (q *quota) unqueue(gen uint64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if gen == q.gen && q.queued > 0 {
+		q.queued--
+	}
+}
+
+// ceilingSize reports the negotiated ceiling of the current generation.
+func (q *quota) ceilingSize() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.ceiling
 }
 
 // generation returns the current quota generation (see [quota.releaseAt]).

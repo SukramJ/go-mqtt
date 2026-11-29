@@ -68,6 +68,34 @@ func (e *FrameTooLargeError) Error() string {
 // Is reports a match for [ErrFrameTooLarge].
 func (e *FrameTooLargeError) Is(target error) bool { return target == ErrFrameTooLarge }
 
+// PublishContentError is the error [DecodePublish] returns on an MQTT 5.0
+// link for a PUBLISH whose structure is intact but whose content breaks a
+// rule the publisher, not the server, controls: the topic name or a string
+// property (Content Type, Response Topic, a User Property key or value)
+// that is not well-formed UTF-8 or carries U+0000 (§1.5.4), a topic name
+// with a wildcard character ([MQTT-3.3.2-2]), or a Payload Format
+// Indicator other than 0 or 1 (§3.3.2.3.2). It matches
+// [ErrMalformedPacket] under [errors.Is], so a caller that treats every
+// decode failure alike keeps working.
+//
+// Together with this error [DecodePublish] returns the decoded packet,
+// whose packet identifier, QoS and Topic Alias are reliable: a receiver can
+// refuse the one Application Message with a PUBACK or PUBREC reason code of
+// 0x80 or higher (§5.4.9.2) and keep its topic-alias table in step, instead
+// of closing a connection that every other publisher's messages share.
+// Reason names the rule that failed; it carries no bytes of the packet.
+type PublishContentError struct {
+	Reason string
+}
+
+// Error implements error.
+func (e *PublishContentError) Error() string {
+	return ErrMalformedPacket.Error() + ": PUBLISH content: " + e.Reason
+}
+
+// Is reports a match for [ErrMalformedPacket].
+func (e *PublishContentError) Is(target error) bool { return target == ErrMalformedPacket }
+
 // wrapMalformed annotates a decode failure with context while keeping
 // [ErrMalformedPacket] in the error chain for [errors.Is].
 func wrapMalformed(reason string) error {

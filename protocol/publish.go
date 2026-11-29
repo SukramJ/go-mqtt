@@ -104,6 +104,14 @@ func (p *PublishPacket) Encode(w io.Writer) error {
 // bytes as payload. The payload is whatever bytes remain after the
 // variable header. Any truncation or illegal property yields an error
 // wrapping [ErrMalformedPacket]; decoding never panics.
+//
+// On [V50] a content failure — a rule the publisher controls rather than
+// the server, see [PublishContentError] — does not stop the decode: it
+// yields the decoded packet together with a [*PublishContentError], so the
+// receiver can refuse the one message and keep the connection. A
+// structural failure anywhere in the packet still yields a nil packet and
+// a plain error. On [V311] every failure is a plain error, because
+// [MQTT-1.5.3-1] makes the close mandatory there.
 func DecodePublish(v Version, header byte, body []byte) (*PublishPacket, error) {
 	flags := header & 0x0F
 	qos := (flags >> 1) & 0x03
@@ -125,12 +133,15 @@ func DecodePublish(v Version, header byte, body []byte) (*PublishPacket, error) 
 	}
 
 	c := newCursor(body)
+	c.lenient = v == V50
 	topic, err := c.readString()
 	if err != nil {
 		return nil, err
 	}
 	if strings.ContainsAny(topic, "+#") {
-		return nil, wrapMalformed("PUBLISH topic contains a wildcard character")
+		if err := c.contentFault("PUBLISH topic contains a wildcard character"); err != nil {
+			return nil, err
+		}
 	}
 	p.Topic = topic
 
@@ -168,6 +179,9 @@ func DecodePublish(v Version, header byte, body []byte) (*PublishPacket, error) 
 	}
 
 	p.Payload = c.readRest()
+	if c.content != "" {
+		return p, &PublishContentError{Reason: c.content}
+	}
 	return p, nil
 }
 

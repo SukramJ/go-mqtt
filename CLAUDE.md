@@ -117,7 +117,8 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   `keepAliveLoop` each hold their own `*link` pointer, so there is no
   shared nil-able field for a reconnect to race against (see the lock
   ordering comment on `TCPClient` before touching any of `connMu` /
-  `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` / `link.sendMu`;
+  `link.settleMu` / `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` /
+  `link.sendMu`;
   `connMu` is outermost and serialises Connect and Disconnect's teardown;
   Disconnect waits for the loops after releasing it).
   `writeFrame` encodes a whole packet into `link.buf` under `sendMu`
@@ -125,7 +126,10 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   deadline, so a partial encode can never leave a truncated frame on
   the wire and a broker that stops reading cannot wedge the send path
   (a failed write/flush tears the link down — the stream may hold a
-  truncated frame). Ack waiters are typed by acknowledgement class
+  truncated frame). The caller's ctx bounds it too (`writeFrameCtx`:
+  the `sendMu` wait ends with the ctx, an earlier ctx deadline is the
+  write deadline, a cancel cuts the write and tears the link down);
+  Connect's session replay runs under the dial ctx (DialTimeout). Ack waiters are typed by acknowledgement class
   (`ackClass`), and `quota`/`idAllocator` releases are
   generation-checked so a goroutine stalled across a reconnect cannot
   corrupt the new session's accounting. Malformed inbound acks
@@ -146,15 +150,21 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     Expiry, a ClientID to resume under) stored state replays in `Seq`
     order before new traffic, minus what the new CONNACK forbids;
     otherwise `applySession` resets the store, identifiers and quota.
+    When more is in flight than the new Receive Maximum, only that many
+    go out at once; the rest wait in `link.replayQueue` and the read
+    loop sends each as a permit comes back (`replayNext`), before any
+    new Publish can take one.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
     (v3.1.1). A Publish waits for a permit at most `AckTimeout`
     (`acquireWithin`); a wait in which no permit came back closes the
-    connection. `acquire` is ctx-cancellable; `fail()` unblocks every
+    connection, but only when the read loop read data during the wait and
+    no handler is running (a blocked read loop is not the broker's
+    fault). `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight
-    for replay.
+    for replay; `avail` never grows past the ceiling.
   - **Inbound topic aliases**: resolved per-connection
     (`link.aliases`) against `TCPConfig.TopicAliasMaximum`; an invalid
     alias closes the connection with reason `0x94` (outbound aliasing
@@ -162,7 +172,9 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   - **PINGRESP watchdog** in `keepAliveLoop` (`pump.go`) detects
     half-open sockets: `pingTimeoutThreshold = 2` consecutive
     unanswered PINGREQs before declaring the connection lost — rides
-    out one delayed/dropped PINGRESP without a spurious reconnect. A
+    out one delayed/dropped PINGRESP without a spurious reconnect. Bytes
+    read since the last tick (`progressReader`) reset the count too: a
+    large frame on a slow link holds the PINGRESPs behind it. A
     broker `Server Keep Alive` override reschedules the ping interval
     (spec MUST) even below the client's 30s floor.
   - **Dispatch** (`pump.go`): delivers to **every** matching

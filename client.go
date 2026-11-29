@@ -128,6 +128,11 @@ type Message struct {
 // — otherwise acknowledgement and PINGRESP processing stalls behind it
 // and the keep-alive watchdog can declare the connection lost (logged as
 // `mqtt.tcp.handler_blocked`) even though the broker and network are fine.
+// Calls are serialised per connection only: a handler still running on a
+// connection that was dropped does not hold up the next one, so after a
+// reconnect the same handler can run again, concurrently, for the new
+// connection's messages, and a handler that never returns keeps its
+// goroutine for good.
 // The *Message and its slices are owned by the caller for the duration of
 // the call only; a handler that retains them past return must copy.
 //

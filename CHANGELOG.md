@@ -7,6 +7,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `protocol.PublishContentError`: on MQTT 5.0, `DecodePublish` returns it
+  together with the decoded packet when the structure is intact but a
+  rule the publisher controls fails (a topic or string property that is
+  not well-formed UTF-8 or carries U+0000, a topic with a wildcard, a
+  Payload Format Indicator above 1). It matches
+  `protocol.ErrMalformedPacket`; its text carries no bytes of the packet.
 - `protocol.FrameTooLargeError`, the error `ReadFrame` now returns for a
   frame above its limit. It matches `protocol.ErrFrameTooLarge` as before,
   with the same text, and carries the frame's header byte and remaining
@@ -58,12 +64,44 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- An MQTT 5.0 PUBLISH whose content breaks such a rule no longer closes
+  the connection with 0x81: the client refuses that one message (no
+  handler call; PUBACK or PUBREC 0x80, a QoS 2 exchange ends there),
+  logs `mqtt.tcp.publish_refused` (rate-limited, with the rule, QoS and
+  packet identifier) and keeps the connection and its topic aliases. On
+  MQTT 3.1.1 the connection is still closed.
+- `mqtt.tcp.properties_dropped` goes through the per-connection rate
+  limit of the other peer events; its attribute `count` is now `dropped`
+  (`count` is the rate limiter's running count). A message whose
+  Subscription Identifiers name no subscription of this client is still
+  dropped, now with `mqtt.tcp.unknown_subscription_id_dropped`.
 - A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
   Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
-  returns `ErrAckTimeout`. When no permit came back during the whole wait,
-  the client closes the connection (MQTT 5.0: DISCONNECT 0x80) and logs
-  `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a fresh
-  quota.
+  returns `ErrAckTimeout`. When no permit came back during the whole wait
+  although data from the broker was read meanwhile, and no message handler
+  is running, the client closes the connection (MQTT 5.0: DISCONNECT 0x80)
+  and logs `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a
+  fresh quota. A wait during which the client's own read loop was held up
+  (a slow handler) only returns `ErrAckTimeout`.
+- A connect while an earlier connection's read loop is still inside a
+  message handler logs `mqtt.tcp.previous_loops_running`; such a handler
+  can overlap the new connection's deliveries (documented on
+  `MessageHandler`).
+- A `Publish`, `Subscribe` or `Unsubscribe` whose write fails (the
+  connection closed under it, or a write deadline expired) returns an
+  error wrapping `ErrConnectionLost` and the socket error, instead of the
+  socket error alone.
+- A resumed session whose new CONNACK lowers the Receive Maximum below
+  what is still in flight re-sends only that many messages at once and the
+  rest, in their original order and ahead of new traffic, as
+  acknowledgements come back; the send quota never grows past the
+  Receive Maximum.
+- A reconnect no longer replays a subscription whose own `Subscribe` is
+  still waiting for its SUBACK; it replays the acknowledged registration
+  that one replaced, if any.
+- Bytes that arrive on the connection count as liveness for the PINGRESP
+  watchdog: a frame that takes longer than the watchdog window to arrive no
+  longer ends the connection. A peer that stops sending still trips it.
 - `Breaker` no longer counts `ErrNotConnected`: a publish refused while
   the link is down neither opens the circuit nor fails a probe, so the
   first publishes after a reconnect are not refused with
@@ -189,6 +227,41 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   url (userinfo redacted)`); the parser's error stays reachable with
   `errors.As`. Without `@` the text is `mqtt/tcp: mqtt: bad broker url: `
   followed by the parser's.
+- `Lifecycle`: once the run context has ended (`Stop`, or a cancel of
+  `Start`'s ctx) the reconnect loop makes no further connect attempt and
+  fires no `OnDisconnect` or `OnConnectError` for one, also when a
+  connection-lost signal was pending at the same moment.
+- A `tls://` link torn down after a failed write, or by the client
+  without a `Disconnect`, closes the socket without a TLS close_notify, and
+  every teardown fails the waiters, clears `IsConnected` and signals the
+  lost connection before it closes the socket; before, a peer that stopped
+  reading delayed all of it by up to 5 s.
+- A broker that stops reading holds `Publish`, `Subscribe`, `Unsubscribe`
+  and `Disconnect` only as long as their ctx, no longer up to `AckTimeout`:
+  the wait for another write to finish ends with the ctx (nothing is
+  written, the link stays up), and a ctx deadline earlier than
+  `AckTimeout` bounds the write itself (a write cut that way ends the
+  link, as a write past `AckTimeout` did, and its error wraps the ctx's).
+  A `Disconnect` whose ctx has already ended still sends its DISCONNECT
+  within `AckTimeout`.
+- `Connect` replays a resumed session within its ctx (each frame still
+  within `AckTimeout`); when the ctx ends during the replay it fails with
+  the ctx's error and keeps the stored state for the next connect. Before,
+  the ctx did not cut a replayed frame short.
+- `Disconnect` (and so `Lifecycle.Stop`) waits, bounded by its ctx, for
+  the loops of every earlier connection too, not only the current one: a
+  second concurrent `Disconnect`, or one after a drop, no longer returns
+  nil while a read loop of a torn-down connection still runs a handler; it
+  returns the ctx's error instead.
+- A PUBACK, PUBCOMP or failed PUBREC resolves its `Publish` before the
+  packet identifier and the send permit are freed, and one read from a
+  connection that is being torn down no longer completes the exchange a
+  resumed session has just resent (it stays in flight there).
+- A `Subscribe` or `Unsubscribe` whose ctx or `AckTimeout` ends before the
+  SUBACK/UNSUBACK keeps its packet identifier until the acknowledgement
+  arrives or the connection ends ([MQTT-2.2.1-3]); the late
+  acknowledgement is logged at debug as `mqtt.tcp.late_ack` instead of
+  resolving another request that reused the identifier.
 
 ## [1.8.0] - 2026-11-26
 

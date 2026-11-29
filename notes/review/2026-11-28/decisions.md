@@ -122,3 +122,15 @@ owner took the recommendation in all five. The held row is named by ID only.
 | 33 | MQ-P1-api-101 | **Only 0x80, 0x83, 0x97 count**; 0x87, 0x90, 0x91, 0x99 neutral; the same v1 behaviour line as row 32 |
 | 34 | MQ-P1-sess-50 | **The first connect of a `TCPClient` always starts clean** (Clean Start 1); later reconnects honour `CleanStart=false`; documented that a process restart does not resume |
 | 35 | Scope of the phase-1 fix wave | **Every confirmed row in groups A–G** of `held/phase-1-verify.md` section 4; the phase-2/3 and `/v2` rows stay where that section puts them |
+
+## 2026-11-29, go-mqtt phase 2
+
+One wizard after the phase-2 verification (`held/phase-2-verify.md`); the
+owner took the recommendation in all four. Held rows are named by ID only.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 36 | MQ-P2-peer-50 (held) | **Decision 22 holds**: fixed in the phase-2 pull request, held until it merges, released with the one tag at the end of the review; no patch release beforehand |
+| 37 | Scope of the MQ-P2-peer-50 fix | **The topic is included**: the verifier's fix with its three conditions, reason code 0x80 for every case; coordinator |
+| 38 | MQ-P2-peer-03 | **Decision 31's stall rule amended**: a stall is judged only while the read loop makes progress and no handler runs; coordinator |
+| 39 | Scope of the phase-2 fix wave | **Every confirmed row in groups A–E** of `held/phase-2-verify.md`; the phase-3 rows stay in phase 3; nothing to the `/v2` ledger |

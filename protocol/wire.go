@@ -328,6 +328,29 @@ func appendBinary(buf *bytes.Buffer, b []byte) error {
 type cursor struct {
 	buf []byte
 	pos int
+
+	// lenient selects how a content check fails: a string that is not
+	// well-formed UTF-8 or carries U+0000. Off (the default), it fails the
+	// read with [ErrMalformedPacket]. On, the read succeeds, the first such
+	// reason is kept in content and decoding goes on, so a caller can
+	// refuse one Application Message without losing the connection (see
+	// [PublishContentError]). Structural failures (lengths, truncation,
+	// identifiers) are never lenient.
+	lenient bool
+	content string
+}
+
+// contentFault records a content check that failed. It returns the error
+// to report: nil in lenient mode (the first reason is kept), else the
+// reason wrapped in [ErrMalformedPacket].
+func (c *cursor) contentFault(reason string) error {
+	if !c.lenient {
+		return wrapMalformed(reason)
+	}
+	if c.content == "" {
+		c.content = reason
+	}
+	return nil
 }
 
 // newCursor returns a cursor positioned at the start of b.
@@ -405,10 +428,10 @@ func (c *cursor) readString() (string, error) {
 	s := string(c.buf[c.pos : c.pos+int(n)])
 	c.pos += int(n)
 	if !utf8.ValidString(s) {
-		return "", wrapMalformed("string is not well-formed UTF-8")
+		return s, c.contentFault("string is not well-formed UTF-8")
 	}
 	if strings.IndexByte(s, 0) >= 0 {
-		return "", wrapMalformed("string contains U+0000")
+		return s, c.contentFault("string contains U+0000")
 	}
 	return s, nil
 }
@@ -428,10 +451,10 @@ func (c *cursor) skipString() error {
 	b := c.buf[c.pos : c.pos+int(n)]
 	c.pos += int(n)
 	if !utf8.Valid(b) {
-		return wrapMalformed("string is not well-formed UTF-8")
+		return c.contentFault("string is not well-formed UTF-8")
 	}
 	if bytes.IndexByte(b, 0) >= 0 {
-		return wrapMalformed("string contains U+0000")
+		return c.contentFault("string contains U+0000")
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"sukramj.dev/go-mqtt/protocol"
@@ -65,10 +66,12 @@ func (c *TCPClient) readLoop(l *link) {
 			// it would run completeOutbound/handlePubrec against the NEW
 			// session's store and waiter table, dropping a stored PUBLISH the
 			// new session owns and resolving its waiter with a stale
-			// acknowledgement. (The identifier and quota releases are
-			// generation-checked against this link, so those two survive the
-			// race on their own — this check is what protects the rest.) Drop
-			// the frame and exit — teardownLink has already run for this link.
+			// acknowledgement. (A frame that passes this check and is then
+			// held up — in a slow store, say — is still covered where it
+			// would free an identifier or a permit: settleOutbound re-checks
+			// under link.settleMu, which teardownLink takes to close stop.)
+			// Drop the frame and exit — teardownLink has
+			// already run for this link.
 			return
 		}
 		if err := frame.ValidateFlags(); err != nil {
@@ -246,6 +249,10 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 // connection down.
 func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	pub, err := protocol.DecodePublish(c.version, frame.Header, frame.Body)
+	var content *protocol.PublishContentError
+	if errors.As(err, &content) && pub != nil {
+		return c.refusePublish(l, pub, content)
+	}
 	if err != nil {
 		// A Malformed Packet is fatal (§4.13.1): close the connection with
 		// reason 0x81 rather than logging and reading on. Swallowing it would
@@ -258,15 +265,21 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 		return false
 	}
 
+	aliasOnly := pub.Topic == ""
 	topic, ok := c.resolveTopicAlias(l, pub)
 	if !ok {
 		c.protocolError(l, protocol.TopicAliasInvalid)
 		return false
 	}
+	if aliasOnly && protocol.ValidateTopicName(topic) != nil {
+		// The alias was set by a PUBLISH refused for its topic
+		// (refusePublish); a message that reuses it is refused the same way.
+		return c.refuseMessage(l, pub, "PUBLISH topic alias names a refused topic")
+	}
 	pub.Topic = topic
 	if n := pub.Properties.Dropped(); n > 0 {
-		c.logger.Warn("mqtt.tcp.properties_dropped",
-			slog.Int("count", n), slog.Int("limit", protocol.MaxRepeatedProperties))
+		c.warnPeerNoise(l, "mqtt.tcp.properties_dropped",
+			slog.Int("dropped", n), slog.Int("limit", protocol.MaxRepeatedProperties))
 	}
 
 	switch pub.QoS {
@@ -284,6 +297,48 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 		c.sendAck(l, protocol.Puback, pub.PacketID)
 	case 2:
 		return c.handleInboundQoS2(l, pub)
+	}
+	return true
+}
+
+// refusePublish handles an MQTT 5.0 PUBLISH whose structure is intact but
+// whose content breaks a rule the publisher controls (see
+// [protocol.PublishContentError]). Closing the connection, as for any other
+// Malformed Packet, is a SHOULD for a client (§4.13.1); the content is the
+// original sender's, not the server's, and the connection carries every
+// other message too. So the one message is refused instead (§5.4.9.2): no handler sees it, a QoS 1 PUBLISH gets
+// PUBACK 0x80, a QoS 2 PUBLISH gets PUBREC 0x80 with no dedup record (the
+// exchange ends there, [MQTT-4.3.3-9]), and the connection stays up.
+//
+// The topic-alias table is kept in step: a refused PUBLISH that sets an
+// alias still sets it, so a later PUBLISH that uses only the alias is
+// judged on its own content; an invalid alias stays fatal (0x94). A QoS 2
+// identifier that already has a dedup record is a retransmission of a
+// message delivered before and gets the usual success PUBREC.
+func (c *TCPClient) refusePublish(l *link, pub *protocol.PublishPacket, content *protocol.PublishContentError) bool {
+	if _, ok := c.resolveTopicAlias(l, pub); !ok {
+		c.protocolError(l, protocol.TopicAliasInvalid)
+		return false
+	}
+	return c.refuseMessage(l, pub, content.Reason)
+}
+
+// refuseMessage refuses one inbound PUBLISH whose topic alias, if any, is
+// already resolved: see [TCPClient.refusePublish].
+func (c *TCPClient) refuseMessage(l *link, pub *protocol.PublishPacket, reason string) bool {
+	c.warnPeerNoise(l, "mqtt.tcp.publish_refused",
+		slog.String("reason", reason),
+		slog.Uint64("qos", uint64(pub.QoS)),
+		slog.Uint64("packet_id", uint64(pub.PacketID)))
+	switch pub.QoS {
+	case 1:
+		c.sendAckReason(l, protocol.Puback, pub.PacketID, protocol.UnspecifiedError)
+	case 2:
+		if c.storeContains(pub.PacketID, StoredInboundID) {
+			c.sendAck(l, protocol.Pubrec, pub.PacketID)
+			return true
+		}
+		c.sendAckReason(l, protocol.Pubrec, pub.PacketID, protocol.UnspecifiedError)
 	}
 	return true
 }
@@ -376,7 +431,7 @@ func (c *TCPClient) inboundQuotaExceeded(l *link) bool {
 func (c *TCPClient) dispatchOn(l *link, msg *Message) {
 	l.handlerSince.Store(time.Now().UnixNano())
 	defer l.handlerSince.Store(0)
-	c.dispatch(msg)
+	c.dispatch(l, msg)
 }
 
 // handleInboundPubrel completes the receiver-side QoS 2 handshake: PUBCOMP
@@ -450,33 +505,69 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 	return true
 }
 
-// completeOutbound finalises a terminal outbound QoS>0 exchange: it drops
-// the stored entry, frees the identifier, releases the send-quota permit the
-// in-flight message held, and signals the waiter. When the entry is absent
-// the acknowledgement is unknown (warn); when present but unwaited it is a
-// resumed-session completion (debug) — in which case the permit released
-// here is the one the original publishAcked goroutine intentionally left
-// held when the send outlived its caller (ctx cancel / ack timeout / a
-// connection drop that resumed the session).
-//
-// The identifier and permit are freed against the generations l was
-// established under: a store call can block (a persistent [SessionStore] is
-// an explicitly supported extension point) long enough for this read loop to
-// outlive its own link, and an unguarded release would then free an
-// identifier the reconnected session already handed to another exchange and
-// credit that session's quota past the negotiated Receive Maximum.
+// completeOutbound finalises a terminal outbound QoS>0 exchange (see
+// [TCPClient.settleOutbound]). When the entry is absent the acknowledgement
+// is unknown (warn); when present but unwaited it is a resumed-session
+// completion (debug) — in which case the permit released here is the one
+// the original publishAcked goroutine intentionally left held when the
+// send outlived its caller (ctx cancel / ack timeout / a connection drop
+// that resumed the session).
 func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) {
-	if !c.storeContains(id, kind) {
+	found, signalled, live := c.settleOutbound(l, id, kind, res)
+	switch {
+	case !live:
+	case !found:
 		c.warnPeerNoise(l, "mqtt.tcp.ack_unknown_id",
 			slog.Uint64("packet_id", uint64(id)), slog.String("kind", kind.String()))
-		return
-	}
-	_ = c.store.Delete(id, kind)
-	c.ids.ReleaseAt(id, l.idGen)
-	c.quota.releaseAt(l.quotaGen)
-	if !c.signalWaiter(id, ackClassPublish, res) {
+	case !signalled:
 		c.logger.Debug("mqtt.tcp.ack_replayed", slog.Uint64("packet_id", uint64(id)))
 	}
+}
+
+// settleOutbound ends the outbound exchange (id, kind) for a terminal
+// acknowledgement read on l: it drops the stored entry, signals the waiter,
+// and only then frees the identifier and releases the send-quota permit —
+// the order requestAck and publishAcked use, so a Publish that acquires the
+// freed identifier cannot register a waiter this acknowledgement resolves.
+//
+// It runs under l.settleMu and only while l is not stopping; teardownLink
+// closes l.stop under the same lock. A teardown therefore either waits for
+// a settle in progress, or the settle sees the link stopping and leaves the
+// exchange alone (live = false) — it never lands after the reconnect that
+// teardown permits. A store call can block (a persistent [SessionStore] is
+// an explicitly supported extension point), and a read loop held there
+// across a teardown and a resumed reconnect would otherwise delete the
+// entry the new session has just replayed and free its identifier, whose
+// generation a resumed session keeps. The identifier and permit releases
+// stay generation-checked against l as a second line.
+func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackResult) (found, signalled, live bool) {
+	l.settleMu.Lock()
+	if isStopping(l) {
+		l.settleMu.Unlock()
+		return false, false, false
+	}
+	if !c.storeContains(id, kind) {
+		l.settleMu.Unlock()
+		return false, false, true
+	}
+	_ = c.store.Delete(id, kind)
+	signalled = c.signalWaiter(id, ackClassPublish, res)
+	c.ids.ReleaseAt(id, l.idGen)
+	handoff := false
+	if l.unqueueReplay(id, kind) {
+		// Completed while still waiting to be re-sent on this link: it held
+		// no permit here, so it frees none.
+		c.quota.unqueue(l.quotaGen)
+	} else {
+		handoff = c.quota.releaseAt(l.quotaGen)
+	}
+	l.settleMu.Unlock()
+	if handoff {
+		// The permit passed to a resumed-session entry still waiting for
+		// one (see applySession); it is written outside settleMu.
+		c.replayNext(l)
+	}
+	return true, signalled, true
 }
 
 // handlePubrec advances a QoS 2 exchange past the PUBREC leg. A success
@@ -488,15 +579,12 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 	id := ack.PacketID
 	if c.storeContains(id, StoredPublish) {
 		if ack.ReasonCode.IsError() {
-			// Terminal abort of the exchange: drop the stored PUBLISH, free
-			// the id and release the send-quota permit it held — both against
-			// l's session generations, so a read loop that stalled in the
-			// store across a reconnect cannot corrupt the new session's
-			// accounting (see completeOutbound).
-			_ = c.store.Delete(id, StoredPublish)
-			c.ids.ReleaseAt(id, l.idGen)
-			c.quota.releaseAt(l.quotaGen)
-			if !c.signalWaiter(id, ackClassPublish, ackResult{code: ack.ReasonCode, reason: reason}) {
+			// Terminal abort of the exchange: drop the stored PUBLISH, signal
+			// the waiter, free the id and release the send-quota permit it
+			// held (see settleOutbound for the order and the stale-link
+			// guard).
+			found, signalled, _ := c.settleOutbound(l, id, StoredPublish, ackResult{code: ack.ReasonCode, reason: reason})
+			if found && !signalled {
 				c.logger.Debug("mqtt.tcp.pubrec_error_replayed", slog.Uint64("packet_id", uint64(id)))
 			}
 			return
@@ -704,7 +792,7 @@ func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
 // into a topic match: it names a subscription this process did not register
 // — a session resumed from a previous run, say — and guessing a handler for
 // it would deliver a message to code that never asked for it.
-func (c *TCPClient) dispatch(msg *Message) {
+func (c *TCPClient) dispatch(l *link, msg *Message) {
 	c.subsMu.RLock()
 	handlers := make([]MessageHandler, 0, len(c.subs))
 	stamped, mismatched := 0, 0
@@ -761,6 +849,14 @@ func (c *TCPClient) dispatch(msg *Message) {
 		c.logger.Warn("mqtt.tcp.unstamped_publish_dropped",
 			slog.Int("stamped_subscriptions", stamped))
 	}
+	if n := len(msg.SubscriptionIdentifiers); n > 0 && len(handlers) == 0 && mismatched == 0 {
+		// Every identifier names a subscription this client does not have
+		// (a broker can forward an identifier the publisher set): the copy
+		// was sent for nothing registered here. As above, the topic is not
+		// logged; the count is rate-limited like other peer events.
+		c.warnPeerNoise(l, "mqtt.tcp.unknown_subscription_id_dropped",
+			slog.Int("identifiers", n))
+	}
 	if mismatched > 0 {
 		// As above, the topic is not logged.
 		c.logger.Warn("mqtt.tcp.stamped_publish_topic_mismatch",
@@ -799,6 +895,41 @@ func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 		}
 	}()
 	h(msg)
+}
+
+// progressReader counts the bytes read through it into n.
+type progressReader struct {
+	r io.Reader
+	n *atomic.Uint64
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.n.Add(uint64(n))
+	}
+	return n, err
+}
+
+// unqueueReplay removes (id, kind) from the link's replay queue and reports
+// whether it was there. Read loop only.
+func (l *link) unqueueReplay(id uint16, kind StoredKind) bool {
+	for i, m := range l.replayQueue {
+		if m.ID == id && m.Kind == kind {
+			l.replayQueue = append(l.replayQueue[:i:i], l.replayQueue[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// readProgress reports the bytes read from the link's connection so far
+// (zero on a link without a counter).
+func (l *link) readProgress() uint64 {
+	if l.readBytes == nil {
+		return 0
+	}
+	return l.readBytes.Load()
 }
 
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at
@@ -862,6 +993,14 @@ func toMessage(p *protocol.PublishPacket) *Message {
 // [TCPClient.effectivePingInterval]. The loop is still started and simply
 // parks until teardown, so the link's wait-group accounting is the same on
 // every connection; with no PINGREQ ever sent the watchdog below is inert.
+//
+// Bytes that arrived since the previous tick are liveness too: while one
+// frame is on the wire the broker's PINGRESPs queue behind it (nothing is
+// interleaved inside a frame), so a frame that takes longer than the
+// watchdog window to arrive would otherwise end a connection over which
+// data is flowing. A peer that stops sending mid-frame still trips the
+// watchdog, and so does a blocked handler (the read loop then reads
+// nothing).
 func (c *TCPClient) keepAliveLoop(l *link) {
 	defer l.wg.Done()
 	if l.pingInterval <= 0 {
@@ -870,11 +1009,16 @@ func (c *TCPClient) keepAliveLoop(l *link) {
 	}
 	ticker := time.NewTicker(l.pingInterval)
 	defer ticker.Stop()
+	lastRead := l.readProgress()
 	for {
 		select {
 		case <-l.stop:
 			return
 		case <-ticker.C:
+			if n := l.readProgress(); n != lastRead {
+				lastRead = n
+				l.outstandingPings.Store(0)
+			}
 			if l.outstandingPings.Load() >= pingTimeoutThreshold {
 				// While a handler runs, the read loop cannot read the
 				// PINGRESPs; say so rather than blame the network.

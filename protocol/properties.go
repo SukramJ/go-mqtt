@@ -453,10 +453,16 @@ func decodeProperties(c *cursor, target propTarget) (*Properties, error) {
 		return nil, wrapMalformed("property length overruns packet")
 	}
 	sub := newCursor(c.buf[c.pos : c.pos+n])
+	sub.lenient = c.lenient
 	c.pos += n
 	if n == 0 {
 		return nil, nil
 	}
+	defer func() {
+		if c.content == "" {
+			c.content = sub.content
+		}
+	}()
 
 	p := &Properties{}
 	var seen uint64 // bit id set once a non-repeatable property has appeared
@@ -552,9 +558,16 @@ func readPropUint32(c *cursor, id byte) (uint32, error) {
 func (p *Properties) decodeOne(c *cursor, id byte) error {
 	switch id {
 	case 0x01:
-		v, err := readPropByte(c, id)
+		v, err := c.readByte()
 		if err != nil {
 			return err
+		}
+		if why := propertyValueViolation(id, uint32(v)); why != "" {
+			// A Payload Format Indicator is the publisher's value, carried
+			// unchanged to the subscriber (§3.3.2.3.2), so it is content.
+			if err := c.contentFault(fmt.Sprintf("property 0x%02X %s", id, why)); err != nil {
+				return err
+			}
 		}
 		p.PayloadFormat = &v
 	case 0x02:
