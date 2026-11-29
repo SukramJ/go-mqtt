@@ -23,7 +23,10 @@ var (
 
 	// ErrProtocolViolation indicates a semantically illegal packet — one
 	// that is structurally decodable but forbidden by the spec (e.g. a
-	// v3.1.1 CONNECT carrying a password without a username).
+	// v3.1.1 CONNECT carrying a password without a username). A decoded
+	// Topic Alias of 0 wraps it together with [ErrMalformedPacket], the
+	// only decode error that wraps both (§3.3.4 makes it a Protocol Error
+	// with its own reason code, 0x94).
 	ErrProtocolViolation = errors.New("mqtt: protocol violation")
 
 	// ErrStringTooLong indicates an attempt to encode a UTF-8 string or

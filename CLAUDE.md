@@ -265,7 +265,7 @@ make check         # vet + fmt-check + lint + test — the pre-commit/pre-push g
 make fuzz-smoke    # 10s per in-process Fuzz target of every package (CI smoke gate; socket targets only in `make fuzz`)
 make fuzz          # FUZZTIME per Fuzz target of every package (default 5m; local/periodic)
                    # both minimise a new input for at most FUZZ_MINIMIZE (default 5s, Go's own default is 60s)
-make e2e-certs     # generate the e2e CA + server TLS cert (idempotent unless expired/expiring soon, gitignored output)
+make e2e-certs     # generate the e2e CA + server TLS cert (idempotent unless expired, expiring soon or not belonging together; gitignored output)
 make e2e-up        # start the e2e mosquitto (plain/TLS/password listeners) + EMQX containers
 make e2e-down      # stop and remove them
 make test-e2e      # run ./e2e against the containers started by e2e-up (sets MQTT_E2E_REQUIRE=1: a missing broker fails, not skips)

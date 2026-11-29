@@ -332,8 +332,8 @@ are bounds-checked and fuzzed.
   User Properties and 1024 Subscription Identifiers. The topic-alias table
   holds at most `TopicAliasMaximum` topics per connection.
 - **Credentials stay out of logs and errors.** `TCPConfig` and `TCPClient`
-  format with the password, the `BrokerURL` userinfo and the CONNECT User
-  Property values redacted; a `BrokerURL` that does not parse is reported
+  format with the password, the password in the `BrokerURL` userinfo (the
+  username stays) and the CONNECT User Property values redacted; a `BrokerURL` that does not parse is reported
   without its userinfo.
 
 Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).

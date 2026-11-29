@@ -56,9 +56,10 @@ func TestRefusedPublishWithUnknownAliasDisconnects0x82(t *testing.T) {
 	cfg := newIntegrationConfig(b.URL(), "r8c-alias-refused-unknown")
 	cfg.TopicAliasMaximum = 10
 	c, _ := r7Connected(t, b, cfg)
-	// Payload Format Indicator 1 with an ill-formed UTF-8 payload: a content
-	// error; Topic Alias 3 with an empty topic: never registered.
-	if err := b.InjectRawFrame(r7Publish(1, "", 52, []byte{0x01, 0x01, 0x23, 0x00, 0x03}, []byte{0xff})); err != nil {
+	// A User Property value that is not well-formed UTF-8: a content error
+	// (refusePublish); Topic Alias 3 with an empty topic: never registered.
+	props := append([]byte{0x23, 0x00, 0x03}, r7UserProp("k", "\xC3\x28")...)
+	if err := b.InjectRawFrame(r7Publish(1, "", 52, props, []byte("x"))); err != nil {
 		t.Fatalf("InjectRawFrame: %v", err)
 	}
 	select {
@@ -110,7 +111,7 @@ func TestPubcompErrorAfterSuccessfulPubrecIsDelivered(t *testing.T) {
 }
 
 // MQ-P3-doc-69: a 5.0 client against a broker that speaks only 3.1.1 gets
-// the 3.1.1 CONNACK return code 0x01 ([MQTT-3.1.2-2]); Connect reports it as
+// the 3.1.1 CONNACK return code 0x01 (3.1.1 [MQTT-3.1.2-2]); Connect reports it as
 // a *ReasonError with 0x84 Unsupported Protocol Version, so the caller can
 // see that ProtocolV311 is the remedy.
 func TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion(t *testing.T) {

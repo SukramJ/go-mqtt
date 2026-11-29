@@ -165,7 +165,7 @@ E2E_MOSQUITTO_IMAGE ?= eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77
 E2E_EMQX_IMAGE      ?= emqx/emqx:5.8@sha256:a1e3d10fa1dcc8c94325b815a93b5b5974253a97cb36470b44e47d5d3ef9cd13
 
 .PHONY: e2e-certs
-e2e-certs: ## generate the e2e CA + server TLS cert (idempotent unless expired/expiring soon)
+e2e-certs: ## generate the e2e CA + server TLS cert (idempotent unless expired, expiring soon or not belonging together)
 	$(GO) run ./e2e/gencert -out e2e/testdata/certs
 
 .PHONY: e2e-up

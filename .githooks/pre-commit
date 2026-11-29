@@ -114,7 +114,10 @@ if [[ $NO_GO -eq 0 ]]; then
     for f in "${STAGED_GO[@]}"; do
         [[ -f "$f" ]] || continue
         if ! git diff --quiet -- "$f"; then
-            if [[ -n "$("$GOFUMPT_BIN" -l "$f")$("$GOIMPORTS_BIN" -l -local "$MODULE_PATH" "$f")" ]]; then
+            # Judge the staged copy, not the working tree: that is what
+            # gets committed.
+            staged="$(git show ":$f")"
+            if [[ -n "$(printf '%s\n' "$staged" | "$GOFUMPT_BIN" -l)$(printf '%s\n' "$staged" | "$GOIMPORTS_BIN" -l -local "$MODULE_PATH")" ]]; then
                 partial+=("$f")
             fi
             continue

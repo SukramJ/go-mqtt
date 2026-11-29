@@ -163,8 +163,8 @@ type TCPConfig struct {
 }
 
 // String renders the configuration for logs and %v with the secrets taken
-// out: Password is "[redacted]" when set, the userinfo of BrokerURL is
-// masked, and the values of the CONNECT User Properties (which may carry
+// out: Password is "[redacted]" when set, so is the password in the
+// userinfo of BrokerURL (the username stays), and the values of the CONNECT User Properties (which may carry
 // tokens) are "[redacted]" with their keys kept. A consumer that logs its configuration — or wraps it in an error
 // — does not leak the broker credentials that way.
 func (c TCPConfig) String() string { return fmt.Sprintf("%+v", c.redacted()) }
@@ -672,7 +672,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	if c.version == protocol.V50 && len(frame.Body) == 2 && frame.Body[0] == 0 && frame.Body[1] == 0x01 {
 		// A broker that speaks only MQTT 3.1.1 answers a level-5 CONNECT
 		// with the 3.1.1 CONNACK return code 0x01, unacceptable protocol
-		// level ([MQTT-3.1.2-2]). A 5.0 CONNACK is never 2 bytes long (its
+		// level (3.1.1 [MQTT-3.1.2-2]). A 5.0 CONNACK is never 2 bytes long (its
 		// property length follows the reason code), so this frame is
 		// unambiguous: report it as the 5.0 code with the same meaning
 		// rather than as a malformed packet.

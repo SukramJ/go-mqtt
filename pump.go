@@ -506,20 +506,28 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 	case protocol.Puback:
 		c.completeOutbound(l, ack.PacketID, StoredPublish, ackResult{code: ack.ReasonCode, reason: reason})
 	case protocol.Pubcomp:
+		// A PUBCOMP answers a PUBREL, which this client sends only after a
+		// successful PUBREC: the receiver had accepted ownership of the
+		// message by then ([MQTT-4.3.3-8]). 0x92 Packet Identifier not
+		// found, the only error a PUBCOMP carries, is a session mismatch
+		// (§3.7.2.1), not a rejection; reporting it as one invites a retry
+		// and a second delivery of an exactly-once message. So the exchange
+		// completes as delivered either way.
 		res := ackResult{code: ack.ReasonCode, reason: reason}
 		if ack.ReasonCode.IsError() {
-			// A PUBCOMP answers a PUBREL, which this client sends only after
-			// a successful PUBREC: the receiver had accepted ownership of the
-			// message by then ([MQTT-4.3.3-8]). 0x92 Packet Identifier not
-			// found, the only error a PUBCOMP carries, is a session mismatch
-			// (§3.7.2.1), not a rejection; reporting it as one invites a
-			// retry and a second delivery of an exactly-once message.
-			c.warnPeerNoise(l, "mqtt.tcp.pubcomp_error",
-				slog.Uint64("packet_id", uint64(ack.PacketID)),
-				slog.String("reason_code", fmt.Sprintf("0x%02X", byte(knownReasonCode(ack.ReasonCode)))))
 			res = ackResult{code: protocol.Success}
 		}
-		c.completeOutbound(l, ack.PacketID, StoredPubrel, res)
+		signalled := c.completeOutbound(l, ack.PacketID, StoredPubrel, res)
+		if ack.ReasonCode.IsError() {
+			code := slog.String("reason_code", fmt.Sprintf("0x%02X", byte(knownReasonCode(ack.ReasonCode))))
+			if signalled {
+				c.warnPeerNoise(l, "mqtt.tcp.pubcomp_error", slog.Uint64("packet_id", uint64(ack.PacketID)), code)
+			} else {
+				// A replayed PUBREL has no waiter: §3.7.2.1 calls 0x92 "not an
+				// error during recovery".
+				c.logger.Debug("mqtt.tcp.pubcomp_error", slog.Uint64("packet_id", uint64(ack.PacketID)), code)
+			}
+		}
 	case protocol.Pubrec:
 		c.handlePubrec(l, ack, reason)
 	default:
@@ -535,7 +543,7 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 // the original publishAcked goroutine intentionally left held when the
 // send outlived its caller (ctx cancel / ack timeout / a connection drop
 // that resumed the session).
-func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) {
+func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ackResult) (signalled bool) {
 	found, signalled, live := c.settleOutbound(l, id, kind, res)
 	switch {
 	case !live:
@@ -545,6 +553,7 @@ func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ac
 	case !signalled:
 		c.logger.Debug("mqtt.tcp.ack_replayed", slog.Uint64("packet_id", uint64(id)))
 	}
+	return signalled
 }
 
 // settleOutbound ends the outbound exchange (id, kind) for a terminal

@@ -147,7 +147,8 @@ type Message struct {
 //
 // A handler that panics does not end the process: [TCPClient] recovers
 // the panic, logs `mqtt.handler_panic` (with the stack for the first ten
-// panics of a client), acknowledges the
+// panics of a client, after that once per thousand with a count),
+// acknowledges the
 // message as if the handler had returned, and goes on delivering. A
 // consumer that wants a panic to be fatal recovers and exits itself.
 type MessageHandler func(msg *Message)
