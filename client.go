@@ -75,8 +75,11 @@ type Message struct {
 	// QoS is the delivery quality of service of this message.
 	QoS QoS
 	// Retain is the PUBLISH retain bit (§3.3.1.3): true when the broker
-	// re-delivered this as the retained message for the filter on
-	// (re)subscribe rather than as a live publish. See [MessageHandler].
+	// delivered this as a retained message on (re)subscribe rather than as
+	// a live publish — except on a subscription with
+	// [WithRetainAsPublished], where the broker keeps the publisher's flag
+	// ([MQTT-3.3.1-13]) and a live retained publish is true as well. See
+	// [MessageHandler].
 	Retain bool
 	// Dup is the PUBLISH duplicate-delivery flag (§3.3.1.1).
 	Dup bool

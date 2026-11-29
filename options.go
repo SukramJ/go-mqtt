@@ -111,7 +111,8 @@ func WithNoLocal() SubscribeOption {
 
 // WithRetainAsPublished sets the MQTT 5.0 Retain As Published option: the
 // broker keeps the original PUBLISH retain flag instead of clearing it
-// when forwarding to this subscription.
+// when forwarding to this subscription, so [Message.Retain] no longer
+// tells a retained replay from a live retained publish.
 func WithRetainAsPublished() SubscribeOption {
 	return func(o *subscribeOptions) { o.retainAsPublished = true }
 }
