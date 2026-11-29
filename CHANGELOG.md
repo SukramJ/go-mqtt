@@ -59,6 +59,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mqtt.tcp.handler_blocked` with the time the handler has run, instead
   of `mqtt.tcp.ping_timeout`.
 - `protocol.MatchTopic` no longer allocates.
+- `mqtt.tcp.server_disconnect` logs the broker's reason as
+  `reason_code=0x8E` instead of its name.
 - `ReasonError.Error()` quotes the broker's Reason String (control
   characters escaped) and cuts it at 256 bytes; `ReasonError.Reason`
   keeps it as received.

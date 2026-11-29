@@ -562,7 +562,12 @@ func (c *TCPClient) handleServerDisconnect(l *link, frame protocol.Frame) {
 	if dp, err := protocol.DecodeDisconnect(c.version, frame.Body); err == nil {
 		reason = dp.ReasonCode
 	}
-	c.logger.Warn("mqtt.tcp.server_disconnect", slog.String("reason", reason.String()))
+	// The code as a number, not its name: everything read off the
+	// connection is, to a static analyser, tainted by the password written
+	// to it during CONNECT, and a name looked up from the peer's byte keeps
+	// that taint (CodeQL go/clear-text-logging, MQ-P0-sup-20). The query
+	// stays on for the whole repository; this line does not need it off.
+	c.logger.Warn("mqtt.tcp.server_disconnect", slog.String("reason_code", fmt.Sprintf("0x%02X", byte(reason))))
 	// A broker DISCONNECT arriving while our own Disconnect is in flight is
 	// part of the graceful shutdown, not a drop to reconnect from.
 	c.teardownLink(l, l.graceful.Load())

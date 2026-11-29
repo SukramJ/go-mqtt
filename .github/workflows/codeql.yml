@@ -45,8 +45,6 @@ jobs:
           # is rejected for Go). autobuild runs the module's `go build` —
           # the same assumption the `build` CI job already relies on.
           build-mode: autobuild
-          # Query filters for reviewed false positives; see the file.
-          config-file: ./.github/codeql/codeql-config.yml
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
