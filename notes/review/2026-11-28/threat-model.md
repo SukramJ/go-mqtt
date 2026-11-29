@@ -4,8 +4,9 @@ Published with the phase 0 pull request. Eight rows were held while their
 fixes were open. Seven are published here unchanged, because their fixes
 merge with this pull request: the six marked "published" in the column
 "Hold" below and MQ-P0-leak-20 (held by decision 28 as the same defect as
-MQ-P0-leak-18). The eighth stays held until phase 2 has measured it and
-appears below only as held: MQ-P0-peer-21. Commit subjects, `CHANGELOG.md`
+MQ-P0-leak-18). The eighth, MQ-P0-peer-21, was held until phase 2 measured it; it is
+published with the phase 2 pull request, which fixes it as MQ-P2-peer-50
+(`phase-2-register.md`). Commit subjects, `CHANGELOG.md`
 and `MIGRATION.md` describe a held fix by its behaviour, never by the
 attack. Dispositions: `phase-0-register.md`.
 
@@ -74,8 +75,8 @@ What holds (each read at the pin, tests cited where they exist):
   `TestReadFrameRejectsOversizedBeforeAlloc` (`protocol/wire_test.go:181`).
   Remaining-length varint at most 4 bytes and minimal
   (`wire.go:207-232`).
-- **Strings.** Validated per §1.5.4 (`wire.go:388-393`; one row on this
-  surface is held: MQ-P0-peer-21); a wildcard in a PUBLISH topic is
+- **Strings.** Ill-formed UTF-8 and U+0000 are Malformed (`wire.go:388-393`,
+  [MQTT-1.5.4-1], [MQTT-1.5.4-2]); a wildcard in a PUBLISH topic is
   Malformed (`protocol/publish.go:118-120`). Disallowed code points
   (U+0001..U+001F, U+007F..U+009F, §1.5.4, lines 1052-1062) pass, which is
   the tolerant choice §5.4.9.3 remedy 2 recommends (line 7512): a publisher
@@ -132,7 +133,15 @@ What does not hold:
   0x95; a malformed remaining length is a Malformed Packet (0x81). Both
   leave through `readLoop`'s I/O-error branch (`pump.go:31-42`), which
   closes silently. **MQ-P0-peer-20.**
-- held: MQ-P0-peer-21
+- **A broker that forwards ill-formed UTF-8 in a property** (e.g. a User
+  Property or Content Type) makes this client close with 0x81, correctly
+  ([MQTT-1.5.4-1]); with QoS>0 on a resumed session or a retained message
+  the redelivery repeats the close — the "poison message" of §5.4.9.2
+  (line 7462) applied to ill-formed rather than disallowed strings.
+  Precondition: a broker that does not validate property strings itself;
+  not measured against Mosquitto 2 or EMQX 5.8 (I). **MQ-P0-peer-21.**
+  (Phase 2 measured it: EMQX 5.8 forwards such properties; the client's
+  close is a SHOULD (§4.13.1), not a MUST; fixed as MQ-P2-peer-50.)
 - **Unknown or unsolicited acknowledgements each write one warn line**
   (`pump.go:235`, `:291`, `:346`, `:367`, `:387`; `adapter_tcp.go:906`).
   M (`TestProbeUnknownPubrecLogFlood`): 20 000 four-byte PUBRECs (80 kB in)
@@ -292,8 +301,8 @@ Two error paths do carry peer or secret text:
   A negative `FlapWindow` turns damping off (documented, `:60-64`).
 - No redirect is followed (Surface 1). DISCONNECT from the broker is a
   lost connection (`pump.go:394-403`) and enters the same damping.
-- Holds; no finding beyond MQ-P0-bound-20, which uses this loop (and
-  held: MQ-P0-peer-21).
+- Holds; no finding beyond MQ-P0-bound-20 and -peer-21, which use this
+  loop.
 
 ## Surface 6 — supply chain, release, e2e harness (R5)
 
@@ -359,7 +368,7 @@ Analysis:
 | MQ-P0-data-23 | low | `pump.go:530-532` | A handler panic on hostile data crashes the consumer; no `recover` around the handler call | I | published |
 | MQ-P0-leak-20 | low | `adapter_tcp.go:380-383`; `lifecycle.go:444-448` | A `BrokerURL` that fails to parse returns, and `ConnectWithRetry` logs on every attempt, the URL including its userinfo password | M | no |
 | MQ-P0-tls-20 | low | `adapter_tcp.go:1233-1249` | A password sent over `tcp://` draws no warning; only an ignored `TLSConfig` does | I | no |
-| held: MQ-P0-peer-21 | — | — | — | — | held |
+| MQ-P0-peer-21 | low | `pump.go:120-132`; `wire.go:388-390` | A broker that forwards ill-formed UTF-8 in a property lets any publisher force 0x81 closes, repeating on redelivery or retain | I | published (phase 2) |
 | MQ-P0-sup-20 | low | GitHub code scanning alert #2; `pump.go:399` | An open high-severity CodeQL alert on `main`, the re-raised false positive of dismissed #1; it re-opens whenever the line moves | M | no |
 | MQ-P0-sup-21 | low | `release-on-tag.yml:3-6`; ruleset 28322319 | Release on any tag, ruleset only on `v*`, no check that the tag is on `main` | M | no |
 | MQ-P0-test-20 | low | `Makefile:145-154`; `e2e/gencert/main.go:17`, `:118` | e2e images by tag; anonymous brokers published on all interfaces; `server.key` forced 0644 against its documented 0600; root-owned passwd in the worktree | M | no |
@@ -378,7 +387,7 @@ Analysis:
 | MQ-P0-doc-20 | note | `README.md` (no section); no `SECURITY.md` | No security statement: trust model, plaintext `tcp://`, what a broker and a publisher can do, the handler contract against hostile data, reporting through private vulnerability reporting (enabled, M) | M | no |
 
 Counts: medium 1, low 12, note 13 (26). Held at the time: 8; published
-now: 7; still held: 1 (held: MQ-P0-peer-21).
+now: 7; the eighth (MQ-P0-peer-21) published with phase 2.
 
 ### Details, preconditions, fixes and standing guards
 
@@ -463,7 +472,19 @@ process) `mqtt.tcp.plaintext_credentials` when `Password != ""` on a
 non-TLS scheme, without the value; documented in the security section
 (doc-20). Guard: a log-capture test beside `TestTLSConfigIgnoredWarnsOnPlainScheme`.
 
-held: MQ-P0-peer-21
+**MQ-P0-peer-21 — low (held until phase 2).** Attack: R4 publishes a retained message with a
+User Property holding an ill-formed UTF-8 sequence; a non-validating broker
+forwards it; this client closes with 0x81 on each delivery. Fix: none in
+the codec (the close is mandated by [MQTT-1.5.4-1]); phase 2 X2 measures
+Mosquitto 2 and EMQX 5.8 in the e2e harness. If either forwards it, the
+owner decides between documenting the dependency on a validating broker
+and a tolerant mode that drops the offending PUBLISH (acknowledging QoS>0)
+instead of closing, which §5.4.9.3 remedy 2 describes for disallowed code
+points. Guard: an e2e test per broker publishing raw ill-formed UTF-8 in a
+User Property.
+Phase 2 outcome: EMQX 5.8 forwards it, Mosquitto 2 refuses it at the
+publisher; the close is a SHOULD for a client (§4.13.1), so the tolerant
+mode was taken (decisions 36, 37): MQ-P2-peer-50.
 
 **MQ-P0-sup-20 — low.** Fix: dismiss #2 with the #1 comment and stop the
 recurrence — log the DISCONNECT reason as `slog.Int("reason_code", …)`
