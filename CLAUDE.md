@@ -146,6 +146,10 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     Expiry, a ClientID to resume under) stored state replays in `Seq`
     order before new traffic, minus what the new CONNACK forbids;
     otherwise `applySession` resets the store, identifiers and quota.
+    When more is in flight than the new Receive Maximum, only that many
+    go out at once; the rest wait in `link.replayQueue` and the read
+    loop sends each as a permit comes back (`releasePermit`), before any
+    new Publish can take one.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
@@ -156,7 +160,7 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     fault). `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight
-    for replay.
+    for replay; `avail` never grows past the ceiling.
   - **Inbound topic aliases**: resolved per-connection
     (`link.aliases`) against `TCPConfig.TopicAliasMaximum`; an invalid
     alias closes the connection with reason `0x94` (outbound aliasing

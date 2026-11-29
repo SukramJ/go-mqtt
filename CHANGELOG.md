@@ -83,6 +83,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and logs `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a
   fresh quota. A wait during which the client's own read loop was held up
   (a slow handler) only returns `ErrAckTimeout`.
+- A resumed session whose new CONNACK lowers the Receive Maximum below
+  what is still in flight re-sends only that many messages at once and the
+  rest, in their original order and ahead of new traffic, as
+  acknowledgements come back; the send quota never grows past the
+  Receive Maximum.
+- A reconnect no longer replays a subscription whose own `Subscribe` is
+  still waiting for its SUBACK; it replays the acknowledged registration
+  that one replaced, if any.
 - Bytes that arrive on the connection count as liveness for the PINGRESP
   watchdog: a frame that takes longer than the watchdog window to arrive no
   longer ends the connection. A peer that stops sending still trips it.

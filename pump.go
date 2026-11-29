@@ -527,7 +527,7 @@ func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ac
 	}
 	_ = c.store.Delete(id, kind)
 	c.ids.ReleaseAt(id, l.idGen)
-	c.quota.releaseAt(l.quotaGen)
+	c.releasePermit(l)
 	if !c.signalWaiter(id, ackClassPublish, res) {
 		c.logger.Debug("mqtt.tcp.ack_replayed", slog.Uint64("packet_id", uint64(id)))
 	}
@@ -549,7 +549,7 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 			// accounting (see completeOutbound).
 			_ = c.store.Delete(id, StoredPublish)
 			c.ids.ReleaseAt(id, l.idGen)
-			c.quota.releaseAt(l.quotaGen)
+			c.releasePermit(l)
 			if !c.signalWaiter(id, ackClassPublish, ackResult{code: ack.ReasonCode, reason: reason}) {
 				c.logger.Debug("mqtt.tcp.pubrec_error_replayed", slog.Uint64("packet_id", uint64(id)))
 			}

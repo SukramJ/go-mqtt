@@ -345,6 +345,7 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 		c.restoreSubscription(filter, prev, replaced, token)
 		return SubscribeResult{}, err
 	}
+	c.confirmSubscription(filter, token)
 	return SubscribeResult{GrantedQoS: QoS(res.code), ReasonCode: res.code}, nil
 }
 

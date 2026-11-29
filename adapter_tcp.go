@@ -209,6 +209,14 @@ type subscription struct {
 	// a delivered PUBLISH to the subscription it arrived for instead of
 	// re-matching its topic against every filter -- see [dispatch].
 	subID uint32
+	// pending marks a registration whose SUBSCRIBE has not been
+	// acknowledged yet (registered early for the retained replay, see
+	// Subscribe). A reconnect does not replay it: the Subscribe in flight
+	// decides, and on failure rolls it back. prev is the acknowledged
+	// registration it replaced, if any; that one is what the broker holds
+	// and what a reconnect replays meanwhile.
+	pending bool
+	prev    *subscription
 }
 
 // ackResult is delivered to a Publish/Subscribe waiter when its
@@ -308,6 +316,12 @@ type link struct {
 
 	// peerNoise counts the repeatable peer events warnPeerNoise rate-limits.
 	peerNoise atomic.Uint64
+
+	// replayQueue holds the resumed-session entries not yet re-sent because
+	// the new Receive Maximum is lower than what is in flight. Filled by
+	// replaySession before the loops start, then owned by the read loop
+	// (releasePermit).
+	replayQueue []StoredMessage
 
 	// handlerSince is the UnixNano time the read loop entered a message
 	// handler, zero while none runs (see dispatchOn).
@@ -729,6 +743,12 @@ func connectAbortCause(ctx context.Context, err error) error {
 // on the wire, and they must keep counting against Receive Maximum until
 // their acks arrive (§4.9). On a reset session the store was just cleared,
 // so the in-flight count is zero and the quota starts at the full ceiling.
+//
+// When more is in flight than the new ceiling allows (a broker that
+// resumes the session with a lower Receive Maximum), only the first
+// ceiling entries go on the wire at once; the rest are queued in the quota
+// and re-sent one by one as permits come back ([MQTT-3.3.4-7]; the send
+// quota is not preserved across connections, §4.9).
 func (c *TCPClient) applySession(result ConnectResult) {
 	reset := c.cleanStart() || !result.SessionPresent
 	if reset {
@@ -739,8 +759,9 @@ func (c *TCPClient) applySession(result ConnectResult) {
 		// in flight and no permit has to be handed back for it.
 		c.dropUncarriable(result)
 	}
-	size := max(c.quotaSize(result)-c.inflightPermits(), 0)
-	c.quota.reset(size)
+	ceiling, inflight := c.quotaSize(result), c.inflightPermits()
+	onWire := min(inflight, ceiling)
+	c.quota.seed(ceiling, onWire, inflight-onWire)
 }
 
 // quotaSize is the number of concurrent in-flight outbound QoS>0 sends the
@@ -781,33 +802,70 @@ func (c *TCPClient) inflightPermits() int {
 // these have no waiter and are logged at debug by the read loop.
 //
 // What the new session cannot carry was dropped before (see
-// [TCPClient.dropUncarriable]).
+// [TCPClient.dropUncarriable]). Entries beyond the new Receive Maximum
+// (the quota's queued count, see [TCPClient.applySession]) are not written
+// here: they wait in l.replayQueue, in Seq order, for the read loop to
+// send each as a permit comes back ([TCPClient.releasePermit]).
 func (c *TCPClient) replaySession(l *link) {
 	msgs, err := c.store.All()
 	if err != nil {
 		c.logger.Warn("mqtt.tcp.replay_load", slog.String("err", err.Error()))
 		return
 	}
+	var outbound []StoredMessage
 	for _, m := range msgs {
-		switch m.Kind {
-		case StoredPublish:
-			if m.Publish == nil {
-				continue
-			}
-			p := *m.Publish
-			p.Dup = true
-			if err := c.writeFrame(l, p.Encode); err != nil {
-				c.logger.Warn("mqtt.tcp.replay_publish",
-					slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
-			}
-		case StoredPubrel:
-			ack := &protocol.AckPacket{Version: c.version, Type: protocol.Pubrel, PacketID: m.ID}
-			if err := c.writeFrame(l, ack.EncodeAck); err != nil {
-				c.logger.Warn("mqtt.tcp.replay_pubrel",
-					slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
-			}
-		case StoredInboundID:
-			// Receiver-side exactly-once state: nothing to retransmit.
+		if m.Kind == StoredPublish || m.Kind == StoredPubrel {
+			outbound = append(outbound, m)
+		}
+	}
+	queued := c.quota.queuedCount()
+	now := max(len(outbound)-queued, 0)
+	for _, m := range outbound[:now] {
+		c.replayOne(l, m)
+	}
+	l.replayQueue = outbound[now:]
+}
+
+// replayOne re-sends one stored outbound entry: an unacknowledged PUBLISH
+// with the DUP flag set, a PUBREL leg as it is.
+func (c *TCPClient) replayOne(l *link, m StoredMessage) {
+	switch m.Kind {
+	case StoredPublish:
+		if m.Publish == nil {
+			return
+		}
+		p := *m.Publish
+		p.Dup = true
+		if err := c.writeFrame(l, p.Encode); err != nil {
+			c.logger.Warn("mqtt.tcp.replay_publish",
+				slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
+		}
+	case StoredPubrel:
+		ack := &protocol.AckPacket{Version: c.version, Type: protocol.Pubrel, PacketID: m.ID}
+		if err := c.writeFrame(l, ack.EncodeAck); err != nil {
+			c.logger.Warn("mqtt.tcp.replay_pubrel",
+				slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
+		}
+	case StoredInboundID:
+		// Receiver-side exactly-once state: nothing to retransmit.
+	}
+}
+
+// releasePermit returns the send permit an outbound exchange on l held.
+// While resumed-session entries still wait for a permit, it passes to the
+// next of them, which is written here, on the read loop, before any new
+// Publish can take a permit. An entry no longer stored (completed in the
+// meantime) hands the permit on in turn.
+func (c *TCPClient) releasePermit(l *link) {
+	for c.quota.releaseAt(l.quotaGen) {
+		if len(l.replayQueue) == 0 {
+			return
+		}
+		m := l.replayQueue[0]
+		l.replayQueue = l.replayQueue[1:]
+		if c.storeContains(m.ID, m.Kind) {
+			c.replayOne(l, m)
+			return
 		}
 	}
 }
@@ -870,6 +928,15 @@ func (c *TCPClient) replaySubscriptions(l *link, res ConnectResult) {
 	c.subsMu.RUnlock()
 
 	for _, s := range subs {
+		if s.pending {
+			// Its own Subscribe is still in flight on the old link and
+			// decides; until then the broker holds what it replaced, if
+			// anything.
+			if s.prev == nil {
+				continue
+			}
+			s = *s.prev
+		}
 		if err := subscribeUnsupported(res, s.filter, s.subID); err != nil {
 			c.logger.Warn("mqtt.tcp.resubscribe_unsupported", slog.String("filter", s.filter), slog.String("err", err.Error()))
 			c.reportResubscribeError(s.filter, err)
@@ -1171,16 +1238,37 @@ func (c *TCPClient) addSubscription(
 		if c.subs[i].filter != filter {
 			continue
 		}
-		c.subs[i].options = options
-		c.subs[i].handler = handler
-		c.subs[i].token = token
-		c.subs[i].subID = subID
+		prev := c.subs[i].prev
+		if !c.subs[i].pending {
+			acked := c.subs[i]
+			prev = &acked
+		}
+		c.subs[i] = subscription{
+			filter: filter, handler: handler, options: options, token: token, subID: subID,
+			pending: true, prev: prev,
+		}
 		return token
 	}
 	c.subs = append(c.subs, subscription{
 		filter: filter, handler: handler, options: options, token: token, subID: subID,
+		pending: true,
 	})
 	return token
+}
+
+// confirmSubscription marks the registration made under token as
+// acknowledged by the broker, unless a later Subscribe for the filter has
+// replaced it meanwhile.
+func (c *TCPClient) confirmSubscription(filter string, token uint64) {
+	c.subsMu.Lock()
+	defer c.subsMu.Unlock()
+	for i := range c.subs {
+		if c.subs[i].filter == filter && c.subs[i].token == token {
+			c.subs[i].pending = false
+			c.subs[i].prev = nil
+			return
+		}
+	}
 }
 
 // snapshotSubscription returns the current registration for filter, if
@@ -1219,10 +1307,7 @@ func (c *TCPClient) restoreSubscription(filter string, prev subscription, existe
 		return
 	}
 	if existed {
-		c.subs[idx].options = prev.options
-		c.subs[idx].handler = prev.handler
-		c.subs[idx].token = prev.token
-		c.subs[idx].subID = prev.subID
+		c.subs[idx] = prev
 		return
 	}
 	c.subs = append(c.subs[:idx], c.subs[idx+1:]...)
