@@ -171,7 +171,9 @@ var unsubackReasonV50 = map[byte]bool{
 // must be one the version defines (see [subackReasonV311] /
 // [subackReasonV50]). Any truncation, illegal property, out-of-range reason
 // code or empty payload yields an error wrapping [ErrMalformedPacket];
-// decoding never panics.
+// decoding never panics. An unsupported version yields
+// [ErrProtocolViolation] once a non-zero packet identifier has been read
+// (a body too short for one, or a zero one, fails as malformed first).
 func DecodeSuback(v Version, body []byte) (*SubackPacket, error) {
 	p := &SubackPacket{}
 	c := newCursor(body)
@@ -284,7 +286,9 @@ type UnsubackPacket struct {
 // [unsubackReasonV50]). Any truncation, trailing byte, illegal property,
 // zero packet identifier ([MQTT-2.2.1-3]), out-of-range reason code or
 // empty [V50] payload yields an error wrapping [ErrMalformedPacket];
-// decoding never panics.
+// decoding never panics. An unsupported version yields
+// [ErrProtocolViolation] once a non-zero packet identifier has been read
+// (a body too short for one, or a zero one, fails as malformed first).
 func DecodeUnsuback(v Version, body []byte) (*UnsubackPacket, error) {
 	p := &UnsubackPacket{}
 	c := newCursor(body)
