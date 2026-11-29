@@ -229,8 +229,9 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 	default:
 		// CONNECT/CONNACK/SUBSCRIBE/UNSUBSCRIBE/PINGREQ are client→server
 		// only, and a CONNACK is additionally forbidden after the first one
-		// ([MQTT-3.2.0-1]). Receiving any of them is a §4.13 Protocol Error,
-		// not a frame to log and read past: the peer's state machine is
+		// (5.0 [MQTT-3.2.0-2]; 3.1.1 has no numbered statement). Receiving
+		// any of them is a Protocol Error (5.0 §4.13; 3.1.1 §4.8,
+		// [MQTT-4.8.0-1]), not a frame to log and read past: the peer's state machine is
 		// desynchronised from ours, so every subsequent frame it sends is
 		// suspect. Tear the connection down with 0x82 like every other
 		// protocol violation in this file. (Reserved/unknown packet types
