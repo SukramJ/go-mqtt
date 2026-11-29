@@ -300,8 +300,8 @@ reconnection is the `Lifecycle`'s own business and `ConnectWithRetry` returns.
 make test          # race-detector unit + integration tests (mock broker), no network
 make test-cover     # tests + coverage report
 make cover-check    # per-package coverage gate (COVER_MIN=90 by default)
-make fuzz-smoke     # 10s per protocol Fuzz target — cheap CI regression net
-make fuzz           # FUZZTIME per target (default 5m) — longer local/CI fuzz run
+make fuzz-smoke     # 10s per in-process Fuzz target of every package — cheap CI regression net
+make fuzz           # FUZZTIME per Fuzz target of every package (default 5m) — longer local run
 make check          # vet + fmt-check + lint + test — the pre-commit/pre-push gate
 ```
 
