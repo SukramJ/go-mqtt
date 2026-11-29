@@ -1,5 +1,13 @@
 name: Dependabot auto-merge
 
+# Auto-merge for a Dependabot patch or minor update, once the required checks
+# pass (decision 9 of the 2026-11-28 library review): Go modules outside the
+# family and GitHub Actions. Never for a major update, never for a module
+# under thingfabric.dev/ or sukramj.dev/ (go-ha-catalog stays in v0.x, so a
+# release that drops a constant arrives as a minor bump; see openccu-loom
+# ADR 0070), never for a grouped update that contains one. Everything else
+# waits for the owner's review.
+
 # yamllint disable-line rule:truthy
 on: pull_request_target
 
@@ -9,15 +17,31 @@ permissions:
 
 jobs:
   auto-merge:
-    if: github.actor == 'dependabot[bot]'
+    # The pull request's author, not whoever triggered the event;
+    # fetch-metadata checks the commits as well.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Fetch Dependabot metadata
         id: meta
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98
-      - name: Enable auto-merge for non-major updates
-        if: steps.meta.outputs.update-type != 'version-update:semver-major'
-        run: gh pr merge --auto --squash "$PR_URL"
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: Enable auto-merge for a patch or minor update outside the family
+        if: >-
+          (steps.meta.outputs.package-ecosystem == 'go_modules' ||
+           steps.meta.outputs.package-ecosystem == 'github_actions') &&
+          (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+           steps.meta.outputs.update-type == 'version-update:semver-minor')
+        run: |
+          case "$NAMES" in
+          *thingfabric.dev/* | *sukramj.dev/* | *go-ha-catalog* | *go-mqtt* | *go-hamqtt* | *go-hamapping* | *go-modbus*)
+            echo "family module in this update ($NAMES): no auto-merge"
+            exit 0
+            ;;
+          esac
+          gh pr merge --auto --squash "$PR_URL"
         env:
+          NAMES: ${{ steps.meta.outputs.dependency-names }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
