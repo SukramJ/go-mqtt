@@ -63,7 +63,7 @@ session.go               SessionStore interface + memStore, idAllocator (packet-
 lifecycle.go             Lifecycle + ConnectionNotifier — reconnect loop, event-driven via a Connector's ConnectionLost(), exponential backoff + jitter; Starter/RetryConfig/ConnectWithRetry
 tls_config.go            NewClientTLSConfig / NewClientTLSConfigWithCA — safe tls.Config construction (mandatory ServerName, optional PEM CA bundle)
 breaker.go               Breaker: circuit-breaking Publisher decorator (epoch-guarded state machine, ErrCircuitOpen fail-fast)
-test_mock_broker.go      in-package (non-_test.go) scripted multi-connection mock broker (v3.1.1 + v5), fault injection knobs
+mock_broker_test.go      in-package (_test.go) scripted multi-connection mock broker (v3.1.1 + v5), fault injection knobs
 protocol/                package protocol: dual-version (v3.1.1 + v5) MQTT wire codec
 protocol/doc.go          package-level doc comment; precise feature coverage + deliberate omissions
 protocol/version.go      Version (V311/V50) type
@@ -273,8 +273,8 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   PUBLISH/property round-trips and topic matching; seed corpora are
   committed under `protocol/testdata/fuzz/`.
 - **Root package** tests spin up an in-process scripted mock broker:
-  `test_mock_broker.go` (compiled into the package, not `_test.go`, so
-  it's usable from every `_test.go` file without visibility issues) is
+  `mock_broker_test.go` (a `_test.go` file, so neither it nor `testing`
+  is compiled into the library) is
   a multi-connection, dual-version (v3.1.1/v5) mock supporting, among
   other knobs: `RejectNextConnect` (non-zero CONNACK reason),
   `SetSessionPresent`/`SetConnackProperties` (resumption + negotiated

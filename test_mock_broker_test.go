@@ -3,7 +3,7 @@
 
 package mqtt
 
-// Self-test for mockBroker (test_mock_broker.go): it drives the broker
+// Self-test for mockBroker (mock_broker_test.go): it drives the broker
 // directly over a raw TCP connection, playing the client role by hand
 // with the protocol package's own encoders/decoders, so it exercises
 // every scripting knob without depending on TCPClient (not written yet).

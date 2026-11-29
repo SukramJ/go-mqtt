@@ -527,9 +527,8 @@ func TestInboundReceiveMaximumIgnoresCarriedOverRecords(t *testing.T) {
 // MQ-P0-err-09: the standing guard for the error contract. Every error
 // the module builds with fmt.Errorf wraps something with %w, so a caller
 // can match it with errors.Is or errors.As instead of reading its text,
-// and every errors.New is a package-level sentinel. test_mock_broker.go
-// is test infrastructure compiled into the package; its place is phase 3's
-// question (notes/review/2026-11-28/README.md), so it is skipped here.
+// and every errors.New is a package-level sentinel. Test files (the mock
+// broker among them, mock_broker_test.go) are not checked.
 func TestEveryErrorfWrapsASentinel(t *testing.T) {
 	var files []string
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
@@ -542,7 +541,7 @@ func TestEveryErrorfWrapsASentinel(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") && path != "test_mock_broker.go" {
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 			files = append(files, path)
 		}
 		return nil

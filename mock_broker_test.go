@@ -11,10 +11,10 @@ package mqtt
 // answers with scriptable, canned responses. It understands both MQTT
 // 3.1.1 and MQTT 5.0 on the wire.
 //
-// It is kept in a non-"_test.go" file (like its predecessor) so it is
-// reachable from every test file in the package without visibility
-// tricks, while remaining entirely unexported so nothing here is part of
-// the module's public API.
+// It lives in a "_test.go" file so that neither it nor the "testing"
+// package is compiled into the library (TestLibraryDoesNotImportTesting
+// guards that); every test file of this package is "package mqtt" and
+// reaches it directly.
 //
 // All accept/reply plumbing is goroutine-safe: the accept loop, the
 // per-connection read loop and every Inject*/scripting call may run
