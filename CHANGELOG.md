@@ -219,6 +219,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   packet identifier and the send permit are freed, and one read from a
   connection that is being torn down no longer completes the exchange a
   resumed session has just resent (it stays in flight there).
+- A `Subscribe` or `Unsubscribe` whose ctx or `AckTimeout` ends before the
+  SUBACK/UNSUBACK keeps its packet identifier until the acknowledgement
+  arrives or the connection ends ([MQTT-2.2.1-3]); the late
+  acknowledgement is logged at debug as `mqtt.tcp.late_ack` instead of
+  resolving another request that reused the identifier.
 
 ## [1.8.0] - 2026-11-26
 

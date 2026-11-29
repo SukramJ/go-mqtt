@@ -255,9 +255,18 @@ func (a ackClass) String() string {
 
 // waiter is one registered acknowledgement waiter: the buffered result
 // channel and the acknowledgement class that may legitimately resolve it.
+//
+// An abandoned waiter belongs to a SUBSCRIBE or UNSUBSCRIBE whose caller
+// gave up (ctx or AckTimeout) before the acknowledgement: it stays
+// registered with no one reading ch, only to hold its packet identifier
+// (acquired under generation gen) until the acknowledgement arrives or the
+// connection ends — the identifier is not reusable before that
+// ([MQTT-2.2.1-3]). See [TCPClient.abandonWaiter].
 type waiter struct {
-	ch   chan ackResult
-	want ackClass
+	ch        chan ackResult
+	want      ackClass
+	abandoned bool
+	gen       uint64
 }
 
 // link is the mutable per-connection state. Every field is owned by one
@@ -1328,6 +1337,14 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 	if !ok {
 		return false
 	}
+	if w.want == got && w.abandoned {
+		// The late acknowledgement of a request whose caller gave up: the
+		// identifier it held is free from now on.
+		c.ids.ReleaseAt(id, w.gen)
+		c.logger.Debug("mqtt.tcp.late_ack",
+			slog.Uint64("packet_id", uint64(id)), slog.String("kind", got.String()))
+		return true
+	}
 	if w.want != got {
 		c.logger.Warn("mqtt.tcp.ack_class_mismatch",
 			slog.Uint64("packet_id", uint64(id)),
@@ -1344,9 +1361,18 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 // failAllWaiters resolves every outstanding waiter with [ErrConnectionLost]
 // and clears the table. Called from teardownLink so no Publish/Subscribe
 // parks forever on a dead socket.
+//
+// The identifiers of abandoned waiters are freed here (generation-checked):
+// an acknowledgement cannot arrive for them any more.
 func (c *TCPClient) failAllWaiters() {
+	var abandoned []waiter
+	var abandonedIDs []uint16
 	c.waitersMu.Lock()
 	for id, w := range c.waiters {
+		if w.abandoned {
+			abandoned = append(abandoned, w)
+			abandonedIDs = append(abandonedIDs, id)
+		}
 		select {
 		case w.ch <- ackResult{err: ErrConnectionLost}:
 		default:
@@ -1354,6 +1380,28 @@ func (c *TCPClient) failAllWaiters() {
 		delete(c.waiters, id)
 	}
 	c.waitersMu.Unlock()
+	for i, w := range abandoned {
+		c.ids.ReleaseAt(abandonedIDs[i], w.gen)
+	}
+}
+
+// abandonWaiter is the give-up path of a SUBSCRIBE/UNSUBSCRIBE caller (ctx
+// or AckTimeout) whose identifier id was acquired under generation gen.
+// While its waiter is still registered, the waiter is marked abandoned and
+// keeps the identifier until the acknowledgement or the connection's end
+// frees it (see [waiter]). When it is gone — the acknowledgement or a
+// teardown resolved it meanwhile — the identifier is freed here.
+func (c *TCPClient) abandonWaiter(id uint16, ch chan ackResult, gen uint64) {
+	c.waitersMu.Lock()
+	if w, ok := c.waiters[id]; ok && w.ch == ch {
+		w.abandoned = true
+		w.gen = gen
+		c.waiters[id] = w
+		c.waitersMu.Unlock()
+		return
+	}
+	c.waitersMu.Unlock()
+	c.ids.ReleaseAt(id, gen)
 }
 
 // addSubscription registers or replaces (in place, preserving order) the

@@ -627,3 +627,59 @@ func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
 		t.Fatalf("free permits %d + in flight %d = %d, want Receive Maximum %d", avail, c.inflightPermits(), got, rm)
 	}
 }
+
+// r7IDsInUse counts the identifiers the allocator holds.
+func r7IDsInUse(c *TCPClient) int {
+	c.ids.mu.Lock()
+	defer c.ids.mu.Unlock()
+	n := 0
+	for _, w := range c.ids.used {
+		for ; w != 0; w &= w - 1 {
+			n++
+		}
+	}
+	return n
+}
+
+// TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck (MQ-P2-sess-110):
+// an UNSUBSCRIBE whose caller gave up (ctx or AckTimeout) keeps its packet
+// identifier until the UNSUBACK arrives or the connection ends; reused
+// earlier, a late UNSUBACK would resolve another request that holds it
+// ([MQTT-2.2.1-3]).
+func TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck(t *testing.T) {
+	for _, end := range []string{"late UNSUBACK", "connection lost"} {
+		t.Run(end, func(t *testing.T) {
+			b := newMockBroker(t)
+			c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-unsub-id"))
+			mustConnect(t, c)
+			defer func() { _ = c.Disconnect(context.Background()) }()
+			b.DropNextUnsuback(1)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			defer cancel()
+			if err := c.Unsubscribe(ctx, "cmd/#"); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Unsubscribe err = %v, want context.DeadlineExceeded", err)
+			}
+			if n := r7IDsInUse(c); n != 1 {
+				t.Fatalf("%d identifiers held after the caller gave up, want 1: the UNSUBSCRIBE is still unanswered", n)
+			}
+			id := uint16(0)
+			for i := 1; i < packetIDSpace; i++ {
+				if r7IDInUse(c, uint16(i)) {
+					id = uint16(i)
+					break
+				}
+			}
+			switch end {
+			case "late UNSUBACK":
+				if err := b.InjectRawFrame([]byte{0xB0, 0x04, byte(id >> 8), byte(id), 0x00, 0x00}); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				b.InjectTCPReset()
+			}
+			if !lcPoll(2*time.Second, func() bool { return r7IDsInUse(c) == 0 }) {
+				t.Fatalf("identifier %d still held after the %s; want it freed", id, end)
+			}
+		})
+	}
+}
