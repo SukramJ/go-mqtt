@@ -530,8 +530,8 @@ func (c *TCPClient) completeOutbound(l *link, id uint16, kind StoredKind, res ac
 // closes l.stop under the same lock. A teardown therefore either waits for
 // a settle in progress, or the settle sees the link stopping and leaves the
 // exchange alone (live = false) — it never lands after the reconnect that
-// teardown permits. A store call can block (a persistent [SessionStore] is
-// an explicitly supported extension point), and a read loop held there
+// teardown permits. A store call can block (the [SessionStore] interface
+// leaves room for a persistent store), and a read loop held there
 // across a teardown and a resumed reconnect would otherwise delete the
 // entry the new session has just replayed and free its identifier, whose
 // generation a resumed session keeps. The identifier and permit releases

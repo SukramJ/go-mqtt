@@ -68,6 +68,11 @@ type StoredMessage struct {
 // session (CONNACK Session Present = 1). Implementations MUST be safe for
 // concurrent use: the read loop, the keep-alive loop and application
 // Publish calls all touch the store from different goroutines.
+//
+// A TCPClient uses its own in-memory store; no configuration accepts
+// another yet. The methods must return promptly: the read loop calls them
+// while it holds the lock a teardown takes, so a slow store delays
+// Disconnect and every reconnect.
 type SessionStore interface {
 	// Save inserts or replaces the entry keyed by (m.ID, m.Kind). The
 	// store owns the sequence number: a new key is assigned the next
