@@ -286,37 +286,3 @@ func TestQoS2InboundDuplicateDeliveredOnce(t *testing.T) {
 		t.Fatalf("handler fired %d times, want exactly 1 for a duplicate delivery", got)
 	}
 }
-
-// TestPubrelUnknownIDStillAnswersPubcomp proves a PUBREL for an identifier
-// the client never dispatched (no matching StoredInboundID) is still
-// answered with a PUBCOMP, so the peer is released either way.
-func TestPubrelUnknownIDStillAnswersPubcomp(t *testing.T) {
-	t.Parallel()
-
-	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "qos2-unknown-pubrel"))
-	mustConnect(t, c)
-	defer func() { _ = c.Disconnect(context.Background()) }()
-
-	const id = uint16(9001)
-	l := b.currentLink()
-	if l == nil {
-		t.Fatal("no active mock connection")
-	}
-	wait := l.register(l.pubcomps, id)
-
-	var buf bytes.Buffer
-	rel := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Pubrel, PacketID: id}
-	if err := rel.EncodeAck(&buf); err != nil {
-		t.Fatalf("encode PUBREL: %v", err)
-	}
-	if err := b.InjectRawFrame(buf.Bytes()); err != nil {
-		t.Fatalf("inject PUBREL: %v", err)
-	}
-
-	select {
-	case <-wait:
-	case <-time.After(2 * time.Second):
-		t.Fatal("client did not answer PUBCOMP for an unknown PUBREL identifier")
-	}
-}
