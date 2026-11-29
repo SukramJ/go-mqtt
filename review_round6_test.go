@@ -24,7 +24,10 @@ import (
 // TestSendPermitWaitIsBoundedAndRecovers (MQ-P1-bound-105): a QoS 1
 // Publish waits for a send permit at most AckTimeout and returns
 // [ErrAckTimeout]; when no permit came back during the wait, the client
-// closes the connection so the reconnect re-seeds the quota.
+// closes the connection so the reconnect re-seeds the quota. Since
+// decision 38 (MQ-P2-peer-03) that needs the read loop to have read during
+// the wait; the PINGRESPs supply the bytes, as they do at the defaults
+// (ping interval below AckTimeout).
 func TestSendPermitWaitIsBoundedAndRecovers(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
@@ -32,6 +35,7 @@ func TestSendPermitWaitIsBoundedAndRecovers(t *testing.T) {
 	cfg := newIntegrationConfig(b.URL(), "p1-quota")
 	cfg.AckTimeout = 150 * time.Millisecond
 	c := NewTCPClient(cfg)
+	c.pingInterval = 40 * time.Millisecond
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 

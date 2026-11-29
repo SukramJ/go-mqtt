@@ -313,6 +313,12 @@ type link struct {
 	// handler, zero while none runs (see dispatchOn).
 	handlerSince atomic.Int64
 
+	// readBytes counts the bytes read from conn (see progressReader); nil
+	// on a link a test builds by hand. Bytes arriving are liveness for the
+	// PINGRESP watchdog and the sign that the read loop is reading for the
+	// send-quota stall rule.
+	readBytes *atomic.Uint64
+
 	// inboundQoS2 holds the inbound QoS 2 identifiers that began on this
 	// link and await their PUBREL: the per-connection count the Receive
 	// Maximum bounds. Read loop only.
@@ -565,7 +571,8 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		return fmt.Errorf("mqtt/tcp: send connect: %w", connectAbortCause(dialCtx, err))
 	}
 
-	br := bufio.NewReader(conn)
+	readBytes := new(atomic.Uint64)
+	br := bufio.NewReader(progressReader{r: conn, n: readBytes})
 	frame, err := protocol.ReadFrame(br, c.inboundMax)
 	if err != nil {
 		_ = conn.Close()
@@ -625,6 +632,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		outboundMax:  result.MaximumPacketSize,
 		inboundMax:   c.inboundMax,
 		pingInterval: c.effectivePingInterval(result),
+		readBytes:    readBytes,
 	}
 
 	c.applySession(result)

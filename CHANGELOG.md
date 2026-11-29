@@ -77,10 +77,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dropped, now with `mqtt.tcp.unknown_subscription_id_dropped`.
 - A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
   Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
-  returns `ErrAckTimeout`. When no permit came back during the whole wait,
-  the client closes the connection (MQTT 5.0: DISCONNECT 0x80) and logs
-  `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a fresh
-  quota.
+  returns `ErrAckTimeout`. When no permit came back during the whole wait
+  although data from the broker was read meanwhile, and no message handler
+  is running, the client closes the connection (MQTT 5.0: DISCONNECT 0x80)
+  and logs `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a
+  fresh quota. A wait during which the client's own read loop was held up
+  (a slow handler) only returns `ErrAckTimeout`.
+- Bytes that arrive on the connection count as liveness for the PINGRESP
+  watchdog: a frame that takes longer than the watchdog window to arrive no
+  longer ends the connection. A peer that stops sending still trips it.
 - `Breaker` no longer counts `ErrNotConnected`: a publish refused while
   the link is down neither opens the circuit nor fails a probe, so the
   first publishes after a reconnect are not refused with

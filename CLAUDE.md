@@ -151,7 +151,9 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
     (v3.1.1). A Publish waits for a permit at most `AckTimeout`
     (`acquireWithin`); a wait in which no permit came back closes the
-    connection. `acquire` is ctx-cancellable; `fail()` unblocks every
+    connection, but only when the read loop read data during the wait and
+    no handler is running (a blocked read loop is not the broker's
+    fault). `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight
     for replay.
@@ -162,7 +164,9 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   - **PINGRESP watchdog** in `keepAliveLoop` (`pump.go`) detects
     half-open sockets: `pingTimeoutThreshold = 2` consecutive
     unanswered PINGREQs before declaring the connection lost — rides
-    out one delayed/dropped PINGRESP without a spurious reconnect. A
+    out one delayed/dropped PINGRESP without a spurious reconnect. Bytes
+    read since the last tick (`progressReader`) reset the count too: a
+    large frame on a slow link holds the PINGRESPs behind it. A
     broker `Server Keep Alive` override reschedules the ping interval
     (spec MUST) even below the client's 30s floor.
   - **Dispatch** (`pump.go`): delivers to **every** matching

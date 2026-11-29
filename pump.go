@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"sukramj.dev/go-mqtt/protocol"
@@ -862,6 +863,29 @@ func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 	h(msg)
 }
 
+// progressReader counts the bytes read through it into n.
+type progressReader struct {
+	r io.Reader
+	n *atomic.Uint64
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.n.Add(uint64(n))
+	}
+	return n, err
+}
+
+// readProgress reports the bytes read from the link's connection so far
+// (zero on a link without a counter).
+func (l *link) readProgress() uint64 {
+	if l.readBytes == nil {
+		return 0
+	}
+	return l.readBytes.Load()
+}
+
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at
 // line rate — an acknowledgement for an identifier the client has no
 // exchange for, a dropped oversized message — without letting the peer
@@ -923,6 +947,14 @@ func toMessage(p *protocol.PublishPacket) *Message {
 // [TCPClient.effectivePingInterval]. The loop is still started and simply
 // parks until teardown, so the link's wait-group accounting is the same on
 // every connection; with no PINGREQ ever sent the watchdog below is inert.
+//
+// Bytes that arrived since the previous tick are liveness too: while one
+// frame is on the wire the broker's PINGRESPs queue behind it (nothing is
+// interleaved inside a frame), so a frame that takes longer than the
+// watchdog window to arrive would otherwise end a connection over which
+// data is flowing. A peer that stops sending mid-frame still trips the
+// watchdog, and so does a blocked handler (the read loop then reads
+// nothing).
 func (c *TCPClient) keepAliveLoop(l *link) {
 	defer l.wg.Done()
 	if l.pingInterval <= 0 {
@@ -931,11 +963,16 @@ func (c *TCPClient) keepAliveLoop(l *link) {
 	}
 	ticker := time.NewTicker(l.pingInterval)
 	defer ticker.Stop()
+	lastRead := l.readProgress()
 	for {
 		select {
 		case <-l.stop:
 			return
 		case <-ticker.C:
+			if n := l.readProgress(); n != lastRead {
+				lastRead = n
+				l.outstandingPings.Store(0)
+			}
 			if l.outstandingPings.Load() >= pingTimeoutThreshold {
 				// While a handler runs, the read loop cannot read the
 				// PINGRESPs; say so rather than blame the network.
