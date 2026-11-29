@@ -1789,8 +1789,9 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 // effectivePingInterval is the interval between PINGREQs, or zero when the
 // keep-alive mechanism is off.
 //
-// A broker Server Keep Alive wins even below the client floor (spec
-// §3.2.2.3.15 MUST). A Server Keep Alive of exactly 0 is not "absent": per
+// A broker Server Keep Alive wins even below the client floor (MQTT 5.0
+// §3.2.2.3.14, [MQTT-3.2.2-21]: the client MUST use the Server Keep
+// Alive). A Server Keep Alive of exactly 0 is not "absent": per
 // §3.1.2.10 a zero keep-alive turns the mechanism off entirely, so the
 // client must stop pinging — hence the [ConnectResult.ServerKeepAliveSet]
 // check, and hence that case outranks even the package-test override
