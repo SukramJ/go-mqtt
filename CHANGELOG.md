@@ -244,10 +244,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   link, as a write past `AckTimeout` did, and its error wraps the ctx's).
   A `Disconnect` whose ctx has already ended still sends its DISCONNECT
   within `AckTimeout`.
-- `Connect` replays a resumed session within its ctx and `DialTimeout`;
-  when they end during the replay it fails with the ctx's error and keeps
-  the stored state for the next connect. Before, each replayed frame could
-  take up to `AckTimeout`.
+- `Connect` replays a resumed session within its ctx (each frame still
+  within `AckTimeout`); when the ctx ends during the replay it fails with
+  the ctx's error and keeps the stored state for the next connect. Before,
+  the ctx did not cut a replayed frame short.
 - `Disconnect` (and so `Lifecycle.Stop`) waits, bounded by its ctx, for
   the loops of every earlier connection too, not only the current one: a
   second concurrent `Disconnect`, or one after a drop, no longer returns

@@ -83,17 +83,14 @@ type r7BufConn struct {
 
 func (c *r7BufConn) Read(p []byte) (int, error) { return c.br.Read(p) }
 
-var (
-	r7Connack311 = []byte{0x20, 0x02, 0x00, 0x00}
-	r7Connack50  = []byte{0x20, 0x03, 0x00, 0x00, 0x00}
-)
+var r7Connack311 = []byte{0x20, 0x02, 0x00, 0x00}
 
 // r7Trickle sends one PUBLISH QoS 1 (id 7) of remaining length total with
 // its body trickled in chunk-sized pieces every gap, as a broker on a slow
 // link delivers a large message. PINGREQs arriving meanwhile are answered
 // after the frame, as a real broker must (no interleaving inside a frame).
 // It returns the identifiers of the PUBACKs the client sent.
-func r7Trickle(t *testing.T, conn net.Conn, topic string, payload int, chunk int, gap time.Duration) (pubacks <-chan uint16, done <-chan struct{}) {
+func r7Trickle(t *testing.T, conn net.Conn, topic string, payload, chunk int, gap time.Duration) (pubacks <-chan uint16, done <-chan struct{}) {
 	t.Helper()
 	var mu sync.Mutex
 	midFrame := false

@@ -328,7 +328,7 @@ func TestConnectHonoursCtxDuringReplay(t *testing.T) {
 	cfg := newIntegrationConfig(r.url(), "r7-replay")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 300
-	cfg.AckTimeout = 3 * time.Second
+	cfg.AckTimeout = 5 * time.Second
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
 	conn := <-connCh
@@ -360,8 +360,8 @@ func TestConnectHonoursCtxDuringReplay(t *testing.T) {
 	if conn := <-connCh; conn != nil {
 		defer func() { _ = conn.Close() }()
 	}
-	if d > 1500*time.Millisecond {
-		t.Fatalf("Connect with a 200ms ctx took %v (err %v, AckTimeout 3s) replaying to a broker that stopped reading; want it bounded by ctx",
+	if d > 3*time.Second {
+		t.Fatalf("Connect with a 200ms ctx took %v (err %v, AckTimeout 5s) replaying to a broker that stopped reading; want it bounded by ctx",
 			d.Round(time.Millisecond), err)
 	}
 	if err == nil || c.IsConnected() {
@@ -466,7 +466,7 @@ func TestSecondDisconnectWaitsForTheLoops(t *testing.T) {
 // r7Outbound books one outbound QoS 1 exchange on c the way publishAcked
 // does — a send permit, an identifier, a waiter and the stored PUBLISH —
 // and returns the identifier and the waiter's channel.
-func r7Outbound(t *testing.T, c *TCPClient) (uint16, chan ackResult) {
+func r7Outbound(t *testing.T, c *TCPClient) (id uint16, ch chan ackResult) {
 	t.Helper()
 	if _, err := c.quota.acquire(context.Background()); err != nil {
 		t.Fatal(err)
@@ -475,7 +475,7 @@ func r7Outbound(t *testing.T, c *TCPClient) (uint16, chan ackResult) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch := c.registerWaiter(id, ackClassPublish)
+	ch = c.registerWaiter(id, ackClassPublish)
 	pub := &protocol.PublishPacket{Version: c.version, Topic: "t", QoS: 1, PacketID: id}
 	if err := c.store.Save(StoredMessage{ID: id, Kind: StoredPublish, Publish: pub}); err != nil {
 		t.Fatal(err)
@@ -633,7 +633,7 @@ func r7IDsInUse(c *TCPClient) int {
 	c.ids.mu.Lock()
 	defer c.ids.mu.Unlock()
 	n := 0
-	for _, w := range c.ids.used {
+	for _, w := range &c.ids.used {
 		for ; w != 0; w &= w - 1 {
 			n++
 		}

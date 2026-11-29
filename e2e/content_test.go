@@ -90,10 +90,9 @@ func (r *rawV5) close() {
 }
 
 // TestE2EPublishContentRefusedKeepsTheSubscriber (MQ-P2-peer-50): a
-// retained message whose User Property a broker forwarded although it is
-// not well-formed UTF-8 is refused by an MQTT 5.0 subscriber on its own;
+// retained message with a User Property that is not well-formed UTF-8, if
+// the broker forwards it, is refused by an MQTT 5.0 subscriber on its own;
 // the subscriber stays connected and the next message is delivered.
-// Measured against EMQX 5.8, which forwards such properties.
 func TestE2EPublishContentRefusedKeepsTheSubscriber(t *testing.T) {
 	broker := brokerURL(t, envEMQX)
 	addr := brokerHostPort(t, broker)

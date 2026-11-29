@@ -106,9 +106,10 @@ type TCPConfig struct {
 	// floor are raised to it. A broker Server Keep Alive overrides the ping
 	// schedule even below the floor.
 	KeepAlive time.Duration
-	// DialTimeout bounds the dial, the CONNECT/CONNACK round-trip and the
-	// replay of a resumed session (default 10s; zero or negative selects
-	// the default).
+	// DialTimeout bounds the dial and the CONNECT/CONNACK round-trip
+	// (default 10s; zero or negative selects the default). The replay of a
+	// resumed session is bounded by Connect's ctx and, per frame, by
+	// AckTimeout.
 	DialTimeout time.Duration
 	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
 	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
@@ -701,17 +702,18 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// check the instant the pointer is stored. Until then it keeps failing
 	// fast with ErrNotConnected, per the documented contract.
 	//
-	// The replay writes are bounded by dialCtx — the caller's ctx and the
-	// DialTimeout budget — like the rest of the connect: a broker that
-	// stopped reading cannot hold Connect for AckTimeout per frame.
-	c.replaySession(dialCtx, l)
-	c.replaySubscriptions(dialCtx, l, result)
-	if dialCtx.Err() != nil {
+	// The replay writes are bounded by the caller's ctx (and each by
+	// AckTimeout), not by DialTimeout: a large resumed backlog on a slow
+	// link may take longer than the dial budget, and cutting it there would
+	// fail every connect attempt the same way.
+	c.replaySession(ctx, l)
+	c.replaySubscriptions(ctx, l, result)
+	if ctx.Err() != nil {
 		// The ctx ended during the replay: some of it may not have been
 		// written. Never establish a session whose replay was cut; the
 		// stored state stays for the next connect.
 		c.teardownLink(l, true)
-		return fmt.Errorf("mqtt/tcp: connect aborted during session replay: %w", context.Cause(dialCtx))
+		return fmt.Errorf("mqtt/tcp: connect aborted during session replay: %w", context.Cause(ctx))
 	}
 	if isStopping(l) {
 		// A replay write failed and tore the link down before it was ever
@@ -744,8 +746,8 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		c.logger.Warn("mqtt.tcp.previous_loops_running", slog.Int("links", n))
 	}
 	l.wg.Add(2)
-	go c.readLoop(l)
-	go c.keepAliveLoop(l)
+	go c.readLoop(l)      //nolint:contextcheck // the read loop outlives Connect's ctx by design; its writes are bounded by AckTimeout
+	go c.keepAliveLoop(l) //nolint:contextcheck // as the read loop: lives with the link, not with Connect's ctx
 	c.trackLoops(l)
 
 	c.logger.Info("mqtt.tcp.connected",
@@ -907,15 +909,16 @@ func (c *TCPClient) replaySession(ctx context.Context, l *link) {
 			outbound = append(outbound, m)
 		}
 	}
-	queued := c.quota.queuedCount()
-	now := max(len(outbound)-queued, 0)
+	ceiling := c.quota.ceilingSize()
+	now := min(len(outbound), ceiling)
+	c.quota.requeue(l.quotaGen, now, len(outbound)-now)
+	l.replayQueue = outbound[now:]
 	for _, m := range outbound[:now] {
 		if ctx.Err() != nil || isStopping(l) {
 			return
 		}
 		c.replayOne(ctx, l, m)
 	}
-	l.replayQueue = outbound[now:]
 }
 
 // replayOne re-sends one stored outbound entry: an unacknowledged PUBLISH

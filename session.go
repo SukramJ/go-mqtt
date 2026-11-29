@@ -447,11 +447,36 @@ func (q *quota) seed(ceiling, inflight, queued int) {
 	q.mu.Unlock()
 }
 
-// queuedCount reports how many resumed-session entries wait for a permit.
-func (q *quota) queuedCount() int {
+// requeue sets, within generation gen, how many entries are on the wire
+// (inflight) and how many wait for a permit (queued), keeping the ceiling.
+// replaySession calls it with the store snapshot it actually replays, so
+// the count cannot drift from applySession's earlier read.
+func (q *quota) requeue(gen uint64, inflight, queued int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.queued
+	if gen != q.gen {
+		return
+	}
+	q.avail = max(q.ceiling-inflight, 0)
+	q.queued = queued
+	q.broadcast()
+}
+
+// unqueue drops one waiting entry within generation gen: it completed
+// without being re-sent, so it held no permit and frees none.
+func (q *quota) unqueue(gen uint64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if gen == q.gen && q.queued > 0 {
+		q.queued--
+	}
+}
+
+// ceilingSize reports the negotiated ceiling of the current generation.
+func (q *quota) ceilingSize() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.ceiling
 }
 
 // generation returns the current quota generation (see [quota.releaseAt]).

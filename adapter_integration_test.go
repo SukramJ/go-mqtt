@@ -132,6 +132,13 @@ func TestSessionReplayResumedSessionResendsPublishAndPubrel(t *testing.T) {
 	}) {
 		t.Fatal("session state never settled to 2 StoredPublish + 1 StoredPubrel")
 	}
+	// The client stores the PUBREL before the mock has read it; wait until
+	// the mock consumed its one PUBCOMP drop on this connection, or the
+	// armed drop would swallow the replayed PUBREL's PUBCOMP after the
+	// reconnect (MQ-P2-test-170: a flake of the test, not of the client).
+	if !lcPoll(2*time.Second, func() bool { return b.dropNextPubcomp.Load() == 0 }) {
+		t.Fatal("the mock never read q2b's PUBREL")
+	}
 
 	start := time.Now()
 	b.InjectTCPReset()

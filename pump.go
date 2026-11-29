@@ -304,10 +304,9 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 // refusePublish handles an MQTT 5.0 PUBLISH whose structure is intact but
 // whose content breaks a rule the publisher controls (see
 // [protocol.PublishContentError]). Closing the connection, as for any other
-// Malformed Packet, is a SHOULD for a client (§4.13.1); here it would hand
-// one publisher the connection every other message shares, and a retained
-// message would repeat that on every reconnect. So the one message is
-// refused instead (§5.4.9.2): no handler sees it, a QoS 1 PUBLISH gets
+// Malformed Packet, is a SHOULD for a client (§4.13.1); the content is the
+// original sender's, not the server's, and the connection carries every
+// other message too. So the one message is refused instead (§5.4.9.2): no handler sees it, a QoS 1 PUBLISH gets
 // PUBACK 0x80, a QoS 2 PUBLISH gets PUBREC 0x80 with no dedup record (the
 // exchange ends there, [MQTT-4.3.3-9]), and the connection stays up.
 //
@@ -554,7 +553,14 @@ func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackR
 	_ = c.store.Delete(id, kind)
 	signalled = c.signalWaiter(id, ackClassPublish, res)
 	c.ids.ReleaseAt(id, l.idGen)
-	handoff := c.quota.releaseAt(l.quotaGen)
+	handoff := false
+	if l.unqueueReplay(id, kind) {
+		// Completed while still waiting to be re-sent on this link: it held
+		// no permit here, so it frees none.
+		c.quota.unqueue(l.quotaGen)
+	} else {
+		handoff = c.quota.releaseAt(l.quotaGen)
+	}
 	l.settleMu.Unlock()
 	if handoff {
 		// The permit passed to a resumed-session entry still waiting for
@@ -903,6 +909,18 @@ func (p progressReader) Read(b []byte) (int, error) {
 		p.n.Add(uint64(n))
 	}
 	return n, err
+}
+
+// unqueueReplay removes (id, kind) from the link's replay queue and reports
+// whether it was there. Read loop only.
+func (l *link) unqueueReplay(id uint16, kind StoredKind) bool {
+	for i, m := range l.replayQueue {
+		if m.ID == id && m.Kind == kind {
+			l.replayQueue = append(l.replayQueue[:i:i], l.replayQueue[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // readProgress reports the bytes read from the link's connection so far

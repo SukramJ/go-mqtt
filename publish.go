@@ -113,7 +113,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		if stalled {
 			c.logger.Warn("mqtt.tcp.send_quota_stalled",
 				slog.Duration("ack_timeout", c.cfg.AckTimeout))
-			c.protocolError(l, protocol.UnspecifiedError)
+			c.protocolError(l, protocol.UnspecifiedError) //nolint:contextcheck // the closing DISCONNECT is best-effort and bounded by AckTimeout, not by this caller's ctx
 		}
 		return err
 	}

@@ -163,7 +163,7 @@ func TestPublishContentRefusedPastTheUserPropertyLimit(t *testing.T) {
 	t.Parallel()
 	b := newMockBroker(t)
 	c, delivered := r7Connected(t, b, newIntegrationConfig(b.URL(), "r7-lim"))
-	var props []byte
+	props := make([]byte, 0, (protocol.MaxRepeatedProperties+1)*7)
 	for range protocol.MaxRepeatedProperties {
 		props = append(props, r7UserProp("k", "v")...)
 	}
