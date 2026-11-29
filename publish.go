@@ -405,7 +405,8 @@ type frameEncoder interface {
 // *ReasonError for a failure reason code. The identifier is freed once the
 // acknowledgement has arrived or the connection has ended — also when the
 // caller gives up first, in which case the abandoned waiter holds it until
-// then ([MQTT-2.2.1-3]; see [TCPClient.abandonWaiter]). Every release is
+// then ([MQTT-2.2.1-3]; 3.1.1 [MQTT-2.3.1-3]; see
+// [TCPClient.abandonWaiter]). Every release is
 // generation-checked, so a session reset in between — which already freed
 // it, possibly to a new owner — turns the release into a no-op. These
 // requests are never replayed, so they hold no session state across a

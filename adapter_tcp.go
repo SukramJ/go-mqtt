@@ -276,7 +276,7 @@ func (a ackClass) String() string {
 // registered with no one reading ch, only to hold its packet identifier
 // (acquired under generation gen) until the acknowledgement arrives or the
 // connection ends — the identifier is not reusable before that
-// ([MQTT-2.2.1-3]). See [TCPClient.abandonWaiter].
+// ([MQTT-2.2.1-3]; 3.1.1 [MQTT-2.3.1-3]). See [TCPClient.abandonWaiter].
 type waiter struct {
 	ch        chan ackResult
 	want      ackClass
@@ -670,9 +670,9 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		return &ReasonError{Packet: "CONNECT", Code: ack.ReasonCode, Reason: reasonStringOf(ack.Properties)}
 	}
 	if err := validateConnackLimits(c.version, ack); err != nil {
-		// The broker advertised a §3.2.2.3 Protocol Error (Receive Maximum or
-		// Maximum Packet Size of 0). Refuse the session rather than proceeding
-		// with a corrupt send quota or packet-size limit.
+		// The broker advertised an MQTT 5.0 §3.2.2.3 Protocol Error (Receive
+		// Maximum or Maximum Packet Size of 0). Refuse the session rather
+		// than proceeding with a corrupt send quota or packet-size limit.
 		return c.refuseConnack(conn, bw, err)
 	}
 	if c.cleanStart() && ack.SessionPresent {

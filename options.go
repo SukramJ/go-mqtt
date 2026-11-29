@@ -171,7 +171,7 @@ type SubscribeResult struct {
 // 3.1.1 link they carry their protocol defaults.
 type ConnectResult struct {
 	// SessionPresent reports whether the broker resumed an existing
-	// session (§3.2.2.1.1).
+	// session (5.0 §3.2.2.1.1, 3.1.1 §3.2.2.2).
 	SessionPresent bool
 	// ReasonCode is the CONNACK reason code (Success on a normal accept).
 	ReasonCode ReasonCode
