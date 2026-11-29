@@ -150,7 +150,9 @@ _ = client311.Publish(context.Background(), "bridge/status", []byte("online"),
 MQTT 5.0 only. `WithSubscriptionID(id)` stamps a Subscription
 Identifier (§3.8.2.1.2) on one `Subscribe` call; the broker then
 includes it on every PUBLISH it forwards for that subscription, and
-`TCPClient` delivers such a message to that subscription alone.
+`TCPClient` delivers such a message to that subscription alone — when
+the message's topic matches the subscription's filter; a stamped copy
+whose topic does not is dropped (`mqtt.tcp.stamped_publish_topic_mismatch`).
 
 ```go
 // Two overlapping filters, each attributable.

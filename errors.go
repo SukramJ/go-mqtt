@@ -6,6 +6,7 @@ package mqtt
 import (
 	"errors"
 	"fmt"
+	"unicode/utf8"
 )
 
 // Sentinel errors returned by the client. Callers match them with
@@ -34,6 +35,25 @@ var (
 	// free, i.e. all 65535 non-zero identifiers are in use by in-flight
 	// QoS 1/2 publishes and pending SUBSCRIBE/UNSUBSCRIBE requests.
 	ErrPacketIDExhausted = errors.New("mqtt: packet identifiers exhausted")
+
+	// ErrBadBrokerURL is returned (wrapped) by Connect when
+	// [TCPConfig.BrokerURL] does not parse or names an unsupported scheme.
+	// When the URL carries userinfo, the error leaves the URL and the
+	// parser's message out, so a password in it never reaches a log.
+	ErrBadBrokerURL = errors.New("mqtt: bad broker url")
+
+	// ErrInvalidCAFile is wrapped by the errors [NewClientTLSConfigWithCA]
+	// returns for a CA file that holds no certificate, or a PEM block that
+	// is not one.
+	ErrInvalidCAFile = errors.New("mqtt: tls: CA file")
+
+	// ErrLifecycleStarted is returned by [Lifecycle.Start] on a Lifecycle
+	// that is already running.
+	ErrLifecycleStarted = errors.New("mqtt.lifecycle: already started")
+
+	// ErrLifecycleStopped is returned by [Lifecycle.Start] when Stop ran
+	// before the first connection attempt completed.
+	ErrLifecycleStopped = errors.New("mqtt.lifecycle: stopped during start")
 )
 
 // ReasonError reports a broker-supplied MQTT 5.0 failure reason code
@@ -54,10 +74,25 @@ type ReasonError struct {
 	Reason string
 }
 
-// Error implements the error interface.
+// maxReasonInError caps how much of a broker's Reason String the text of
+// a [ReasonError] carries; the field itself keeps all of it.
+const maxReasonInError = 256
+
+// Error implements the error interface. The Reason String comes from the
+// broker, so it appears quoted (control characters escaped, so it cannot
+// forge a log line or drive a terminal) and cut at maxReasonInError bytes;
+// [ReasonError.Reason] keeps the text as received.
 func (e *ReasonError) Error() string {
 	if e.Reason != "" {
-		return fmt.Sprintf("mqtt: %s rejected: %s (0x%02X): %s", e.Packet, e.Code, byte(e.Code), e.Reason)
+		reason := e.Reason
+		if len(reason) > maxReasonInError {
+			cut := maxReasonInError
+			for cut > 0 && !utf8.RuneStart(reason[cut]) {
+				cut--
+			}
+			reason = reason[:cut] + "…"
+		}
+		return fmt.Sprintf("mqtt: %s rejected: %s (0x%02X): %q", e.Packet, e.Code, byte(e.Code), reason)
 	}
 	return fmt.Sprintf("mqtt: %s rejected: %s (0x%02X)", e.Packet, e.Code, byte(e.Code))
 }

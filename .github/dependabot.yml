@@ -8,8 +8,6 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
-    reviewers:
-      - "SukramJ"
     labels:
       - "dependencies"
       - "go"
@@ -29,8 +27,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    reviewers:
-      - "SukramJ"
     labels:
       - "dependencies"
       - "github-actions"

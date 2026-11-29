@@ -18,8 +18,10 @@ permissions:
 jobs:
   auto-merge:
     # The pull request's author, not whoever triggered the event;
-    # fetch-metadata checks the commits as well.
+    # fetch-metadata checks the commits as well. The repository guard keeps
+    # a fork's copy of this workflow inert.
     if: >-
+      github.repository == 'SukramJ/go-mqtt' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest

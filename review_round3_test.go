@@ -279,6 +279,7 @@ func TestConnectCancelledContextAbortsConnackWait(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
+	gotConnect := make(chan struct{}, 1)
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -286,6 +287,12 @@ func TestConnectCancelledContextAbortsConnackWait(t *testing.T) {
 				return
 			}
 			defer conn.Close() //nolint:gocritic // bounded: one connection per test
+			if _, err := protocol.ReadFrame(bufio.NewReader(conn), 1<<20); err == nil {
+				select {
+				case gotConnect <- struct{}{}:
+				default:
+				}
+			}
 		}
 	}()
 
@@ -296,7 +303,13 @@ func TestConnectCancelledContextAbortsConnackWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	connErr := make(chan error, 1)
 	go func() { connErr <- c.Connect(ctx) }()
-	time.Sleep(150 * time.Millisecond) // let Connect reach the CONNACK wait
+	// The CONNECT is on the wire, so Connect is in (or about to enter) the
+	// CONNACK wait — no fixed sleep (MQ-P0-test-04).
+	select {
+	case <-gotConnect:
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener never received the CONNECT")
+	}
 	start := time.Now()
 	cancel()
 

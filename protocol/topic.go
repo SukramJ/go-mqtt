@@ -90,7 +90,7 @@ func MatchTopic(filter, topic string) bool {
 	if topic != "" && topic[0] == '$' && filter != "" && (filter[0] == '#' || filter[0] == '+') {
 		return false
 	}
-	return matchLevels(strings.Split(filter, "/"), strings.Split(topic, "/"))
+	return matchLevels(filter, topic)
 }
 
 // matchLevels compares filter levels against topic levels one at a
@@ -98,22 +98,30 @@ func MatchTopic(filter, topic string) bool {
 // rest of the topic, including zero further levels; '+' matches
 // exactly one (possibly empty) topic level; any other filter level
 // must match the corresponding topic level byte-for-byte.
-func matchLevels(filterLevels, topicLevels []string) bool {
-	for i, fl := range filterLevels {
+//
+// It walks both strings in place instead of splitting them: the match runs
+// once per subscription for every inbound message, so it does not
+// allocate.
+func matchLevels(filter, topic string) bool {
+	topicDone := false
+	for {
+		fl, filterRest, filterMore := strings.Cut(filter, "/")
 		if fl == "#" {
 			return true
 		}
-		if i >= len(topicLevels) {
+		if topicDone {
 			return false
 		}
-		if fl == "+" {
-			continue
-		}
-		if fl != topicLevels[i] {
+		tl, topicRest, topicMore := strings.Cut(topic, "/")
+		if fl != "+" && fl != tl {
 			return false
 		}
+		if !filterMore {
+			return !topicMore
+		}
+		topicDone = !topicMore
+		filter, topic = filterRest, topicRest
 	}
-	return len(filterLevels) == len(topicLevels)
 }
 
 // ValidateTopicName checks s against the constraints MQTT places on a

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,6 +116,54 @@ type TCPConfig struct {
 	Will *Will
 	// Logger receives structured diagnostics. Defaults to [slog.Default].
 	Logger *slog.Logger
+}
+
+// String renders the configuration for logs and %v with the secrets taken
+// out: Password is "[redacted]" when set, the userinfo of BrokerURL is
+// masked, and the values of the CONNECT User Properties (which may carry
+// tokens) are "[redacted]" with their keys kept. A consumer that logs its configuration — or wraps it in an error
+// — does not leak the broker credentials that way.
+func (c TCPConfig) String() string { return fmt.Sprintf("%+v", c.redacted()) }
+
+// GoString is String for %#v.
+func (c TCPConfig) GoString() string {
+	return "mqtt.TCPConfig" + strings.TrimPrefix(fmt.Sprintf("%#v", c.redacted()), "mqtt.tcpConfigFields")
+}
+
+// LogValue implements [slog.LogValuer] with the same redaction as String.
+func (c TCPConfig) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
+// tcpConfigFields is TCPConfig without its methods, so formatting it does
+// not recurse into String.
+type tcpConfigFields TCPConfig
+
+func (c TCPConfig) redacted() tcpConfigFields {
+	r := tcpConfigFields(c)
+	if r.Password != "" {
+		r.Password = "[redacted]"
+	}
+	r.BrokerURL = redactBrokerURL(r.BrokerURL)
+	if len(r.UserProperties) > 0 {
+		props := make([]UserProperty, len(r.UserProperties))
+		for i, p := range r.UserProperties {
+			props[i] = UserProperty{Key: p.Key, Value: "[redacted]"}
+		}
+		r.UserProperties = props
+	}
+	return r
+}
+
+// redactBrokerURL masks the password in a broker URL; a URL with userinfo
+// that does not parse is masked whole.
+func redactBrokerURL(raw string) string {
+	if !strings.Contains(raw, "@") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[redacted]"
+	}
+	return u.Redacted()
 }
 
 // subscription is one registered filter: the wire options it was
@@ -229,6 +278,18 @@ type link struct {
 	inboundMax       uint32 // our advertised cap, wired to ReadFrame
 	pingInterval     time.Duration
 	outstandingPings atomic.Int32
+
+	// peerNoise counts the repeatable peer events warnPeerNoise rate-limits.
+	peerNoise atomic.Uint64
+
+	// handlerSince is the UnixNano time the read loop entered a message
+	// handler, zero while none runs (see dispatchOn).
+	handlerSince atomic.Int64
+
+	// inboundQoS2 holds the inbound QoS 2 identifiers that began on this
+	// link and await their PUBREL: the per-connection count the Receive
+	// Maximum bounds. Read loop only.
+	inboundQoS2 map[uint16]struct{}
 }
 
 // TCPClient is a reconnecting MQTT 3.1.1 / 5.0 client over TCP or TLS. It
@@ -269,6 +330,9 @@ type TCPClient struct {
 	pingInterval time.Duration
 
 	link atomic.Pointer[link]
+
+	// handlerPanics counts recovered handler panics (see callHandler).
+	handlerPanics atomic.Uint64
 
 	ids   idAllocator
 	store SessionStore
@@ -329,6 +393,14 @@ func NewTCPClient(cfg TCPConfig) *TCPClient {
 	}
 }
 
+// String renders the client by its configuration, redacted as
+// [TCPConfig.String] does, so a %v of the client or of a struct holding it
+// does not print the password the client keeps.
+func (c *TCPClient) String() string { return "mqtt.TCPClient{" + c.cfg.String() + "}" }
+
+// LogValue implements [slog.LogValuer] with the same redaction as String.
+func (c *TCPClient) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
 // ConnectionLost returns a channel that receives a value whenever the
 // client detects its connection dropped. It is buffered (size 1) so a drop
 // is never missed by a lifecycle loop that reacts to it.
@@ -379,7 +451,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 
 	u, err := url.Parse(c.cfg.BrokerURL)
 	if err != nil {
-		return fmt.Errorf("mqtt/tcp: bad broker url: %w", err)
+		return brokerURLError(c.cfg.BrokerURL, err)
 	}
 	if c.cfg.Will != nil {
 		// Fail fast on an invalid will topic instead of letting the broker
@@ -433,7 +505,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	}
 	if frame.PacketType() != protocol.Connack {
 		_ = conn.Close()
-		return fmt.Errorf("mqtt/tcp: expected CONNACK, got %s", frame.PacketType())
+		return fmt.Errorf("mqtt/tcp: %w: expected CONNACK, got %s", protocol.ErrProtocolViolation, frame.PacketType())
 	}
 	ack, err := protocol.DecodeConnack(c.version, frame.Body)
 	if err != nil {
@@ -481,6 +553,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		w:            bw,
 		stop:         make(chan struct{}),
 		aliases:      make(map[uint16]string),
+		inboundQoS2:  make(map[uint16]struct{}),
 		outboundMax:  result.MaximumPacketSize,
 		inboundMax:   c.inboundMax,
 		pingInterval: c.effectivePingInterval(result),
@@ -1220,7 +1293,7 @@ func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 		tlsScheme = true
 	case "tcp", "mqtt", "":
 	default:
-		return nil, fmt.Errorf("mqtt/tcp: unsupported scheme %q", u.Scheme)
+		return nil, fmt.Errorf("mqtt/tcp: %w: unsupported scheme %q", ErrBadBrokerURL, u.Scheme)
 	}
 	if u.Port() == "" {
 		port := "1883"
@@ -1238,6 +1311,14 @@ func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 		c.logger.Warn("mqtt.tcp.tls_config_ignored",
 			slog.String("scheme", u.Scheme),
 			slog.String("hint", "use tls://, ssl:// or mqtts:// to enable TLS"))
+	}
+	if !tlsScheme && c.cfg.Password != "" {
+		// The CONNECT packet carries the password in clear on a plain
+		// scheme; anyone on the path reads it. Said once per connection
+		// attempt, without the value.
+		c.logger.Warn("mqtt.tcp.plaintext_credentials",
+			slog.String("scheme", u.Scheme),
+			slog.String("hint", "use tls://, ssl:// or mqtts:// to protect the password"))
 	}
 
 	dialer := &net.Dialer{}
@@ -1265,6 +1346,13 @@ func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 	if tlsCfg.ServerName == "" {
 		tlsCfg.ServerName = u.Hostname()
 	}
+	if tlsCfg.InsecureSkipVerify && tlsCfg.VerifyPeerCertificate == nil && tlsCfg.VerifyConnection == nil {
+		// The caller's choice, but one that makes the broker's identity —
+		// and with it the CONNECT credentials — unprotected; leave a trace
+		// of it in every connection attempt's log.
+		c.logger.Warn("mqtt.tcp.tls_verification_disabled",
+			slog.String("server_name", tlsCfg.ServerName))
+	}
 	tlsConn := tls.Client(conn, tlsCfg)
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
@@ -1272,6 +1360,29 @@ func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 	}
 	return tlsConn, nil
 }
+
+// brokerURLError reports a BrokerURL that does not parse. The parser's
+// error quotes the whole URL — and a fragment of it even when unwrapped —
+// so for a URL that carries userinfo (anything with an '@') the text says
+// only that the URL is bad: Connect's error is logged on every retry by
+// [Lifecycle], and the userinfo may hold a password. The parser's error
+// stays reachable with [errors.As] for a caller that wants it.
+func brokerURLError(raw string, err error) error {
+	if strings.Contains(raw, "@") {
+		return &redactedError{msg: "mqtt/tcp: " + ErrBadBrokerURL.Error() + " (userinfo redacted)", errs: []error{ErrBadBrokerURL, err}}
+	}
+	return fmt.Errorf("mqtt/tcp: %w: %w", ErrBadBrokerURL, err)
+}
+
+// redactedError wraps errs for [errors.Is] and [errors.As] while its text
+// is msg alone.
+type redactedError struct {
+	msg  string
+	errs []error
+}
+
+func (e *redactedError) Error() string   { return e.msg }
+func (e *redactedError) Unwrap() []error { return e.errs }
 
 // isStopping reports whether the link has begun tearing down, so the read
 // and keep-alive loops can suppress warnings for the expected close.

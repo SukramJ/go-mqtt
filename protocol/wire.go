@@ -150,7 +150,9 @@ func (f Frame) ValidateFlags() error {
 // property advertises, so the client can wire its negotiated value
 // straight through. A frame exceeding it fails with [ErrFrameTooLarge]
 // before any body buffer is allocated, so a hostile length field cannot
-// force a large allocation. A short/erroring reader surfaces the reader's
+// force a large allocation. That error is a [*FrameTooLargeError]; the
+// reader is then positioned at the first body byte, so a caller can read
+// past the frame (see [FrameTooLargeError]). A short/erroring reader surfaces the reader's
 // error (io.EOF / io.ErrUnexpectedEOF).
 func ReadFrame(r io.Reader, maxPacketSize uint32) (Frame, error) {
 	var head [1]byte
@@ -168,7 +170,12 @@ func ReadFrame(r io.Reader, maxPacketSize uint32) (Frame, error) {
 	// itself (every packet then exceeds it).
 	overhead := uint32(1 + varintLen(length)) //nolint:gosec // varintLen returns 1..4
 	if maxPacketSize < overhead || length > maxPacketSize-overhead {
-		return Frame{}, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, uint64(overhead)+uint64(length), maxPacketSize)
+		return Frame{}, &FrameTooLargeError{
+			Header:    head[0],
+			Remaining: length,
+			Size:      uint64(overhead) + uint64(length),
+			Limit:     maxPacketSize,
+		}
 	}
 	body := make([]byte, length)
 	if length > 0 {
@@ -392,6 +399,29 @@ func (c *cursor) readString() (string, error) {
 		return "", wrapMalformed("string contains U+0000")
 	}
 	return s, nil
+}
+
+// skipString consumes a two-byte-prefixed MQTT UTF-8 string with the same
+// well-formedness checks as [cursor.readString] but without allocating:
+// a property the decoder drops (see [MaxRepeatedProperties]) must still be
+// a well-formed string, or the packet is malformed.
+func (c *cursor) skipString() error {
+	n, err := c.readUint16()
+	if err != nil {
+		return err
+	}
+	if c.remaining() < int(n) {
+		return wrapMalformed("truncated string")
+	}
+	b := c.buf[c.pos : c.pos+int(n)]
+	c.pos += int(n)
+	if !utf8.Valid(b) {
+		return wrapMalformed("string is not well-formed UTF-8")
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return wrapMalformed("string contains U+0000")
+	}
+	return nil
 }
 
 // readBinary reads a two-byte-prefixed MQTT binary field. It returns a

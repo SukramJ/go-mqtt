@@ -1,12 +1,12 @@
 name: "Release: Create from Tag"
 # yamllint disable-line rule:truthy
+# Release tags only (vX.Y.Z); any other tag publishes nothing.
 on:
   push:
     tags:
-      - '**'
+      - 'v*'
 
-permissions:
-  contents: write
+permissions: {}
 
 # One concurrent release per tag — re-pushing the same tag overrides
 # the previous in-flight run instead of racing it.
@@ -19,12 +19,28 @@ jobs:
     if: github.repository_owner == 'SukramJ'
     name: Create GitHub Release (${{ github.ref_name }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Fetch full history so git-describe can resolve the tag.
           fetch-depth: 0
+          # The release step gets the token through env; nothing after
+          # the checkout needs it in .git/config.
+          persist-credentials: false
+
+      # Only a commit on main is released: a tag put on a branch commit by
+      # mistake would otherwise be published and, with immutable releases,
+      # frozen.
+      - name: Require the tagged commit on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not on main"
+            exit 1
+          fi
 
       - name: Determine version from tag
         run: |
@@ -68,13 +84,11 @@ jobs:
           { cat .github/SPONSORING.md; cat RELEASE_NOTES.md; } > notes.tmp
           mv notes.tmp RELEASE_NOTES.md
 
+      # The GitHub CLI on the runner image creates the release: no
+      # third-party action holds the write token.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3
-        with:
-          tag_name: ${{ env.TAG_NAME }}
-          name: ${{ env.TAG_NAME }}
-          body_path: RELEASE_NOTES.md
-          draft: false
-          prerelease: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$TAG_NAME" --notes-file RELEASE_NOTES.md

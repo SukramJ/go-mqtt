@@ -58,7 +58,11 @@ type mockAck struct {
 }
 
 // mockPublished is a recorded inbound PUBLISH (client -> broker).
+// PacketID is the identifier the client sent (0 for QoS 0); a test that
+// acknowledges by hand acks what the broker received, not what the client
+// stored (MQ-P0-test-02).
 type mockPublished struct {
+	PacketID   uint16
 	Topic      string
 	Payload    []byte
 	QoS        byte
@@ -114,6 +118,9 @@ type mockBroker struct {
 
 	// Client-initiated DISCONNECT counting (protocol-error teardown tests).
 	disconnectCount atomic.Int32
+	// lastDisconnect holds the reason code of the last DISCONNECT the
+	// client sent, plus 1 so the zero value means "none received".
+	lastDisconnect atomic.Uint32
 }
 
 // newMockBroker starts a listener on a random local port. The listener is
@@ -320,6 +327,9 @@ func (b *mockBroker) serve(l *mockLink) {
 
 		case protocol.Disconnect:
 			b.disconnectCount.Add(1)
+			if d, err := protocol.DecodeDisconnect(l.version, frame.Body); err == nil {
+				b.lastDisconnect.Store(uint32(d.ReasonCode) + 1)
+			}
 			return
 
 		default:
@@ -1088,7 +1098,7 @@ func buildMockUnsuback(v protocol.Version, pid uint16, filterCount int) []byte {
 func (b *mockBroker) recordPublished(p *protocol.PublishPacket) {
 	b.pubMu.Lock()
 	b.published = append(b.published, mockPublished{
-		Topic: p.Topic, Payload: p.Payload, QoS: p.QoS,
+		PacketID: p.PacketID, Topic: p.Topic, Payload: p.Payload, QoS: p.QoS,
 		Retain: p.Retain, Dup: p.Dup, Properties: p.Properties,
 	})
 	b.pubMu.Unlock()
@@ -1332,3 +1342,13 @@ func (b *mockBroker) PingCount() int { return int(b.pingCount.Load()) }
 // DisconnectCount returns the number of client-initiated DISCONNECT frames
 // received across all connections.
 func (b *mockBroker) DisconnectCount() int { return int(b.disconnectCount.Load()) }
+
+// LastDisconnectReason reports the reason code of the last DISCONNECT the
+// client sent; ok is false when none was received.
+func (b *mockBroker) LastDisconnectReason() (protocol.ReasonCode, bool) {
+	v := b.lastDisconnect.Load()
+	if v == 0 {
+		return 0, false
+	}
+	return protocol.ReasonCode(v - 1), true //nolint:gosec // stored from a one-byte reason code
+}

@@ -17,9 +17,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,6 +333,9 @@ func TestSubscribeWriteFrameTooLarge(t *testing.T) {
 type silentBroker struct {
 	ln     net.Listener
 	connCh chan net.Conn
+
+	mu       sync.Mutex
+	received []protocol.PacketType // packet types read after the CONNECT
 }
 
 func newSilentBroker(t *testing.T, version protocol.Version) *silentBroker {
@@ -365,7 +369,29 @@ func (s *silentBroker) serve(version protocol.Version) {
 	if _, err := conn.Write(frame); err != nil {
 		return
 	}
-	_, _ = io.Copy(io.Discard, br) // swallow everything else, never ack
+	for { // swallow everything else, never ack, but record what arrived
+		f, err := protocol.ReadFrame(br, 1<<20)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		s.received = append(s.received, f.PacketType())
+		s.mu.Unlock()
+	}
+}
+
+// waitReceived blocks until the broker has read a packet of type typ, so a
+// test acts on a request that is on the wire rather than after a fixed
+// sleep (MQ-P0-test-04).
+func (s *silentBroker) waitReceived(t *testing.T, typ protocol.PacketType) {
+	t.Helper()
+	if !lcPoll(2*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return slices.Contains(s.received, typ)
+	}) {
+		t.Fatalf("silentBroker: no %s received", typ)
+	}
 }
 
 func (s *silentBroker) URL() string { return "tcp://" + s.ln.Addr().String() }
@@ -399,7 +425,7 @@ func TestSubscribeCtxCancelWhileWaitingForAck(t *testing.T) {
 		_, err := c.Subscribe(ctx, "never/acked", QoS0, func(*Message) {})
 		errCh <- err
 	}()
-	time.Sleep(100 * time.Millisecond) // let the SUBSCRIBE actually go out
+	sb.waitReceived(t, protocol.Subscribe)
 	start := time.Now()
 	cancel()
 
@@ -428,7 +454,7 @@ func TestUnsubscribeCtxCancelWhileWaitingForAck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() { errCh <- c.Unsubscribe(ctx, "never/acked") }()
-	time.Sleep(100 * time.Millisecond)
+	sb.waitReceived(t, protocol.Unsubscribe)
 	cancel()
 
 	select {
@@ -455,7 +481,7 @@ func TestSubscribeConnectionLostWhileWaitingForAck(t *testing.T) {
 		_, err := c.Subscribe(context.Background(), "never/acked", QoS0, func(*Message) {})
 		errCh <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
+	sb.waitReceived(t, protocol.Subscribe)
 	start := time.Now()
 	sb.resetConn(t)
 

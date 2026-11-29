@@ -101,7 +101,7 @@ func readCABundle(path string) (*x509.CertPool, error) {
 		}
 		n++
 		if block.Type != "CERTIFICATE" {
-			return nil, fmt.Errorf("mqtt: tls: CA file %s: PEM block %d is %q, want CERTIFICATE", path, n, block.Type)
+			return nil, fmt.Errorf("%w %s: PEM block %d is %q, want CERTIFICATE", ErrInvalidCAFile, path, n, block.Type)
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
@@ -110,7 +110,7 @@ func readCABundle(path string) (*x509.CertPool, error) {
 		roots.AddCert(cert)
 	}
 	if n == 0 {
-		return nil, fmt.Errorf("mqtt: tls: CA file %s holds no PEM certificate", path)
+		return nil, fmt.Errorf("%w %s holds no PEM certificate", ErrInvalidCAFile, path)
 	}
 	return roots, nil
 }
