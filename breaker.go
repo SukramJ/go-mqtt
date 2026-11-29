@@ -79,6 +79,10 @@ type BreakerConfig struct {
 	// deadlocking (a transition it causes that way is queued and delivered
 	// after it returns, in order). Keep it quick anyway — it runs inline
 	// on a publish path.
+	//
+	// A panic in the callback unwinds into the Publish or Reset that was
+	// delivering it, and the transitions queued behind it are delivered only
+	// with the next transition; recover inside the callback.
 	OnStateChange func(from, to BreakerState)
 }
 
