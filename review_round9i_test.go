@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 OpenCCU-Loom authors.
+
+package mqtt
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"sukramj.dev/go-mqtt/protocol"
+)
+
+// Regression tests for the findings of review phase 4, run 1, that the
+// implementer wave fixed (notes/review/2026-11-28/phase-4-run1-*.md).
+// Helpers carry the r9i prefix.
+
+// TestBlockedHandlerWithProgressIsNotAStall (MQ-P4-test-142): the stall
+// rule's handler clause on its own (decision 38). Bytes arrive during the
+// permit wait (an inbound PUBLISH), so the read-progress clause does not
+// clear the verdict; the handler that PUBLISH starts still runs when the
+// wait expires, and only `|| l.handlerSince.Load() != 0` (publish.go) keeps
+// the client from closing with DISCONNECT 0x80. The broker withheld the
+// PUBACK of the only permit (Receive Maximum 1).
+// TestBlockedHandlerIsNotAStalledQuota covers the no-progress case.
+func TestBlockedHandlerWithProgressIsNotAStall(t *testing.T) {
+	b := newMockBroker(t)
+	one := uint16(1)
+	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &one})
+	cfg := newIntegrationConfig(b.URL(), "r9i-142")
+	cfg.AckTimeout = 600 * time.Millisecond
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	if _, err := c.Subscribe(context.Background(), "cmd", QoS0, func(*Message) {
+		once.Do(func() { close(entered) })
+		<-release
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.DropNextPuback(1)
+	// A: no PUBACK; it times out holding the only permit.
+	if err := c.Publish(context.Background(), "t/a", []byte("a"), QoS1, false); !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("A: %v, want ErrAckTimeout", err)
+	}
+	errB := make(chan error, 1)
+	go func() { errB <- c.Publish(context.Background(), "t/b", []byte("b"), QoS1, false) }()
+	// The pause only places the inbound PUBLISH inside B's wait (a third of
+	// the way, far from any timer tick); the client exposes no gate for
+	// "B is waiting". The synchronisation is the channels: a misplaced
+	// inject can only weaken the guard (no progress seen), never fail it.
+	time.Sleep(cfg.AckTimeout / 3)
+	if err := b.InjectPublish("cmd", []byte("x"), 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	err := <-errB
+	// The handler still blocks the read loop here; a stall verdict closed
+	// the connection synchronously before B returned.
+	if !c.IsConnected() {
+		close(release)
+		t.Fatalf("MQ-P4-test-142: B (%v) ended the connection while a handler ran; "+
+			"decision 38 judges no stall while a handler runs", err)
+	}
+	close(release)
+	r8iMarker(t, b, c)
+	if rc, ok := b.LastDisconnectReason(); ok {
+		t.Fatalf("MQ-P4-test-142: client sent DISCONNECT 0x%02X while a handler ran", byte(rc))
+	}
+	select {
+	case <-c.ConnectionLost():
+		t.Fatal("MQ-P4-test-142: connection closed over a running handler (send quota judged stalled)")
+	default:
+	}
+}
