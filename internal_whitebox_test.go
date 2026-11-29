@@ -36,7 +36,7 @@ func TestReplaySubscriptionsIDExhaustedSkipsWithWarn(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		c.replaySubscriptions(nil, allFeatures) // never reaches the link: Acquire fails first
+		c.replaySubscriptions(context.Background(), nil, allFeatures) // never reaches the link: Acquire fails first
 		close(done)
 	}()
 	select {
@@ -59,7 +59,7 @@ func TestReplaySubscriptionsWriteFrameTooLargeSkipsWithWarn(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		c.replaySubscriptions(l, allFeatures)
+		c.replaySubscriptions(context.Background(), l, allFeatures)
 		close(done)
 	}()
 	select {

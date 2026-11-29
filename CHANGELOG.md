@@ -198,6 +198,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every teardown fails the waiters, clears `IsConnected` and signals the
   lost connection before it closes the socket; before, a peer that stopped
   reading delayed all of it by up to 5 s.
+- A broker that stops reading holds `Publish`, `Subscribe`, `Unsubscribe`
+  and `Disconnect` only as long as their ctx, no longer up to `AckTimeout`:
+  the wait for another write to finish ends with the ctx (nothing is
+  written, the link stays up), and a ctx deadline earlier than
+  `AckTimeout` bounds the write itself (a write cut that way ends the
+  link, as a write past `AckTimeout` did, and its error wraps the ctx's).
+  A `Disconnect` whose ctx has already ended still sends its DISCONNECT
+  within `AckTimeout`.
+- `Connect` replays a resumed session within its ctx and `DialTimeout`;
+  when they end during the replay it fails with the ctx's error and keeps
+  the stored state for the next connect. Before, each replayed frame could
+  take up to `AckTimeout`.
 
 ## [1.8.0] - 2026-11-26
 

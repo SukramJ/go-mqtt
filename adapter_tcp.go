@@ -106,8 +106,9 @@ type TCPConfig struct {
 	// floor are raised to it. A broker Server Keep Alive overrides the ping
 	// schedule even below the floor.
 	KeepAlive time.Duration
-	// DialTimeout bounds the dial and CONNECT/CONNACK round-trip (default
-	// 10s; zero or negative selects the default).
+	// DialTimeout bounds the dial, the CONNECT/CONNACK round-trip and the
+	// replay of a resumed session (default 10s; zero or negative selects
+	// the default).
 	DialTimeout time.Duration
 	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
 	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
@@ -273,7 +274,7 @@ type link struct {
 	r    *bufio.Reader
 	w    *bufio.Writer
 
-	sendMu sync.Mutex
+	sendMu sendLock
 	buf    bytes.Buffer
 
 	stop      chan struct{}
@@ -648,8 +649,19 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// ([MQTT-4.4.0-1] / v5 §4.4), and a concurrent Publish passes the link
 	// check the instant the pointer is stored. Until then it keeps failing
 	// fast with ErrNotConnected, per the documented contract.
-	c.replaySession(l)
-	c.replaySubscriptions(l, result)
+	//
+	// The replay writes are bounded by dialCtx — the caller's ctx and the
+	// DialTimeout budget — like the rest of the connect: a broker that
+	// stopped reading cannot hold Connect for AckTimeout per frame.
+	c.replaySession(dialCtx, l)
+	c.replaySubscriptions(dialCtx, l, result)
+	if dialCtx.Err() != nil {
+		// The ctx ended during the replay: some of it may not have been
+		// written. Never establish a session whose replay was cut; the
+		// stored state stays for the next connect.
+		c.teardownLink(l, true)
+		return fmt.Errorf("mqtt/tcp: connect aborted during session replay: %w", context.Cause(dialCtx))
+	}
 	if isStopping(l) {
 		// A replay write failed and tore the link down before it was ever
 		// published. Surface the failure instead of storing a dead link the
@@ -780,13 +792,19 @@ func (c *TCPClient) inflightPermits() int {
 //
 // What the new session cannot carry was dropped before (see
 // [TCPClient.dropUncarriable]).
-func (c *TCPClient) replaySession(l *link) {
+//
+// It stops at the first write that ends the link or the ctx (Connect then
+// fails); the rest stays stored for the next connect.
+func (c *TCPClient) replaySession(ctx context.Context, l *link) {
 	msgs, err := c.store.All()
 	if err != nil {
 		c.logger.Warn("mqtt.tcp.replay_load", slog.String("err", err.Error()))
 		return
 	}
 	for _, m := range msgs {
+		if ctx.Err() != nil || isStopping(l) {
+			return
+		}
 		switch m.Kind {
 		case StoredPublish:
 			if m.Publish == nil {
@@ -794,13 +812,13 @@ func (c *TCPClient) replaySession(l *link) {
 			}
 			p := *m.Publish
 			p.Dup = true
-			if err := c.writeFrame(l, p.Encode); err != nil {
+			if err := c.writeFrameCtx(ctx, l, p.Encode); err != nil {
 				c.logger.Warn("mqtt.tcp.replay_publish",
 					slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
 			}
 		case StoredPubrel:
 			ack := &protocol.AckPacket{Version: c.version, Type: protocol.Pubrel, PacketID: m.ID}
-			if err := c.writeFrame(l, ack.EncodeAck); err != nil {
+			if err := c.writeFrameCtx(ctx, l, ack.EncodeAck); err != nil {
 				c.logger.Warn("mqtt.tcp.replay_pubrel",
 					slog.Uint64("packet_id", uint64(m.ID)), slog.String("err", err.Error()))
 			}
@@ -861,13 +879,19 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 // only surfaces a rejection, so a slow or hostile broker cannot stall the
 // connect path, and the identifier is returned once the ack (or the
 // connection drop) resolves.
-func (c *TCPClient) replaySubscriptions(l *link, res ConnectResult) {
+//
+// A ctx that ends stops it: Connect then fails, and the registrations are
+// replayed by the next connect.
+func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res ConnectResult) {
 	c.subsMu.RLock()
 	subs := make([]subscription, len(c.subs))
 	copy(subs, c.subs)
 	c.subsMu.RUnlock()
 
 	for _, s := range subs {
+		if ctx.Err() != nil {
+			return
+		}
 		if err := subscribeUnsupported(res, s.filter, s.subID); err != nil {
 			c.logger.Warn("mqtt.tcp.resubscribe_unsupported", slog.String("filter", s.filter), slog.String("err", err.Error()))
 			c.reportResubscribeError(s.filter, err)
@@ -894,9 +918,12 @@ func (c *TCPClient) replaySubscriptions(l *link, res ConnectResult) {
 			pkt.Properties = &protocol.Properties{SubscriptionIdentifiers: []uint32{s.subID}}
 		}
 		ch := c.registerWaiter(id, ackClassSuback)
-		if err := c.writeFrame(l, pkt.Encode); err != nil {
+		if err := c.writeFrameCtx(ctx, l, pkt.Encode); err != nil {
 			c.removeWaiter(id, ch)
 			c.ids.ReleaseAt(id, gen)
+			if ctx.Err() != nil {
+				return
+			}
 			c.logger.Warn("mqtt.tcp.resubscribe", slog.String("filter", s.filter), slog.String("err", err.Error()))
 			c.reportResubscribeError(s.filter, err)
 			continue
@@ -949,6 +976,12 @@ func (c *TCPClient) reportResubscribeError(filter string, err error) {
 // fresh link. The wait for the loops runs after connMu is released: the
 // link is already torn down, and a Connect may proceed meanwhile.
 //
+// The DISCONNECT write is bounded by ctx as well (and by AckTimeout): a
+// broker that stopped reading cannot hold Disconnect past ctx. A ctx that
+// has already ended when Disconnect is called still gets the DISCONNECT
+// out where the socket takes it within AckTimeout, so a shutdown passing
+// its cancelled ctx does not trigger the broker's will message.
+//
 // When ctx ends before the loops have exited, Disconnect returns an error
 // wrapping ctx.Err(); the link is torn down either way. A [MessageHandler]
 // runs on the read loop, so a Disconnect called from inside a handler can
@@ -963,7 +996,11 @@ func (c *TCPClient) Disconnect(ctx context.Context) error {
 	}
 	l.graceful.Store(true)
 	dp := &protocol.DisconnectPacket{Version: c.version, ReasonCode: protocol.NormalDisconnection}
-	_ = c.writeFrame(l, dp.Encode)
+	wctx := ctx
+	if ctx.Err() != nil {
+		wctx = context.WithoutCancel(ctx)
+	}
+	_ = c.writeFrameCtx(wctx, l, dp.Encode)
 	c.teardownLink(l, true)
 	c.connMu.Unlock()
 
@@ -979,27 +1016,43 @@ func (c *TCPClient) Disconnect(ctx context.Context) error {
 	return nil
 }
 
-// writeFrame encodes one packet fully into the link's scratch buffer under
-// sendMu, enforces the negotiated outbound size limit, then writes and
-// flushes it in a single pass so a partial write never leaves a truncated
-// fixed header on the wire. A nil link (already disconnected) yields
-// [ErrNotConnected].
+// writeFrame is [TCPClient.writeFrameCtx] with no ctx: the client's own
+// writes (acknowledgements, PINGREQ, protocol-error DISCONNECT), bounded by
+// AckTimeout alone.
+func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
+	return c.writeFrameCtx(context.Background(), l, encode)
+}
+
+// writeFrameCtx encodes one packet fully into the link's scratch buffer
+// under sendMu, enforces the negotiated outbound size limit, then writes
+// and flushes it in a single pass so a partial write never leaves a
+// truncated fixed header on the wire. A nil link (already disconnected)
+// yields [ErrNotConnected].
 //
 // Every write is bounded by an AckTimeout write deadline: a broker (or a
 // half-open NAT path) that stops reading fills the kernel send buffer and
 // would otherwise park the writer — holding sendMu — for the TCP
 // retransmission timeout (~15 min), freezing every Publish AND the
-// keep-alive watchdog (whose PINGREQ blocks on the same mutex). A failed
+// keep-alive watchdog (whose PINGREQ blocks on the same lock). A failed
 // write or flush tears the link down here rather than in the callers: the
 // deadline may have expired mid-write, leaving a truncated frame on the
 // wire and a poisoned bufio.Writer, so the link is unusable for any
 // subsequent frame. Pre-wire failures (encode errors, ErrPacketTooLarge)
 // leave the link intact.
-func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
+//
+// ctx bounds the call too. The wait for sendMu ends with ctx.Err() and
+// nothing written (the link stays up); once writing, a ctx deadline earlier
+// than AckTimeout is the write deadline, and a ctx cancelled mid-write
+// poisons it. A write cut that way is a failed write like any other: it
+// tears the link down, and the error wraps both ctx.Err() and the socket
+// error.
+func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.Writer) error) error {
 	if l == nil {
 		return ErrNotConnected
 	}
-	l.sendMu.Lock()
+	if err := l.sendMu.lockCtx(ctx); err != nil {
+		return err
+	}
 	l.buf.Reset()
 	if err := encode(&l.buf); err != nil {
 		l.sendMu.Unlock()
@@ -1011,12 +1064,31 @@ func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
 	}
 	// l.conn is nil only for the bare links package tests construct; a
 	// dialed link always carries its socket.
+	var poisoned chan struct{}
+	stopPoison := func() bool { return true }
 	if l.conn != nil {
-		_ = l.conn.SetWriteDeadline(time.Now().Add(c.cfg.AckTimeout))
+		deadline := time.Now().Add(c.cfg.AckTimeout)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		_ = l.conn.SetWriteDeadline(deadline)
+		if ctx.Done() != nil {
+			conn := l.conn
+			poisoned = make(chan struct{})
+			stopPoison = context.AfterFunc(ctx, func() {
+				_ = conn.SetWriteDeadline(time.Unix(1, 0))
+				close(poisoned)
+			})
+		}
 	}
 	_, err := l.w.Write(l.buf.Bytes())
 	if err == nil {
 		err = l.w.Flush()
+	}
+	if !stopPoison() {
+		// The cancel poisoned (or is poisoning) the deadline: let it
+		// finish before the next writer sets its own.
+		<-poisoned
 	}
 	if err == nil && l.conn != nil {
 		_ = l.conn.SetWriteDeadline(time.Time{})
@@ -1027,10 +1099,46 @@ func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
 	if err != nil {
 		l.writeFailed.Store(true)
 		c.teardownLink(l, l.graceful.Load())
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("mqtt/tcp: write cut short: %w: %w", ctxErr, err)
+		}
 		return err
 	}
 	return nil
 }
+
+// sendLock is link.sendMu: a mutex whose Lock can also give up when a ctx
+// ends (a one-slot channel). The zero value is unlocked and ready to use.
+type sendLock struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (s *sendLock) slot() chan struct{} {
+	s.once.Do(func() { s.ch = make(chan struct{}, 1) })
+	return s.ch
+}
+
+// Lock takes the lock, waiting as long as it takes.
+func (s *sendLock) Lock() { s.slot() <- struct{}{} }
+
+// lockCtx takes the lock unless ctx ends first; it never returns holding
+// the lock with an error, and never takes it for a ctx already done.
+func (s *sendLock) lockCtx(ctx context.Context) error {
+	select {
+	case s.slot() <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		s.Unlock()
+		return err
+	}
+	return nil
+}
+
+// Unlock releases the lock.
+func (s *sendLock) Unlock() { <-s.slot() }
 
 // teardownLink closes a connection exactly once. It stops the loops, closes
 // the socket, clears the link pointer if it is still current, fails every

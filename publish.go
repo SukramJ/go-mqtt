@@ -84,7 +84,7 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 	}
 
 	if qos == QoS0 {
-		return c.writeFrame(l, pkt.Encode)
+		return c.writeFrameCtx(ctx, l, pkt.Encode)
 	}
 	return c.publishAcked(ctx, l, pkt)
 }
@@ -147,7 +147,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		return err
 	}
 
-	if err := c.writeFrame(l, pkt.Encode); err != nil {
+	if err := c.writeFrameCtx(ctx, l, pkt.Encode); err != nil {
 		c.removeWaiter(id, ch)
 		// The stored entry, the identifier and the send-quota permit are one
 		// unit: either this failed send owns all three and tears them all
@@ -401,7 +401,7 @@ func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want
 		return ackResult{}, err
 	}
 	ch := c.registerWaiter(id, want)
-	if err := c.writeFrame(l, mk(id).Encode); err != nil {
+	if err := c.writeFrameCtx(ctx, l, mk(id).Encode); err != nil {
 		c.removeWaiter(id, ch)
 		c.ids.ReleaseAt(id, gen)
 		return ackResult{}, err

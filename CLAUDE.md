@@ -125,7 +125,10 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   deadline, so a partial encode can never leave a truncated frame on
   the wire and a broker that stops reading cannot wedge the send path
   (a failed write/flush tears the link down — the stream may hold a
-  truncated frame). Ack waiters are typed by acknowledgement class
+  truncated frame). The caller's ctx bounds it too (`writeFrameCtx`:
+  the `sendMu` wait ends with the ctx, an earlier ctx deadline is the
+  write deadline, a cancel cuts the write and tears the link down);
+  Connect's session replay runs under the dial ctx (DialTimeout). Ack waiters are typed by acknowledgement class
   (`ackClass`), and `quota`/`idAllocator` releases are
   generation-checked so a goroutine stalled across a reconnect cannot
   corrupt the new session's accounting. Malformed inbound acks
