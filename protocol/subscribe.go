@@ -65,7 +65,8 @@ type SubscribePacket struct {
 }
 
 // Encode writes the SUBSCRIBE packet to w. It must carry a supported
-// [Version], a non-zero packet identifier ([MQTT-2.2.1-3]) and at least one
+// [Version], a non-zero packet identifier ([MQTT-2.2.1-3] / 3.1.1
+// [MQTT-2.3.1-1]) and at least one
 // subscription (MQTT 5.0 §3.8.3); otherwise [ErrProtocolViolation]. Illegal
 // options or properties — including more than one Subscription Identifier
 // (§3.8.2.1.2) — surface [ErrProtocolViolation] from their encoders.
@@ -167,7 +168,8 @@ var unsubackReasonV50 = map[byte]bool{
 // DecodeSuback decodes a SUBACK body for protocol version v: a packet
 // identifier, a [V50]-only property block, then one reason code byte per
 // subscription. At least one reason code is required (MQTT 5.0 §3.9.3), the
-// packet identifier must be non-zero ([MQTT-2.2.1-3]) and every reason code
+// packet identifier must be non-zero ([MQTT-2.2.1-6] / 3.1.1
+// [MQTT-2.3.1-7]) and every reason code
 // must be one the version defines (see subackReasonV311 /
 // subackReasonV50 in subscribe.go). Any truncation, illegal property, out-of-range reason
 // code or empty payload yields an error wrapping [ErrMalformedPacket];
@@ -233,7 +235,8 @@ type UnsubscribePacket struct {
 }
 
 // Encode writes the UNSUBSCRIBE packet to w. It must carry a supported
-// [Version], a non-zero packet identifier ([MQTT-2.2.1-3]) and at least one
+// [Version], a non-zero packet identifier ([MQTT-2.2.1-3] / 3.1.1
+// [MQTT-2.3.1-1]) and at least one
 // filter (MQTT 5.0 §3.10.3); otherwise [ErrProtocolViolation]. Illegal
 // properties surface [ErrProtocolViolation] from the property encoder.
 func (p *UnsubscribePacket) Encode(w io.Writer) error {
@@ -284,7 +287,8 @@ type UnsubackPacket struct {
 // [V50] UNSUBACK adds a property block and one reason code byte per filter
 // (at least one), each of which must be defined for UNSUBACK (see
 // unsubackReasonV50 in subscribe.go). Any truncation, trailing byte,
-// illegal property, zero packet identifier ([MQTT-2.2.1-3]), out-of-range reason code or
+// illegal property, zero packet identifier ([MQTT-2.2.1-6] / 3.1.1
+// [MQTT-2.3.1-7]), out-of-range reason code or
 // empty [V50] payload yields an error wrapping [ErrMalformedPacket];
 // decoding never panics. An unsupported version yields
 // [ErrProtocolViolation] once a non-zero packet identifier has been read

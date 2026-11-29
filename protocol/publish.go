@@ -29,7 +29,7 @@ type PublishPacket struct {
 
 // Encode writes the PUBLISH packet to w. An unsupported [Version], a QoS
 // above 2, a QoS 1 or 2 message with a zero packet identifier
-// ([MQTT-2.2.1-3]) and DUP set on a QoS 0 message ([MQTT-3.3.1-2]) all
+// ([MQTT-2.2.1-3] / 3.1.1 [MQTT-2.3.1-1]) and DUP set on a QoS 0 message ([MQTT-3.3.1-2]) all
 // yield [ErrProtocolViolation]. Properties illegal for PUBLISH — including
 // a Topic Alias of 0 (§3.3.2.3.4) — surface [ErrProtocolViolation] from the
 // property encoder. For [V311] no property block is written.
@@ -95,8 +95,9 @@ func (p *PublishPacket) Encode(w io.Writer) error {
 // DecodePublish decodes a PUBLISH packet for protocol version v. header is
 // the fixed-header byte (DUP/QoS/RETAIN live in its low nibble); body is
 // the remaining bytes. A QoS of 3, DUP set at QoS 0 ([MQTT-3.3.1-2]), a
-// QoS 1/2 packet with a zero packet identifier ([MQTT-2.2.1-2]), a topic
-// name containing a wildcard character ([MQTT-3.3.2-2]) and an empty topic
+// QoS 1/2 packet with a zero packet identifier ([MQTT-2.2.1-4] (v5) /
+// [MQTT-2.3.1-1] (v3.1.1): a QoS>0 PUBLISH requires a non-zero packet
+// id), a topic name containing a wildcard character ([MQTT-3.3.2-2]) and an empty topic
 // name (legal only on [V50] when a Topic Alias property resolves it,
 // §3.3.2.1) are all illegal and yield [ErrMalformedPacket]. For [V50] a
 // property block follows the packet identifier; an unsupported version
@@ -228,8 +229,9 @@ func ackTarget(t PacketType) (propTarget, bool) {
 // EncodeAck writes the acknowledgement packet to w. Type must be one of
 // PUBACK/PUBREC/PUBREL/PUBCOMP; any other yields [ErrProtocolViolation], as
 // do an unsupported [Version] and a zero packet identifier
-// ([MQTT-2.2.1-3]). For [V311] the body is exactly the packet identifier.
-// For [V50] the reason code and property block are omitted when the reason
+// ([MQTT-2.2.1-5] / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the
+// identifier of the PUBLISH it answers, which is never 0). For [V311]
+// the body is exactly the packet identifier. For [V50] the reason code and property block are omitted when the reason
 // code is 0x00 (Success) and there are no properties (the spec short form);
 // a non-zero reason with no properties writes a three-byte body; properties
 // force the full form. PUBREL is written with fixed-header flags 0x02.
@@ -241,8 +243,8 @@ func (p *AckPacket) EncodeAck(w io.Writer) error {
 	if !ok {
 		return fmt.Errorf("%w: %s is not an acknowledgement packet", ErrProtocolViolation, p.Type)
 	}
-	// [MQTT-2.2.1-3]: every packet with a packet identifier must carry a
-	// non-zero one — an acknowledgement always does.
+	// [MQTT-2.2.1-5] / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the
+	// identifier of the PUBLISH it answers, which is never 0.
 	if p.PacketID == 0 {
 		return fmt.Errorf("%w: %s with zero packet identifier", ErrProtocolViolation, p.Type)
 	}
@@ -274,8 +276,9 @@ func (p *AckPacket) EncodeAck(w io.Writer) error {
 // [V311] two-byte form (packet identifier only) and all three [V50] forms:
 // two bytes (reason 0x00, no properties), three bytes (reason code, no
 // properties), and the full form with a property block. Any truncation,
-// trailing byte, illegal property, zero packet identifier ([MQTT-2.2.1-3])
-// or non-acknowledgement type yields an error wrapping
+// trailing byte, illegal property, zero packet identifier ([MQTT-2.2.1-5]
+// / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the identifier of the
+// PUBLISH it answers, which is never 0) or non-acknowledgement type yields an error wrapping
 // [ErrMalformedPacket]; decoding never panics.
 func DecodeAck(v Version, t PacketType, body []byte) (*AckPacket, error) {
 	target, ok := ackTarget(t)

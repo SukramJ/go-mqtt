@@ -385,7 +385,7 @@ func TestEncodeUnsupportedVersionRejected(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // F-25: packet identifier 0 is illegal wherever one is carried
-// ([MQTT-2.2.1-3])
+// ([MQTT-2.2.1-3] to -6; 3.1.1 [MQTT-2.3.1-1], -6, -7)
 // ---------------------------------------------------------------------------
 
 func TestPacketIdentifierZeroRejectedOnEncode(t *testing.T) {

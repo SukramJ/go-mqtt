@@ -78,8 +78,9 @@ func TestPropertySpecMatchesTable24(t *testing.T) {
 	}
 }
 
-// TestDecodeUTF8Edges feeds the edge cases of [MQTT-1.5.4-1] and
-// [MQTT-1.5.4-2] (and the BOM of [MQTT-1.5.4-3]) through DecodePublish,
+// TestDecodeUTF8Edges feeds the edge cases of [MQTT-1.5.4-1] (3.1.1
+// [MQTT-1.5.3-1]) and [MQTT-1.5.4-2] (3.1.1 [MQTT-1.5.3-2]) (and the BOM of
+// [MQTT-1.5.4-3], 3.1.1 [MQTT-1.5.3-3]) through DecodePublish,
 // once as the topic name and once (MQTT 5.0) as a Content Type property
 // string. The decoder checks well-formedness and U+0000 only
 // (cursor.readString): an ill-formed sequence or U+0000 is malformed, a

@@ -243,10 +243,12 @@ func readVarintFrom(r io.Reader) (uint32, error) {
 
 // nonMinimalVarint reports whether a variable byte integer that terminated
 // on its (zero-based) byte index i with terminating byte last used more
-// bytes than necessary. [MQTT-1.5.5-1] fixes exactly one encoding per
-// value, so a terminating byte contributing nothing (0x00) after at least
-// one continuation byte — e.g. 0x81 0x00 for the value 1 — is a Malformed
-// Packet rather than an alternative spelling. Shared by both varint
+// bytes than necessary. [MQTT-1.5.5-1] (MQTT 5.0) fixes exactly one
+// encoding per value; 3.1.1 §2.2.3 states no such rule, and this codec
+// applies the 5.0 rule on both dialects. So a terminating byte
+// contributing nothing (0x00) after at least one continuation byte — e.g.
+// 0x81 0x00 for the value 1 — is a Malformed Packet rather than an
+// alternative spelling. Shared by both varint
 // readers so the stream and cursor paths cannot drift apart.
 func nonMinimalVarint(i int, last byte) bool { return i > 0 && last == 0x00 }
 
@@ -286,7 +288,8 @@ func appendVarint(buf *bytes.Buffer, v uint32) {
 // prefix + bytes). It returns [ErrStringTooLong] rather than silently
 // truncating a string longer than 65535 bytes, and enforces the same
 // §1.5.4 well-formedness rules [readString] checks on decode — well-formed
-// UTF-8 [MQTT-1.5.4-1] and no embedded U+0000 [MQTT-1.5.4-2] — wrapping
+// UTF-8 [MQTT-1.5.4-1] (3.1.1 [MQTT-1.5.3-1]) and no embedded U+0000
+// [MQTT-1.5.4-2] (3.1.1 [MQTT-1.5.3-2]) — wrapping
 // [ErrProtocolViolation] so encode never silently produces wire bytes this
 // codec's own decoder (or any conformant peer) would then reject as a
 // Malformed Packet.
@@ -413,8 +416,9 @@ func (c *cursor) readVarint() (uint32, error) {
 
 // readString reads a two-byte-prefixed MQTT UTF-8 string and enforces the
 // well-formedness rules every MQTT UTF-8 encoded string must satisfy
-// (§1.5.4): the bytes MUST be well-formed UTF-8 [MQTT-1.5.4-1] and MUST NOT
-// contain U+0000 [MQTT-1.5.4-2]. A receiver treats a violation as a
+// (§1.5.4): the bytes MUST be well-formed UTF-8 [MQTT-1.5.4-1] (3.1.1
+// [MQTT-1.5.3-1]) and MUST NOT contain U+0000 [MQTT-1.5.4-2] (3.1.1
+// [MQTT-1.5.3-2]). A receiver treats a violation as a
 // Malformed Packet (§4.13), so both are surfaced wrapping
 // [ErrMalformedPacket] rather than handed on as a corrupt topic/property.
 func (c *cursor) readString() (string, error) {
