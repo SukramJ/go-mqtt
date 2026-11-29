@@ -342,7 +342,7 @@ func TestWriteFrameDeadlineTearsDownWedgedSocket(t *testing.T) {
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "wedged"})
 	c.cfg.AckTimeout = 200 * time.Millisecond
-	l := &link{conn: client, w: bufio.NewWriter(client), stop: make(chan struct{})}
+	l := c.newLink(client, bufio.NewReader(client), bufio.NewWriter(client))
 	c.link.Store(l)
 
 	pkt := &protocol.PublishPacket{

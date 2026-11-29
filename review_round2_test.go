@@ -11,11 +11,9 @@ package mqtt
 // id on the ack-timeout path.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"testing"
 	"time"
 
@@ -92,12 +90,7 @@ func TestReadLoopDropsBufferedFrameAfterLinkStopped(t *testing.T) {
 	if err := ack.EncodeAck(&buf); err != nil {
 		t.Fatalf("encode puback: %v", err)
 	}
-	l := &link{
-		r:          bufio.NewReader(&buf),
-		stop:       make(chan struct{}),
-		inboundMax: c.inboundMax,
-		aliases:    map[uint16]string{},
-	}
+	l := r8iLink(t, c, &buf, nil)
 	close(l.stop)
 
 	l.wg.Add(1)
@@ -127,7 +120,7 @@ func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "reqack-timeout", ProtocolVersion: ProtocolV50})
 	c.cfg.AckTimeout = 50 * time.Millisecond
-	l := &link{w: bufio.NewWriter(io.Discard), stop: make(chan struct{})}
+	l := r8iLink(t, c, nil, nil)
 
 	_, err := c.requestAck(context.Background(), l, "SUBSCRIBE", ackClassSuback, func(id uint16) frameEncoder {
 		return &protocol.SubscribePacket{

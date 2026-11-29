@@ -365,6 +365,23 @@ type link struct {
 	inboundQoS2 map[uint16]struct{}
 }
 
+// newLink builds the per-connection state over one socket. Connect and the
+// package tests that drive the loops on a hand-made link both build it
+// here, so no link reaches the read loop without its stop channel, alias
+// table or inbound QoS 2 set (MQ-P3-test-04); Connect adds the negotiated
+// limits and the session generations.
+func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *link {
+	return &link{
+		conn:        conn,
+		r:           r,
+		w:           w,
+		stop:        make(chan struct{}),
+		aliases:     make(map[uint16]string),
+		inboundQoS2: make(map[uint16]struct{}),
+		inboundMax:  c.inboundMax,
+	}
+}
+
 // TCPClient is a reconnecting MQTT 3.1.1 / 5.0 client over TCP or TLS. It
 // implements both [Client] (Publish + Subscribe/Unsubscribe) and
 // [Connector] (Connect + Disconnect) so a [Lifecycle] can drive its full
@@ -673,18 +690,10 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 
 	result := c.buildConnectResult(ack)
 
-	l := &link{
-		conn:         conn,
-		r:            br,
-		w:            bw,
-		stop:         make(chan struct{}),
-		aliases:      make(map[uint16]string),
-		inboundQoS2:  make(map[uint16]struct{}),
-		outboundMax:  result.MaximumPacketSize,
-		inboundMax:   c.inboundMax,
-		pingInterval: c.effectivePingInterval(result),
-		readBytes:    readBytes,
-	}
+	l := c.newLink(conn, br, bw)
+	l.outboundMax = result.MaximumPacketSize
+	l.pingInterval = c.effectivePingInterval(result)
+	l.readBytes = readBytes
 
 	c.applySession(result)
 	// Capture the session generations this link owns, AFTER applySession has
@@ -1224,24 +1233,20 @@ func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.W
 		l.sendMu.Unlock()
 		return ErrPacketTooLarge
 	}
-	// l.conn is nil only for the bare links package tests construct; a
-	// dialed link always carries its socket.
 	var poisoned chan struct{}
 	stopPoison := func() bool { return true }
-	if l.conn != nil {
-		deadline := time.Now().Add(c.cfg.AckTimeout)
-		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-			deadline = d
-		}
-		_ = l.conn.SetWriteDeadline(deadline)
-		if ctx.Done() != nil {
-			conn := l.conn
-			poisoned = make(chan struct{})
-			stopPoison = context.AfterFunc(ctx, func() {
-				_ = conn.SetWriteDeadline(time.Unix(1, 0))
-				close(poisoned)
-			})
-		}
+	deadline := time.Now().Add(c.cfg.AckTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = l.conn.SetWriteDeadline(deadline)
+	if ctx.Done() != nil {
+		conn := l.conn
+		poisoned = make(chan struct{})
+		stopPoison = context.AfterFunc(ctx, func() {
+			_ = conn.SetWriteDeadline(time.Unix(1, 0))
+			close(poisoned)
+		})
 	}
 	_, err := l.w.Write(l.buf.Bytes())
 	if err == nil {
@@ -1252,7 +1257,7 @@ func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.W
 		// finish before the next writer sets its own.
 		<-poisoned
 	}
-	if err == nil && l.conn != nil {
+	if err == nil {
 		_ = l.conn.SetWriteDeadline(time.Time{})
 	}
 	// sendMu is a leaf lock: release it before teardownLink acquires

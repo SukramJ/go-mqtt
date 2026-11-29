@@ -535,7 +535,8 @@ func TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := NewTCPClient(newIntegrationConfig("tcp://127.0.0.1:1", "r7-order"))
 			c.quota.reset(1)
-			l := &link{stop: make(chan struct{}), quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+			l := r8iLink(t, c, nil, nil)
+			l.quotaGen, l.idGen = c.quota.generation(), c.ids.generation()
 			id, ch := r7Outbound(t, c)
 
 			// Hold the waiter table: the ack handler blocks where it signals
@@ -603,7 +604,8 @@ func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
 	c.established = true
 	const rm = 4
 	c.quota.reset(rm)
-	l1 := &link{stop: make(chan struct{}), quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+	l1 := r8iLink(t, c, nil, nil)
+	l1.quotaGen, l1.idGen = c.quota.generation(), c.ids.generation()
 	c.link.Store(l1)
 	id, _ := r7Outbound(t, c)
 
@@ -623,7 +625,8 @@ func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
 		res := ConnectResult{SessionPresent: true, ReceiveMaximum: rm, MaximumQoS: QoS2, RetainAvailable: true}
 		c.applySession(res)
 		replayed, _ = c.store.All() // what replaySession puts on the wire
-		l2 := &link{stop: make(chan struct{}), quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+		l2 := r8iLink(t, c, nil, nil)
+		l2.quotaGen, l2.idGen = c.quota.generation(), c.ids.generation()
 		c.link.Store(l2)
 	}()
 	time.Sleep(100 * time.Millisecond)

@@ -13,9 +13,7 @@ package mqtt
 // equivalent through a live reconnect would be flaky.
 
 import (
-	"bufio"
 	"context"
-	"io"
 	"testing"
 	"time"
 
@@ -55,7 +53,8 @@ func TestReplaySubscriptionsWriteFrameTooLargeSkipsWithWarn(t *testing.T) {
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "replay-toolarge"})
 	c.subs = []subscription{{filter: "topic/too/long/to/fit", options: protocol.SubscribeOptions{QoS: 0}}}
-	l := &link{w: bufio.NewWriter(io.Discard), outboundMax: 5, stop: make(chan struct{})}
+	l := r8iLink(t, c, nil, nil)
+	l.outboundMax = 5
 
 	done := make(chan struct{})
 	go func() {
@@ -83,7 +82,7 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 	t.Parallel()
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "await-stopped"})
-	l := &link{stop: make(chan struct{})}
+	l := r8iLink(t, c, nil, nil)
 	close(l.stop)
 
 	id, gen, err := c.ids.Acquire()
@@ -120,7 +119,7 @@ func TestKeepAliveLoopDisabledWhenPingIntervalNonPositive(t *testing.T) {
 	t.Parallel()
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "keepalive-disabled"})
-	l := &link{stop: make(chan struct{})}
+	l := r8iLink(t, c, nil, nil)
 	l.wg.Add(1)
 
 	done := make(chan struct{})

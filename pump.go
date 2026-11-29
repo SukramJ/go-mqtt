@@ -413,12 +413,8 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 // inboundQuotaExceeded reports whether a new inbound QoS 2 exchange would
 // exceed the Receive Maximum this client advertised. Only an MQTT 5.0 link
 // with a configured [TCPConfig.ReceiveMaximum] has one; otherwise the
-// identifier space (65 535) is the bound. It also makes sure the link's
-// exchange set exists (a link built by a test may not have one).
+// identifier space (65 535) is the bound.
 func (c *TCPClient) inboundQuotaExceeded(l *link) bool {
-	if l.inboundQoS2 == nil {
-		l.inboundQoS2 = make(map[uint16]struct{})
-	}
 	if c.version != protocol.V50 || c.cfg.ReceiveMaximum == 0 {
 		return false
 	}

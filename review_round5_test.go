@@ -80,15 +80,9 @@ func newR5(t *testing.T, v protocol.Version, mod func(*TCPConfig), stream []byte
 	c := NewTCPClient(cfg)
 	c.applySession(ConnectResult{ReceiveMaximum: 16})
 	out := &bytes.Buffer{}
-	l := &link{
-		r:          bufio.NewReader(bytes.NewReader(stream)),
-		w:          bufio.NewWriter(out),
-		stop:       make(chan struct{}),
-		aliases:    make(map[uint16]string),
-		inboundMax: c.inboundMax,
-		quotaGen:   c.quota.generation(),
-		idGen:      c.ids.generation(),
-	}
+	l := r8iLink(t, c, bytes.NewReader(stream), out)
+	l.quotaGen = c.quota.generation()
+	l.idGen = c.ids.generation()
 	c.link.Store(l)
 	return &r5Session{c: c, l: l, out: out, log: logs}
 }

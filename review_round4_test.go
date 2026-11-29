@@ -27,7 +27,6 @@ package mqtt
 // and OnStateChange callbacks firing out of transition order (F-21).
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -361,7 +360,8 @@ func TestCompleteOutboundBooksAgainstItsOwnSession(t *testing.T) {
 
 	// Session A: a single permit, one in-flight QoS 1 PUBLISH holding it.
 	c.quota.reset(1)
-	l := &link{quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+	l := r8iLink(t, c, nil, nil)
+	l.quotaGen, l.idGen = c.quota.generation(), c.ids.generation()
 	id, _, err := c.ids.Acquire()
 	if err != nil {
 		t.Fatalf("acquire id: %v", err)
@@ -1002,9 +1002,10 @@ func TestPingCounterIsIncrementedBeforeTheWrite(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "ping-order"})
-		l := &link{stop: make(chan struct{}), pingInterval: 50 * time.Millisecond}
-		w := &pingRaceWriter{l: l, fired: make(chan struct{})}
-		l.w = bufio.NewWriter(w)
+		w := &pingRaceWriter{fired: make(chan struct{})}
+		l := r8iLink(t, c, nil, w)
+		l.pingInterval = 50 * time.Millisecond
+		w.l = l
 
 		l.wg.Add(1)
 		go c.keepAliveLoop(l)
