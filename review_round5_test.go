@@ -121,7 +121,7 @@ func (s *r5Session) acks(t *testing.T, v protocol.Version) []string {
 	t.Helper()
 	var out []string
 	for _, f := range s.written(t) {
-		switch f.PacketType() {
+		switch f.PacketType() { //nolint:exhaustive // only acknowledgements and DISCONNECT are listed
 		case protocol.Puback, protocol.Pubrec, protocol.Pubcomp:
 			a, err := protocol.DecodeAck(v, f.PacketType(), f.Body)
 			if err != nil {
@@ -204,8 +204,8 @@ func TestOversizedPublishV311SkippedAndAcknowledged(t *testing.T) {
 // whose variable header does not fit its length, still ends the link.
 func TestOversizedNonPublishV311TearsDown(t *testing.T) {
 	v := protocol.V311
-	suback := append([]byte{0x90, 0x88, 0x04}, bytes.Repeat([]byte{0}, 0x208)...) // SUBACK, 520 bytes
-	badHeader := []byte{0x32, 0x88, 0x04, 0xFF, 0xFF}                               // topic length 65535 > remaining
+	suback := append([]byte{0x90, 0x88, 0x04}, make([]byte, 0x208)...) // SUBACK, 520 bytes
+	badHeader := []byte{0x32, 0x88, 0x04, 0xFF, 0xFF}                  // topic length 65535 > remaining
 	for name, stream := range map[string][]byte{"suback": suback, "publish header overruns": badHeader} {
 		t.Run(name, func(t *testing.T) {
 			s := newR5(t, v, nil, r5Stream(stream,
@@ -227,8 +227,10 @@ func TestOversizedNonPublishV311TearsDown(t *testing.T) {
 // 0x81 (§3.1.2.11.4, §4.13.1).
 func TestOversizedAndMalformedLengthV5SendDisconnect(t *testing.T) {
 	v := protocol.V50
-	big := r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "big", QoS: 1, PacketID: 3,
-		Payload: bytes.Repeat([]byte{'x'}, 4*r5MaxPacket)})
+	big := r5Publish(t, &protocol.PublishPacket{
+		Version: v, Topic: "big", QoS: 1, PacketID: 3,
+		Payload: bytes.Repeat([]byte{'x'}, 4*r5MaxPacket),
+	})
 	for name, tc := range map[string]struct {
 		stream []byte
 		want   string
@@ -286,8 +288,10 @@ func TestHandlerPanicIsContained(t *testing.T) {
 func TestStampedPublishMustMatchFilter(t *testing.T) {
 	v := protocol.V50
 	stamp := func(topic string) []byte {
-		return r5Publish(t, &protocol.PublishPacket{Version: v, Topic: topic, Payload: []byte("x"),
-			Properties: &protocol.Properties{SubscriptionIdentifiers: []uint32{7}}})
+		return r5Publish(t, &protocol.PublishPacket{
+			Version: v, Topic: topic, Payload: []byte("x"),
+			Properties: &protocol.Properties{SubscriptionIdentifiers: []uint32{7}},
+		})
 	}
 	s := newR5(t, v, nil, r5Stream(stamp("x/y"), stamp("cmd/a/set")))
 	got := s.recorder("cmd/+/set", 7)
@@ -401,9 +405,15 @@ func TestTCPConfigFormattingRedactsSecrets(t *testing.T) {
 	lg.Info("cfg", "cfg", &cfg)
 	var jsonLogs bytes.Buffer
 	slog.New(slog.NewJSONHandler(&jsonLogs, nil)).Info("cfg", slog.Any("cfg", cfg))
+	// Each verb is a formatting path under test, so the Sprintf calls stay.
 	outs := []string{
-		fmt.Sprintf("%v", cfg), fmt.Sprintf("%+v", cfg), fmt.Sprintf("%#v", cfg), fmt.Sprintf("%s", cfg),
-		fmt.Sprintf("%v", &cfg), fmt.Sprintf("%+v", &cfg), logs.String(), jsonLogs.String(),
+		fmt.Sprintf("%v", cfg),   //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%+v", cfg),  //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%#v", cfg),  //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%s", cfg),   //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%v", &cfg),  //nolint:gocritic,staticcheck // this verb is the path under test
+		fmt.Sprintf("%+v", &cfg), //nolint:gocritic,staticcheck // this verb is the path under test
+		logs.String(), jsonLogs.String(),
 	}
 	for i, out := range outs {
 		if strings.Contains(out, "pw-secret") || strings.Contains(out, "urlpw") {

@@ -131,10 +131,14 @@ func matchTopicBySplit(filter, topic string) bool {
 // TestMatchTopicWalkAgreesWithSplit compares the in-place matcher with
 // the splitting reference over every pair of a filter and topic corpus.
 func TestMatchTopicWalkAgreesWithSplit(t *testing.T) {
-	filters := []string{"", "#", "+", "/", "/#", "+/#", "a", "a/", "a/#", "a/+", "a/+/c", "+/+",
-		"a/b/c", "a//c", "+//#", "$SYS/#", "$share/g/a/+", "$share/g/#", "a/b/#", "//", "+/+/+"}
-	topics := []string{"", "/", "a", "a/", "a/b", "a/b/c", "a//c", "a/b/c/d", "/a", "//", "$SYS/x",
-		"b", "a/c", "x/y/z"}
+	filters := []string{
+		"", "#", "+", "/", "/#", "+/#", "a", "a/", "a/#", "a/+", "a/+/c", "+/+",
+		"a/b/c", "a//c", "+//#", "$SYS/#", "$share/g/a/+", "$share/g/#", "a/b/#", "//", "+/+/+",
+	}
+	topics := []string{
+		"", "/", "a", "a/", "a/b", "a/b/c", "a//c", "a/b/c/d", "/a", "//", "$SYS/x",
+		"b", "a/c", "x/y/z",
+	}
 	for _, f := range filters {
 		for _, tp := range topics {
 			if got, want := MatchTopic(f, tp), matchTopicBySplit(f, tp); got != want {
