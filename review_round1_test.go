@@ -219,6 +219,7 @@ func TestApplySessionSeedsQuotaMinusInflight(t *testing.T) {
 
 	// Resumed session: 2 outbound in flight -> quota = 2 - 2 = 0.
 	resumed := newClient(false)
+	resumed.established = true
 	seedInflight(resumed)
 	resumed.applySession(result)
 	if got := quotaAvail(resumed.quota); got != 0 {

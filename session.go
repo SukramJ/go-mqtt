@@ -105,6 +105,12 @@ type containsStore interface {
 	Contains(id uint16, kind StoredKind) bool
 }
 
+// getStore is the optional single-entry lookup a [SessionStore] may
+// implement, like [containsStore]; the client falls back to All.
+type getStore interface {
+	Get(id uint16, kind StoredKind) (StoredMessage, bool)
+}
+
 // memStore is the default in-memory [SessionStore]: a mutex-guarded map
 // with a monotonic sequence counter. It is constructor-internal in v1.0;
 // there is no configuration hook to substitute a persistent store yet.
@@ -117,6 +123,7 @@ type memStore struct {
 var (
 	_ SessionStore  = (*memStore)(nil)
 	_ containsStore = (*memStore)(nil)
+	_ getStore      = (*memStore)(nil)
 )
 
 // newMemStore returns an empty in-memory session store.
@@ -154,6 +161,14 @@ func (s *memStore) Contains(id uint16, kind StoredKind) bool {
 	_, ok := s.msgs[storeKey{id: id, kind: kind}]
 	s.mu.Unlock()
 	return ok
+}
+
+// Get implements getStore.
+func (s *memStore) Get(id uint16, kind StoredKind) (StoredMessage, bool) {
+	s.mu.Lock()
+	m, ok := s.msgs[storeKey{id: id, kind: kind}]
+	s.mu.Unlock()
+	return m, ok
 }
 
 // All implements [SessionStore].

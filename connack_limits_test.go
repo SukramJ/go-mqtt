@@ -19,7 +19,7 @@ func TestValidateConnackLimits(t *testing.T) {
 	t.Parallel()
 
 	zero16, one16 := uint16(0), uint16(1)
-	zero32, one32 := uint32(0), uint32(1)
+	zero32, one32, six32 := uint32(0), uint32(1), uint32(6)
 	cases := []struct {
 		name string
 		v    protocol.Version
@@ -29,7 +29,8 @@ func TestValidateConnackLimits(t *testing.T) {
 		{"v5 no properties", protocol.V50, nil, false},
 		{"v5 Receive Maximum 0", protocol.V50, &protocol.Properties{ReceiveMaximum: &zero16}, true},
 		{"v5 Maximum Packet Size 0", protocol.V50, &protocol.Properties{MaximumPacketSize: &zero32}, true},
-		{"v5 both 1", protocol.V50, &protocol.Properties{ReceiveMaximum: &one16, MaximumPacketSize: &one32}, false},
+		{"v5 Receive Maximum 1, Maximum Packet Size 1", protocol.V50, &protocol.Properties{ReceiveMaximum: &one16, MaximumPacketSize: &one32}, true},
+		{"v5 Receive Maximum 1, Maximum Packet Size 6", protocol.V50, &protocol.Properties{ReceiveMaximum: &one16, MaximumPacketSize: &six32}, false},
 		{"v3.1.1 Receive Maximum 0 ignored", protocol.V311, &protocol.Properties{ReceiveMaximum: &zero16}, false},
 	}
 	for _, tc := range cases {

@@ -420,6 +420,16 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 		return false
 	}
 	reason := reasonStringOf(ack.Properties)
+	if want, ok := c.storedPublishQoS(ack.PacketID); ok &&
+		((t == protocol.Puback && want != 1) || (t == protocol.Pubrec && want != 2)) {
+		// A PUBACK ends a QoS 1 exchange only and a PUBREC answers a QoS 2
+		// PUBLISH only (§4.3.2, §4.3.3). Taking a PUBACK for a QoS 2 PUBLISH
+		// would report an exactly-once delivery the handshake never made.
+		c.logger.Warn("mqtt.tcp.ack_qos_mismatch",
+			slog.String("type", t.String()), slog.Uint64("packet_id", uint64(ack.PacketID)))
+		c.protocolError(l, protocol.ProtocolErrorReason)
+		return false
+	}
 	switch t {
 	case protocol.Puback:
 		c.completeOutbound(l, ack.PacketID, StoredPublish, ackResult{code: ack.ReasonCode, reason: reason})
@@ -635,6 +645,32 @@ func (c *TCPClient) storeContains(id uint16, kind StoredKind) bool {
 		}
 	}
 	return false
+}
+
+// storedPublishQoS returns the QoS of the stored outbound PUBLISH with
+// identifier id, if there is one.
+func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
+	var m StoredMessage
+	if gs, ok := c.store.(getStore); ok {
+		var found bool
+		if m, found = gs.Get(id, StoredPublish); !found {
+			return 0, false
+		}
+	} else {
+		msgs, err := c.store.All()
+		if err != nil {
+			return 0, false
+		}
+		i := slices.IndexFunc(msgs, func(m StoredMessage) bool { return m.ID == id && m.Kind == StoredPublish })
+		if i < 0 {
+			return 0, false
+		}
+		m = msgs[i]
+	}
+	if m.Publish == nil {
+		return 0, false
+	}
+	return m.Publish.QoS, true
 }
 
 // dispatch routes msg to the subscriptions it belongs to. Matching handlers

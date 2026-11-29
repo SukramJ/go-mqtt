@@ -79,6 +79,29 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   broker answers with a DISCONNECT (§3.2.2.3.11-13).
 - A failed re-`Subscribe` of a registered filter with a new Subscription
   Identifier restores the previous identifier with the previous handler.
+- The first connect of a `TCPClient` always sends Clean Start 1, also with
+  `CleanStart: false`: the client holds no session state yet, and
+  [MQTT-3.2.2-4] forbids accepting a resumed one. Later reconnects of the
+  same `TCPClient` ask to resume as before; a process restart therefore
+  does not resume the broker's session. On MQTT 5.0 with
+  `SessionExpirySeconds: 0` every connect starts clean (the session ends
+  with the connection anyway).
+- A resumable connect of a client configured with an empty `ClientID`
+  reuses the broker's Assigned Client Identifier of the last connection;
+  on MQTT 3.1.1 such a connect is refused locally ([MQTT-3.1.3-7]).
+- Session replay drops a stored PUBLISH the resumed session cannot carry
+  (above the broker's Maximum Packet Size or Maximum QoS, or retained when
+  Retain Available is 0) with its packet identifier and send permit, and
+  logs `mqtt.tcp.replay_dropped`; before, it was resent into a broker
+  DISCONNECT or kept unsent for good.
+- A PUBACK for a QoS 2 PUBLISH or a PUBREC for a QoS 1 PUBLISH ends the
+  connection as a Protocol Error (DISCONNECT 0x82 on MQTT 5.0,
+  `mqtt.tcp.ack_qos_mismatch`); before, a PUBACK completed a QoS 2
+  `Publish` as delivered.
+- A CONNACK Maximum Packet Size below 6 bytes is refused like 0: the
+  client could not send its own acknowledgements within it.
+- `KeepAlive` above 65535 s is clamped to 65535 s, the most the CONNECT
+  carries, for the ping schedule too.
 - A QoS 1/2 `Publish` registers for its acknowledgement before it stores
   the message, so an acknowledgement that arrives early resolves it.
 

@@ -1064,12 +1064,12 @@ func TestFailedReplayKeepsPreviousConnectResult(t *testing.T) {
 	b := newMockBroker(t)
 	sessionA := uint16(10)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &sessionA})
-	b.SetSessionPresent(true)
 	cfg := newIntegrationConfig(b.URL(), "replay-failure")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 3600
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
+	b.SetSessionPresent(true) // later connects resume the session
 
 	if res, ok := c.ConnectResult(); !ok || res.ReceiveMaximum != sessionA {
 		t.Fatalf("session A ReceiveMaximum = %v (ok=%v), want %d", res.ReceiveMaximum, ok, sessionA)
@@ -1223,12 +1223,12 @@ func TestStoredPublishDoesNotAliasCallerPayload(t *testing.T) {
 	const corrupted = "CORRUPTED-BUFFER"
 
 	b := newMockBroker(t)
-	b.SetSessionPresent(true)
 	cfg := newIntegrationConfig(b.URL(), "payload-ownership")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 3600
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
+	b.SetSessionPresent(true) // later connects resume the session
 
 	payload := []byte(original)
 	correlation := []byte(original)

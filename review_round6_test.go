@@ -423,3 +423,147 @@ func TestFailedResubscribeRestoresTheIdentifier(t *testing.T) {
 		t.Fatal("a delivery stamped with the live identifier was dropped after the rollback")
 	}
 }
+
+// TestFirstConnectStartsClean (MQ-P1-sess-50, decision 34): the first
+// connect of a client sends Clean Start 1 even with CleanStart=false, so a
+// broker's Session Present = 1 is refused; once connected, a reconnect
+// asks to resume. With an MQTT 5.0 Session Expiry of 0 there is nothing to
+// resume and every connect starts clean.
+func TestFirstConnectStartsClean(t *testing.T) {
+	for _, exp := range []uint32{3600, 0} {
+		b := newMockBroker(t)
+		cfg := newIntegrationConfig(b.URL(), "p1-first-clean")
+		cfg.CleanStart = false
+		cfg.SessionExpirySeconds = exp
+		c := NewTCPClient(cfg)
+
+		b.SetSessionPresent(true)
+		if err := c.Connect(context.Background()); !errors.Is(err, protocol.ErrProtocolViolation) {
+			t.Fatalf("expiry %d: Connect err = %v, want the Session Present refusal", exp, err)
+		}
+		if !b.CleanStart() {
+			t.Fatalf("expiry %d: first CONNECT carried Clean Start 0", exp)
+		}
+		b.SetSessionPresent(false)
+		mustConnect(t, c)
+		_ = c.Disconnect(context.Background())
+		b.SetSessionPresent(exp != 0)
+		mustConnect(t, c)
+		if want := exp == 0; b.CleanStart() != want {
+			t.Fatalf("expiry %d: reconnect Clean Start = %v, want %v", exp, b.CleanStart(), want)
+		}
+		_ = c.Disconnect(context.Background())
+	}
+}
+
+// TestEmptyClientIDNeedsCleanStartOn311 (MQ-P1-wire-13, -sess-56).
+func TestEmptyClientIDNeedsCleanStartOn311(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "")
+	cfg.ProtocolVersion = ProtocolV311
+	cfg.CleanStart = false
+	c := NewTCPClient(cfg)
+	mustConnect(t, c) // the first connect starts clean
+	_ = c.Disconnect(context.Background())
+	if err := c.Connect(context.Background()); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Fatalf("resumable 3.1.1 connect with an empty ClientID: err = %v, want ErrProtocolViolation", err)
+	}
+}
+
+// TestAckOfTheWrongQoSIsAProtocolError (MQ-P1-peer-52): a PUBACK for a
+// QoS 2 PUBLISH does not complete it as delivered.
+func TestAckOfTheWrongQoSIsAProtocolError(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-ack-qos"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+
+	b.DropNextPubrec(1)
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.Publish(context.Background(), "s/q2", []byte("x"), QoS2, false) }()
+	if !lcPoll(time.Second, func() bool { return len(b.Published()) >= 1 }) {
+		t.Fatal("PUBLISH never reached the broker")
+	}
+	injectAck(t, b, protocol.Puback, b.Published()[0].PacketID)
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatal("a QoS 2 Publish completed on a PUBACK")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Publish did not return")
+	}
+	select {
+	case <-c.ConnectionLost():
+	case <-time.After(2 * time.Second):
+		t.Fatal("the connection survived a PUBACK for a QoS 2 PUBLISH")
+	}
+}
+
+// TestReplayDropsWhatTheNewSessionCannotCarry (MQ-P1-sess-51): a stored
+// PUBLISH larger than the resumed session's Maximum Packet Size is
+// dropped, with its identifier and send permit, instead of being kept
+// unsent across every reconnect.
+func TestReplayDropsWhatTheNewSessionCannotCarry(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-replay-drop")
+	cfg.CleanStart = false
+	cfg.SessionExpirySeconds = 3600
+	cfg.AckTimeout = 200 * time.Millisecond
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+
+	b.DropNextPuback(1)
+	if err := c.Publish(context.Background(), "s/big", make([]byte, 400), QoS1, false); !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("Publish err = %v, want ErrAckTimeout", err)
+	}
+	rm, mps := uint16(10), uint32(200)
+	b.SetSessionPresent(true)
+	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &rm, MaximumPacketSize: &mps})
+	_ = c.Disconnect(context.Background())
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	if c.storeContains(1, StoredPublish) {
+		t.Fatal("the oversized stored PUBLISH was kept")
+	}
+	if got := quotaAvail(c.quota); got != int(rm) {
+		t.Fatalf("quota avail = %d, want %d", got, rm)
+	}
+}
+
+// TestTinyBrokerPacketSizeIsRefused (MQ-P1-bound-58).
+func TestTinyBrokerPacketSizeIsRefused(t *testing.T) {
+	for _, size := range []uint32{1, minBrokerPacketSize - 1} {
+		ack := &protocol.ConnackPacket{Properties: &protocol.Properties{MaximumPacketSize: &size}}
+		if err := validateConnackLimits(protocol.V50, ack); !errors.Is(err, protocol.ErrProtocolViolation) {
+			t.Fatalf("size %d: err = %v, want ErrProtocolViolation", size, err)
+		}
+	}
+	size := uint32(minBrokerPacketSize)
+	if err := validateConnackLimits(protocol.V50, &protocol.ConnackPacket{Properties: &protocol.Properties{MaximumPacketSize: &size}}); err != nil {
+		t.Fatalf("size %d refused: %v", size, err)
+	}
+}
+
+// TestKeepAliveIsClampedToTheCONNECTField (MQ-P1-peer-55).
+func TestKeepAliveIsClampedToTheCONNECTField(t *testing.T) {
+	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", KeepAlive: 100 * time.Hour})
+	if c.cfg.KeepAlive != keepAliveCeiling {
+		t.Fatalf("KeepAlive = %v, want %v", c.cfg.KeepAlive, keepAliveCeiling)
+	}
+}
+
+// TestResumableConnectReusesTheAssignedClientID (MQ-P1-sess-56): a client
+// configured without a ClientID resumes under the identifier the broker
+// assigned, and a clean connect still sends none.
+func TestResumableConnectReusesTheAssignedClientID(t *testing.T) {
+	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", SessionExpirySeconds: 3600})
+	c.established, c.assignedID = true, "auto-1"
+	if got := c.buildConnectPacket().ClientID; got != "auto-1" {
+		t.Fatalf("resumable CONNECT ClientID = %q, want the assigned one", got)
+	}
+	c.cfg.CleanStart = true
+	if got := c.buildConnectPacket().ClientID; got != "" {
+		t.Fatalf("clean CONNECT ClientID = %q, want empty", got)
+	}
+}
