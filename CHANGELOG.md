@@ -306,6 +306,13 @@ under "Changed" give the new behaviour.
   Unsupported Protocol Version instead of a malformed-packet error, so
   the error names the remedy, `ProtocolV311`.
 
+### Fixed
+
+- A `Lifecycle.Start` after `Stop` that overlaps an earlier `Start` still
+  in its first connect no longer returns `ErrLifecycleStopped` and
+  disconnects: the earlier `Start`, failing on the context `Stop`
+  cancelled, cleared the started state the new one had set.
+
 ## [1.8.0] - 2026-11-26
 
 ### Changed

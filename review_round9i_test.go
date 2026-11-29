@@ -128,3 +128,64 @@ func TestNoOnDisconnectAfterTheRunContextEnds(t *testing.T) {
 		t.Fatalf("MQ-P4-test-145: %d/%d runs fired OnDisconnect after the run context ended; want none", hits, runs)
 	}
 }
+
+// r9iGatedConnector blocks each Connect on the gate of its call number and
+// then answers with the ctx's error: a call whose ctx was cancelled while
+// it waited fails, any other succeeds.
+type r9iGatedConnector struct {
+	calls   atomic.Int32
+	gates   [2]chan struct{}
+	entered [2]chan struct{}
+}
+
+func newR9iGatedConnector() *r9iGatedConnector {
+	g := &r9iGatedConnector{}
+	for i := range g.gates {
+		g.gates[i] = make(chan struct{})
+		g.entered[i] = make(chan struct{})
+	}
+	return g
+}
+
+func (g *r9iGatedConnector) Connect(ctx context.Context) error {
+	n := g.calls.Add(1) - 1
+	close(g.entered[n])
+	<-g.gates[n]
+	return ctx.Err()
+}
+
+func (g *r9iGatedConnector) Disconnect(context.Context) error { return nil }
+
+// TestRestartBehindAnUnwindingStart (MQ-P4-conc-144): Start A is in its
+// first connect when Stop runs; an explicit Start B follows (the restart
+// Stop documents) and connects. A's connect then fails on its cancelled
+// run context, and its error path must not clear the started state that
+// belongs to B: B, whose connect succeeds and after which no Stop ran,
+// returns nil and runs its reconnect loop.
+func TestRestartBehindAnUnwindingStart(t *testing.T) {
+	g := newR9iGatedConnector()
+	lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
+	errA := make(chan error, 1)
+	go func() { errA <- lc.Start(context.Background()) }()
+	<-g.entered[0]
+	_ = lc.Stop(context.Background())
+	errB := make(chan error, 1)
+	go func() { errB <- lc.Start(context.Background()) }()
+	<-g.entered[1]
+	close(g.gates[0])
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("A: %v, want context.Canceled (Stop ended its first connect)", err)
+	}
+	close(g.gates[1])
+	if err := <-errB; err != nil {
+		t.Fatalf("MQ-P4-conc-144: Start B after Stop returned %v although its connect succeeded and no Stop followed it; "+
+			"want nil (A's unwinding error path cleared B's started state)", err)
+	}
+	// B owns the lifecycle: a third Start is refused, and Stop ends B's loop.
+	if err := lc.Start(context.Background()); !errors.Is(err, ErrLifecycleStarted) {
+		t.Fatalf("Start after B: %v, want ErrLifecycleStarted", err)
+	}
+	if err := lc.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

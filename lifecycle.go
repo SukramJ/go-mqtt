@@ -102,6 +102,10 @@ type Lifecycle struct {
 	onConnect    []func(context.Context)
 	onDisconnect []func(context.Context)
 	loopDone     chan struct{}
+	// runs counts the starts; a start owns started and loopDone only while
+	// runs is still the value it stamped. A Start that Stop overtook can
+	// unwind after a newer Start began, and must leave that one's state.
+	runs uint64
 }
 
 // NewLifecycle constructs a lifecycle around connector.
@@ -209,6 +213,8 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	l.cancel = cancel
 	l.started = true
+	l.runs++
+	mine := l.runs
 	l.mu.Unlock()
 
 	// Drain a connection-lost token buffered before this lifecycle ever
@@ -242,14 +248,19 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	if err := l.connectOnce(runCtx); err != nil {
 		cancel()
 		l.mu.Lock()
-		l.started = false
+		// Only while no newer Start has begun: after a Stop, a restart may
+		// already be connecting, and started is then its flag (MQ-P4-conc-144).
+		if l.runs == mine {
+			l.started = false
+		}
 		l.mu.Unlock()
 		return err
 	}
 	done := make(chan struct{})
 	l.mu.Lock()
-	if !l.started {
-		// Stop ran while the first connect was in flight: it saw no loopDone
+	if !l.started || l.runs != mine {
+		// Stop ran while the first connect was in flight (and a newer Start
+		// may have begun since, which owns started): it saw no loopDone
 		// to wait for and its Disconnect hit a not-yet-connected session.
 		// Tear the just-established session down instead of leaving it
 		// connected with no reconnect loop behind a Stop that reported
