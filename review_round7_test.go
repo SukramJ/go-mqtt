@@ -462,3 +462,168 @@ func TestSecondDisconnectWaitsForTheLoops(t *testing.T) {
 		t.Fatalf("third Disconnect err = %v with no loop running, want nil", err)
 	}
 }
+
+// r7Outbound books one outbound QoS 1 exchange on c the way publishAcked
+// does — a send permit, an identifier, a waiter and the stored PUBLISH —
+// and returns the identifier and the waiter's channel.
+func r7Outbound(t *testing.T, c *TCPClient) (uint16, chan ackResult) {
+	t.Helper()
+	if _, err := c.quota.acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := c.ids.Acquire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := c.registerWaiter(id, ackClassPublish)
+	pub := &protocol.PublishPacket{Version: c.version, Topic: "t", QoS: 1, PacketID: id}
+	if err := c.store.Save(StoredMessage{ID: id, Kind: StoredPublish, Publish: pub}); err != nil {
+		t.Fatal(err)
+	}
+	return id, ch
+}
+
+// r7IDInUse reports whether the allocator holds id.
+func r7IDInUse(c *TCPClient, id uint16) bool {
+	c.ids.mu.Lock()
+	defer c.ids.mu.Unlock()
+	return c.ids.used[id>>6]&(uint64(1)<<(id&63)) != 0
+}
+
+// TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier
+// (MQ-P2-sess-107): the read loop resolves an exchange's waiter before it
+// frees the identifier and the send permit — the order requestAck and
+// publishAcked use — so a Publish that acquires the freed identifier
+// cannot register a waiter the old acknowledgement then resolves.
+func TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ack  func(c *TCPClient, l *link, id uint16)
+	}{
+		{"PUBACK", func(c *TCPClient, l *link, id uint16) {
+			c.completeOutbound(l, id, StoredPublish, ackResult{})
+		}},
+		{"PUBREC failure", func(c *TCPClient, l *link, id uint16) {
+			c.handlePubrec(l, &protocol.AckPacket{
+				Version: c.version, Type: protocol.Pubrec, PacketID: id,
+				ReasonCode: protocol.UnspecifiedError,
+			}, "")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewTCPClient(newIntegrationConfig("tcp://127.0.0.1:1", "r7-order"))
+			c.quota.reset(1)
+			l := &link{stop: make(chan struct{}), quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+			id, ch := r7Outbound(t, c)
+
+			// Hold the waiter table: the ack handler blocks where it signals
+			// the waiter. Nothing may be freed before that point.
+			c.waitersMu.Lock()
+			done := make(chan struct{})
+			go func() { defer close(done); tc.ack(c, l, id) }()
+			freed := lcPoll(200*time.Millisecond, func() bool { return !r7IDInUse(c, id) })
+			c.quota.mu.Lock()
+			avail := c.quota.avail
+			c.quota.mu.Unlock()
+			c.waitersMu.Unlock()
+			<-done
+			if freed {
+				t.Fatalf("identifier %d freed before its waiter was signalled; want the waiter resolved first", id)
+			}
+			if avail != 0 {
+				t.Fatalf("send permit released before the waiter was signalled; want the waiter resolved first")
+			}
+			select {
+			case <-ch:
+			default:
+				t.Fatal("waiter not signalled")
+			}
+			if r7IDInUse(c, id) {
+				t.Fatal("identifier not freed after the waiter was signalled")
+			}
+		})
+	}
+}
+
+// r7GatedStore blocks the first armed Contains until gate is closed, so a
+// test can hold a read loop inside its store lookup.
+type r7GatedStore struct {
+	SessionStore
+	armed   atomic.Bool
+	entered chan struct{}
+	gate    chan struct{}
+	once    sync.Once
+}
+
+func (g *r7GatedStore) Contains(id uint16, kind StoredKind) bool {
+	if g.armed.Load() {
+		g.once.Do(func() {
+			close(g.entered)
+			<-g.gate
+		})
+	}
+	return g.SessionStore.(containsStore).Contains(id, kind)
+}
+
+// TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange
+// (MQ-P2-sess-05): a read loop that took a PUBACK off its link and is held
+// in the store lookup while the link is torn down and a reconnect resumes
+// the session must not complete the exchange the new session has just
+// replayed: the stored entry, its identifier and its permit belong to the
+// new session from the moment it counts them.
+func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
+	cfg := newIntegrationConfig("tcp://127.0.0.1:1", "r7-stale-ack")
+	cfg.CleanStart = false
+	cfg.SessionExpirySeconds = 300
+	c := NewTCPClient(cfg)
+	gs := &r7GatedStore{SessionStore: c.store, entered: make(chan struct{}), gate: make(chan struct{})}
+	c.store = gs
+	c.established = true
+	const rm = 4
+	c.quota.reset(rm)
+	l1 := &link{stop: make(chan struct{}), quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+	c.link.Store(l1)
+	id, _ := r7Outbound(t, c)
+
+	gs.armed.Store(true)
+	acked := make(chan struct{})
+	go func() { defer close(acked); c.completeOutbound(l1, id, StoredPublish, ackResult{}) }()
+	<-gs.entered
+
+	// Teardown and a resumed reconnect, as Connect runs them under connMu.
+	var replayed []StoredMessage
+	resumed := make(chan struct{})
+	go func() {
+		defer close(resumed)
+		c.connMu.Lock()
+		defer c.connMu.Unlock()
+		c.teardownLink(l1, false)
+		res := ConnectResult{SessionPresent: true, ReceiveMaximum: rm, MaximumQoS: QoS2, RetainAvailable: true}
+		c.applySession(res)
+		replayed, _ = c.store.All() // what replaySession puts on the wire
+		l2 := &link{stop: make(chan struct{}), quotaGen: c.quota.generation(), idGen: c.ids.generation()}
+		c.link.Store(l2)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(gs.gate)
+	<-acked
+	<-resumed
+
+	for _, m := range replayed {
+		if m.Kind != StoredPublish || m.ID != id {
+			continue
+		}
+		if !c.storeContains(id, StoredPublish) {
+			t.Fatalf("the stale PUBACK deleted stored PUBLISH %d after the new session replayed it; want it kept", id)
+		}
+		if !r7IDInUse(c, id) {
+			t.Fatalf("the stale PUBACK freed identifier %d while the new session's DUP uses it; want it held", id)
+		}
+	}
+	c.quota.mu.Lock()
+	avail := c.quota.avail
+	c.quota.mu.Unlock()
+	if got := avail + c.inflightPermits(); got != rm {
+		t.Fatalf("free permits %d + in flight %d = %d, want Receive Maximum %d", avail, c.inflightPermits(), got, rm)
+	}
+}

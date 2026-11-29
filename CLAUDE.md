@@ -117,7 +117,8 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   `keepAliveLoop` each hold their own `*link` pointer, so there is no
   shared nil-able field for a reconnect to race against (see the lock
   ordering comment on `TCPClient` before touching any of `connMu` /
-  `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` / `link.sendMu`;
+  `link.settleMu` / `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` /
+  `link.sendMu`;
   `connMu` is outermost and serialises Connect and Disconnect's teardown;
   Disconnect waits for the loops after releasing it).
   `writeFrame` encodes a whole packet into `link.buf` under `sendMu`

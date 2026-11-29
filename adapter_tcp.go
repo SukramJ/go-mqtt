@@ -279,7 +279,13 @@ type link struct {
 
 	stop      chan struct{}
 	closeOnce sync.Once
-	wg        sync.WaitGroup
+	// settleMu orders the read loop's settling of an outbound exchange
+	// against this link's teardown: teardownLink closes stop under it, and
+	// settleOutbound checks stop and updates the shared session state under
+	// it, so no settle for this link lands after the reconnect its teardown
+	// permits.
+	settleMu sync.Mutex
+	wg       sync.WaitGroup
 	// exited is closed once every goroutine counted in wg has returned
 	// (see [TCPClient.trackLoops]); nil on a link whose loops never started.
 	exited chan struct{}
@@ -338,7 +344,7 @@ type link struct {
 // to stay deadlock-free they are always acquired in this order and no lock
 // is ever held across a blocking channel receive or a socket write:
 //
-//	connMu → quota.mu → ids.mu → store.mu → waitersMu → link.sendMu
+//	connMu → link.settleMu → quota.mu → ids.mu → store.mu → waitersMu → link.sendMu
 //
 // connMu is outermost and long-lived by design: it serialises Connect and
 // Disconnect end-to-end (including the dial and the CONNACK round-trip) so
@@ -352,7 +358,9 @@ type link struct {
 // subscription slice) is independent of all the above; the read loop
 // copies the matching handlers out from under it before invoking them.
 // liveMu (the set of links whose loops still run) is a leaf, taken under
-// connMu or alone.
+// connMu or alone. link.settleMu is held by the read loop while it settles
+// an outbound exchange (store, waiter, identifier, quota, one after the
+// other) and by teardownLink only around closing the link's stop channel.
 type TCPClient struct {
 	cfg     TCPConfig
 	logger  *slog.Logger
@@ -1225,7 +1233,9 @@ func (s *sendLock) Unlock() { <-s.slot() }
 // socket still yields.
 func (c *TCPClient) teardownLink(l *link, graceful bool) {
 	l.closeOnce.Do(func() {
+		l.settleMu.Lock()
 		close(l.stop)
+		l.settleMu.Unlock()
 		defer l.closeSocket(graceful)
 		if c.link.Load() != l {
 			return

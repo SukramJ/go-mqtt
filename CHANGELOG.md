@@ -215,6 +215,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   second concurrent `Disconnect`, or one after a drop, no longer returns
   nil while a read loop of a torn-down connection still runs a handler; it
   returns the ctx's error instead.
+- A PUBACK, PUBCOMP or failed PUBREC resolves its `Publish` before the
+  packet identifier and the send permit are freed, and one read from a
+  connection that is being torn down no longer completes the exchange a
+  resumed session has just resent (it stays in flight there).
 
 ## [1.8.0] - 2026-11-26
 
