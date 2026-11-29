@@ -172,9 +172,10 @@ func (l *Lifecycle) OnDisconnect(fn func(context.Context)) {
 	l.mu.Unlock()
 }
 
-// Start boots the reconnect loop and returns once the first connect
-// has succeeded (or ctx was cancelled). Subsequent drops reconnect
-// in the background.
+// Start boots the reconnect loop with one synchronous connect attempt and
+// returns its result: nil once connected, or that attempt's error (the
+// loop is then not running; see [ConnectWithRetry] to keep trying).
+// Subsequent drops reconnect in the background.
 //
 // ctx governs the WHOLE reconnect loop, not just the initial connect:
 // cancelling it permanently stops reconnection (without disconnecting
@@ -490,8 +491,11 @@ func permanentStartError(err error) bool {
 		errors.Is(err, ErrBadBrokerURL) || errors.Is(err, ErrInvalidConfig)
 }
 
-// ConnectWithRetry calls s.Start until it succeeds, ctx is done, or
-// cfg.MaxAttempts is exhausted, backing off exponentially between attempts.
+// ConnectWithRetry calls s.Start until it succeeds, ctx is done,
+// cfg.MaxAttempts is exhausted, or Start fails with an error retrying
+// cannot heal ([ErrLifecycleStarted], [ErrLifecycleStopped],
+// [ErrBadBrokerURL], [ErrInvalidConfig]), which it returns at once. It
+// backs off exponentially between attempts.
 //
 // It exists because [Lifecycle.Start] deliberately makes exactly one connect
 // attempt and reports its outcome: the caller gets to decide whether a broker
