@@ -87,7 +87,7 @@ func TestBusySendQuotaDoesNotCloseTheConnection(t *testing.T) {
 	if !errors.Is(err, ErrAckTimeout) {
 		t.Fatalf("err = %v, want ErrAckTimeout", err)
 	}
-	if stalled {
+	if stalled.stalled {
 		t.Fatal("a quota that released a permit during the wait was reported stalled")
 	}
 }
@@ -97,7 +97,7 @@ func TestBusySendQuotaDoesNotCloseTheConnection(t *testing.T) {
 func TestStalledSendQuotaIsReported(t *testing.T) {
 	q := newQuota(0)
 	_, stalled, err := q.acquireWithin(context.Background(), 30*time.Millisecond)
-	if !errors.Is(err, ErrAckTimeout) || !stalled {
+	if !errors.Is(err, ErrAckTimeout) || !stalled.stalled {
 		t.Fatalf("err = %v, stalled = %v; want ErrAckTimeout, true", err, stalled)
 	}
 }

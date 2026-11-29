@@ -104,22 +104,20 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 // put it on the wire, and block for the terminal acknowledgement.
 func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.PublishPacket) error {
 	// The wait for a send permit is bounded by AckTimeout like every other
-	// wait of a Publish. When no permit came back during the whole wait,
-	// the connection is closed so the reconnect re-seeds the quota (see
-	// [quota.acquireWithin]).
-	readBefore := l.readProgress()
-	quotaGen, stalled, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
+	// wait of a Publish. When no permit has come back for a whole
+	// AckTimeout — judged on the quota's clock, so also for a caller whose
+	// ctx ends sooner — the connection is closed so the reconnect re-seeds
+	// the quota (see [quota.acquireWithin]).
+	quotaGen, stall, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
 	if err != nil {
 		// A permit comes back only through the read loop. The broker is
-		// judged to withhold acknowledgements only when the read loop was
-		// reading during the wait (bytes arrived) and is not inside a
-		// handler now; otherwise acknowledgements may sit unread behind the
-		// client's own blocked read loop (a handler, an ack write queued
-		// behind a large outbound write), and closing would blame the
-		// broker for it.
-		if stalled && (l.readProgress() == readBefore || l.handlerSince.Load() != 0) {
-			stalled = false
-		}
+		// judged to withhold acknowledgements only when the read loop has
+		// read since the quota's last progress (bytes arrived) and is not
+		// inside a handler now; otherwise acknowledgements may sit unread
+		// behind the client's own blocked read loop (a handler, an ack
+		// write queued behind a large outbound write), and closing would
+		// blame the broker for it.
+		stalled := stall.stalled && l.readSince(stall.since) && l.handlerSince.Load() == 0
 		if stalled {
 			c.logger.Warn("mqtt.tcp.send_quota_stalled",
 				slog.Duration("ack_timeout", c.cfg.AckTimeout))

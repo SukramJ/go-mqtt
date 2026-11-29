@@ -301,12 +301,14 @@ type quota struct {
 	mu    sync.Mutex
 	avail int
 	gen   uint64
-	// released counts the permits returned by releaseAt since the quota was
-	// created. acquireWithin compares it across its wait to tell a quota
-	// that is merely busy (permits come and go) from one that is stalled
-	// (no permit came back for the whole wait).
-	released uint64
-	failed   bool
+	// progressAt is the monotonic time (see [monoNow]) of the quota's last
+	// progress: a permit granted or returned, a seed or a requeue. With
+	// avail at zero, its age is how long every permit has been held
+	// without one coming back — the stall verdict of [quota.acquireWithin]
+	// is a property of the quota, not of one waiter, so a caller whose
+	// context ends before a whole AckTimeout still sees it.
+	progressAt int64
+	failed     bool
 	// ceiling is the negotiated maximum of permits (Receive Maximum);
 	// avail never grows past it ([MQTT-3.3.4-7], §4.9: the send quota is
 	// not incremented past its initial value).
@@ -320,7 +322,25 @@ type quota struct {
 
 // newQuota returns a quota seeded with n permits.
 func newQuota(n int) *quota {
-	return &quota{avail: n, ceiling: n, wake: make(chan struct{})}
+	return &quota{avail: n, ceiling: n, wake: make(chan struct{}), progressAt: monoNow()}
+}
+
+// monoEpoch anchors [monoNow].
+var monoEpoch = time.Now()
+
+// monoNow is a monotonic clock reading in nanoseconds since monoEpoch; the
+// quota's progress clock and a link's last-read time are compared on it.
+func monoNow() int64 {
+	return int64(time.Since(monoEpoch))
+}
+
+// quotaStall is the stall verdict of [quota.acquireWithin]: stalled when
+// every permit has been held without one coming back for at least the
+// wait's limit, since being the monotonic time of the quota's last
+// progress (see [quota.progressAt]).
+type quotaStall struct {
+	stalled bool
+	since   int64
 }
 
 // acquire takes one permit, blocking until one is available, and returns
@@ -354,7 +374,7 @@ func (q *quota) releaseAt(gen uint64) bool {
 	if gen != q.gen {
 		return false
 	}
-	q.released++
+	q.progressAt = monoNow()
 	if q.queued > 0 {
 		q.queued--
 		return true
@@ -367,52 +387,60 @@ func (q *quota) releaseAt(gen uint64) bool {
 }
 
 // acquireWithin is [quota.acquire] bounded by limit: when no permit becomes
-// available within limit it returns [ErrAckTimeout]. stalled then reports
-// whether the quota made no progress at all during the wait — no permit
-// came back, no reset and no fail — which means every permit is held by an
-// exchange whose terminal acknowledgement has been outstanding for at least
-// limit: none could have been handed out during the wait, since avail
-// stayed at zero. The caller recovers those permits the only way the
-// protocol allows, by closing the connection so the reconnect re-seeds the
-// quota (5.0 §4.4 forbids resending on the same connection,
-// [MQTT-4.4.0-1]; 3.1.1 makes the reconnect the only required resend).
-func (q *quota) acquireWithin(ctx context.Context, limit time.Duration) (gen uint64, stalled bool, err error) {
+// available within limit it returns [ErrAckTimeout]. Whenever it returns
+// without a permit — limit reached or ctx done — the stall verdict reports
+// whether the quota has made no progress for at least limit: no permit
+// granted or returned, no reseed, no fail, avail at zero. Every permit is
+// then held by an exchange whose terminal acknowledgement has been
+// outstanding for at least limit. The verdict is judged on the quota's
+// clock, not on this waiter's wait, so a caller whose ctx deadline is
+// shorter than limit sees it too (MQ-P4-bound-180). The caller recovers
+// those permits the only way the protocol allows, by closing the connection
+// so the reconnect re-seeds the quota (5.0 §4.4 forbids resending on the
+// same connection, [MQTT-4.4.0-1]; 3.1.1 makes the reconnect the only
+// required resend).
+func (q *quota) acquireWithin(ctx context.Context, limit time.Duration) (gen uint64, stall quotaStall, err error) {
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	return q.acquireUntil(ctx, timer.C, limit)
 }
 
+// stallVerdict judges the quota stalled for limit (see
+// [quota.acquireWithin]); zero limit never stalls.
+func (q *quota) stallVerdict(limit time.Duration) quotaStall {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if limit <= 0 || q.failed || q.avail > 0 || monoNow()-q.progressAt < int64(limit) {
+		return quotaStall{}
+	}
+	return quotaStall{stalled: true, since: q.progressAt}
+}
+
 // acquireUntil is the wait loop of [quota.acquire] and
 // [quota.acquireWithin]; a nil expired channel never fires.
-func (q *quota) acquireUntil(ctx context.Context, expired <-chan time.Time, limit time.Duration) (gen uint64, stalled bool, err error) {
-	q.mu.Lock()
-	startGen, startReleased := q.gen, q.released
-	q.mu.Unlock()
-
+func (q *quota) acquireUntil(ctx context.Context, expired <-chan time.Time, limit time.Duration) (gen uint64, stall quotaStall, err error) {
 	for {
 		q.mu.Lock()
 		if q.failed {
 			gen := q.gen
 			q.mu.Unlock()
-			return gen, false, ErrConnectionLost
+			return gen, quotaStall{}, ErrConnectionLost
 		}
 		if q.avail > 0 {
 			q.avail--
+			q.progressAt = monoNow()
 			gen := q.gen
 			q.mu.Unlock()
-			return gen, false, nil
+			return gen, quotaStall{}, nil
 		}
 		wake := q.wake
 		q.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
-			return 0, false, ctx.Err()
+			return 0, q.stallVerdict(limit), ctx.Err()
 		case <-expired:
-			q.mu.Lock()
-			stalled := q.gen == startGen && q.released == startReleased && !q.failed && q.avail == 0
-			q.mu.Unlock()
-			return 0, stalled, fmt.Errorf("%w: no send permit freed within %s", ErrAckTimeout, limit)
+			return 0, q.stallVerdict(limit), fmt.Errorf("%w: no send permit freed within %s", ErrAckTimeout, limit)
 		case <-wake:
 			// State changed (release/reset/fail); re-evaluate.
 		}
@@ -451,6 +479,7 @@ func (q *quota) seed(ceiling, inflight, queued int) {
 	q.queued = queued
 	q.gen++
 	q.failed = false
+	q.progressAt = monoNow()
 	q.broadcast()
 	q.mu.Unlock()
 }
@@ -467,6 +496,7 @@ func (q *quota) requeue(gen uint64, inflight, queued int) {
 	}
 	q.avail = max(q.ceiling-inflight, 0)
 	q.queued = queued
+	q.progressAt = monoNow()
 	q.broadcast()
 }
 

@@ -158,9 +158,10 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
     (v3.1.1). A Publish waits for a permit at most `AckTimeout`
-    (`acquireWithin`); a wait in which no permit came back closes the
-    connection, but only when the read loop read data during the wait and
-    no handler is running (a blocked read loop is not the broker's
+    (`acquireWithin`); when no permit has been granted or come back for a
+    whole `AckTimeout` (the quota's own clock, so a caller with a shorter
+    ctx deadline sees it too), a wait that ends closes the connection, but
+    only when the read loop read data since and no handler is running (a blocked read loop is not the broker's
     fault). `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight

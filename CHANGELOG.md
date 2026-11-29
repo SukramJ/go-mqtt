@@ -105,11 +105,13 @@ under "Changed" give the new behaviour.
   dropped, now with `mqtt.tcp.unknown_subscription_id_dropped`.
 - A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
   Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
-  returns `ErrAckTimeout`. When no permit came back during the whole wait
-  although data from the broker was read meanwhile, and no message handler
-  is running, the client closes the connection (MQTT 5.0: DISCONNECT 0x80)
-  and logs `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a
-  fresh quota. A wait during which the client's own read loop was held up
+  returns `ErrAckTimeout`. When no permit has been granted or has come back
+  for a whole `AckTimeout` although data from the broker was read
+  meanwhile, and no message handler is running, the client closes the
+  connection (MQTT 5.0: DISCONNECT 0x80) and logs
+  `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a fresh
+  quota. This is judged on the quota, not on one wait, so it also happens
+  for callers whose context deadline is shorter than `AckTimeout`. A wait during which the client's own read loop was held up
   (a slow handler) only returns `ErrAckTimeout`.
 - A connect while an earlier connection's read loop is still inside a
   message handler logs `mqtt.tcp.previous_loops_running`; such a handler

@@ -929,16 +929,25 @@ func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 	h(msg)
 }
 
-// progressReader counts the bytes read through it into n.
+// readMeter records what a link's connection has yielded: the bytes read
+// and the monotonic time (see [monoNow]) of the last read that returned
+// any.
+type readMeter struct {
+	n  atomic.Uint64
+	at atomic.Int64
+}
+
+// progressReader counts the bytes read through it into m.
 type progressReader struct {
 	r io.Reader
-	n *atomic.Uint64
+	m *readMeter
 }
 
 func (p progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
-		p.n.Add(uint64(n))
+		p.m.n.Add(uint64(n))
+		p.m.at.Store(monoNow())
 	}
 	return n, err
 }
@@ -955,13 +964,15 @@ func (l *link) unqueueReplay(id uint16, kind StoredKind) bool {
 	return false
 }
 
-// readProgress reports the bytes read from the link's connection so far
-// (zero on a link without a counter).
+// readProgress reports the bytes read from the link's connection so far.
 func (l *link) readProgress() uint64 {
-	if l.readBytes == nil {
-		return 0
-	}
-	return l.readBytes.Load()
+	return l.read.n.Load()
+}
+
+// readSince reports whether the link's connection yielded bytes after the
+// monotonic time since (see [monoNow]).
+func (l *link) readSince(since int64) bool {
+	return l.read.at.Load() > since
 }
 
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at
