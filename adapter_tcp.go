@@ -1241,6 +1241,8 @@ func (c *TCPClient) writeFrameCtx(ctx context.Context, l *link, encode func(io.W
 		l.sendMu.Unlock()
 		return err
 	}
+	// [MQTT-3.2.2-15]: never send a packet above the broker's Maximum
+	// Packet Size.
 	if l.outboundMax != 0 && uint32(l.buf.Len()) > l.outboundMax { //nolint:gosec // buf length is non-negative
 		l.sendMu.Unlock()
 		return ErrPacketTooLarge

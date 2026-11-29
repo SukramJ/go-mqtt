@@ -23,7 +23,9 @@ import (
 // out a single delayed or dropped PINGRESP — a GC pause, a scheduler stall
 // on a CPU-throttled host, a momentary network blip — without a spurious
 // ping_timeout + reconnect, while still catching a genuinely half-open
-// socket within 2×pingInterval.
+// socket within 2×pingInterval (§3.1.2.10: the client SHOULD close after a
+// reasonable time without PINGRESP; two intervals is this client's
+// reasonable time).
 const pingTimeoutThreshold = 2
 
 // peerNoiseBurst and peerNoiseEvery bound the warnings for repeatable peer
@@ -221,8 +223,9 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 			c.protocolError(l, protocol.MalformedPacketReason)
 			return false
 		}
-		// This client does not participate in enhanced authentication; a
-		// server-initiated AUTH is a protocol error here.
+		// This client does not participate in enhanced authentication and
+		// sends no Authentication Method, so a server AUTH breaks
+		// [MQTT-4.12.0-6]: a Protocol Error (§4.13.1).
 		c.logger.Warn("mqtt.tcp.unexpected_auth")
 		c.protocolError(l, protocol.ProtocolErrorReason)
 		return false
