@@ -576,8 +576,9 @@ func r8iClosedByPeer(c *mockTestClient, d time.Duration) bool {
 }
 
 // MQ-P3-test-05 (a): the mock checks the fixed-header flags of every
-// client frame ([MQTT-2.1.3-1]) and, as a broker does on a Malformed
-// Packet, closes the connection.
+// client frame (5.0 [MQTT-2.1.3-1], 3.1.1 [MQTT-2.2.2-1]) and, as a
+// broker does on wrong ones (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on
+// 5.0), closes the connection.
 func TestMockBrokerRefusesBadFixedHeaderFlags(t *testing.T) {
 	t.Parallel()
 

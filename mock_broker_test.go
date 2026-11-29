@@ -252,8 +252,10 @@ func (b *mockBroker) serve(l *mockLink) {
 		}
 		pt := frame.PacketType()
 		if err := frame.ValidateFlags(); err != nil {
-			// [MQTT-2.1.3-1]: a broker closes the connection on reserved
-			// flags set wrong (MQ-P3-test-05).
+			// Reserved flags hold fixed values (5.0 [MQTT-2.1.3-1], 3.1.1
+			// [MQTT-2.2.2-1]); a broker closes the connection on wrong ones
+			// (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on 5.0, §4.13)
+			// (MQ-P3-test-05).
 			b.complain("mockbroker: %s with fixed-header flags 0x%X: %v", pt, frame.Header&0x0F, err)
 			return
 		}
