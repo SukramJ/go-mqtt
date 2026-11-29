@@ -288,6 +288,43 @@ It returns `ctx.Err()` on cancellation, so an orderly shutdown is
 distinguishable from a broker that never appeared. Once `Start` succeeds,
 reconnection is the `Lifecycle`'s own business and `ConnectWithRetry` returns.
 
+## Security
+
+**Trust model.** The code that configures the client — `TCPConfig`, the
+handlers and callbacks — is trusted. The broker, the network on a `tcp://`
+link and every client that can publish to a topic you subscribe to are not:
+every byte the client reads is treated as untrusted input, and its decoders
+are bounds-checked and fuzzed.
+
+- **`tcp://` is plaintext.** The password and every message cross the
+  network readable and alterable. Use `tls://` beyond a trusted host. The
+  client logs `mqtt.tcp.plaintext_credentials` when it sends a password over
+  `tcp://`, and `mqtt.tcp.tls_verification_disabled` when certificate
+  verification is off. Userinfo in `BrokerURL` is not used to log in; set
+  `Username` and `Password`.
+- **Handlers receive publisher data.** Every `Message` field is set by the
+  publisher or the broker. Strings are well-formed UTF-8 without U+0000 but
+  may hold control characters; `Payload` is arbitrary bytes;
+  `PayloadFormatUTF8` is the publisher's claim, not a check. Validate before
+  acting, and log fields through a structured logger, never verbatim. On
+  MQTT 5.0 a message whose topic or string properties break the encoding
+  rules reaches no handler: it is dropped and logged, and at QoS 1/2 it is
+  answered with PUBACK/PUBREC 0x80; on MQTT 3.1.1 it ends the connection.
+- **Size limits.** `MaximumPacketSize` (1 MiB when zero) caps every inbound
+  packet before memory is allocated for it. On MQTT 5.0 the client
+  advertises it, and a larger packet ends the connection (DISCONNECT 0x95).
+  MQTT 3.1.1 cannot advertise a limit: a larger PUBLISH is read past,
+  acknowledged and dropped (`mqtt.tcp.oversized_publish_dropped`); any other
+  larger packet ends the connection. A property block keeps at most 1024
+  User Properties and 1024 Subscription Identifiers. The topic-alias table
+  holds at most `TopicAliasMaximum` topics per connection.
+- **Credentials stay out of logs and errors.** `TCPConfig` and `TCPClient`
+  format with the password, the `BrokerURL` userinfo and the CONNECT User
+  Property values redacted; a `BrokerURL` that does not parse is reported
+  without its userinfo.
+
+Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).
+
 ## Testing
 
 ```sh

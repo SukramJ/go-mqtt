@@ -62,6 +62,34 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`InsecureSkipVerify` without a verify callback), once per connection
   attempt, without the password.
 
+### Security
+
+These fixes close paths a broker, the network on a `tcp://` link or a
+publisher on a subscribed topic could use against the client; the lines
+under "Changed" give the new behaviour.
+
+- Any publisher on a subscribed topic could make an MQTT 5.0 client close
+  its connection by publishing a message whose topic or string property
+  breaks the encoding rules (ill-formed UTF-8, U+0000, a wildcard in the
+  topic, a Payload Format Indicator above 1) — repeated on every
+  redelivery, and on every reconnect for a retained message. Now only that
+  message is refused.
+- On MQTT 3.1.1 a publisher could end the connection with a PUBLISH above
+  `MaximumPacketSize` (a retained one on every reconnect). Now it is read
+  past and dropped.
+- A broker that withheld acknowledgements blocked every QoS 1/2 `Publish`
+  for as long as its ctx allowed. Now the wait for a send permit ends after
+  `AckTimeout`.
+- A PUBLISH with many User Properties or Subscription Identifiers cost
+  memory far above its size. Now at most 1024 of each are kept.
+- A handler that panicked on peer data ended the process. Now the panic is
+  recovered and logged.
+- A large frame arriving slowly could trip the keep-alive watchdog and end
+  a healthy connection.
+- The password could reach logs: through `%v` of a `TCPConfig`, and through
+  the error for a `BrokerURL` with userinfo that does not parse. A broker's
+  Reason String reached `ReasonError.Error()` unescaped and unbounded.
+
 ### Changed
 
 - An MQTT 5.0 PUBLISH whose content breaks such a rule no longer closes
