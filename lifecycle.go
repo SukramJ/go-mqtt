@@ -183,7 +183,23 @@ func (l *Lifecycle) OnDisconnect(fn func(context.Context)) {
 // typically the application's run context — never a short-lived
 // timeout context, or the loop silently dies with it.
 func (l *Lifecycle) Start(ctx context.Context) error {
+	return l.start(ctx, nil)
+}
+
+// startSince is Start for [ConnectWithRetry]: it refuses with
+// [ErrLifecycleStopped] when Stop ran since the caller read stops, checked
+// under the same lock that marks the lifecycle started, so a Stop cannot
+// slip in between the check and the start.
+func (l *Lifecycle) startSince(ctx context.Context, stops uint64) error {
+	return l.start(ctx, &stops)
+}
+
+func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	l.mu.Lock()
+	if stopsSeen != nil && l.stops != *stopsSeen {
+		l.mu.Unlock()
+		return ErrLifecycleStopped
+	}
 	if l.started {
 		l.mu.Unlock()
 		return ErrLifecycleStarted
@@ -378,7 +394,10 @@ func (l *Lifecycle) stopCount() uint64 {
 }
 
 // stopCounter is implemented by [Lifecycle].
-type stopCounter interface{ stopCount() uint64 }
+type stopCounter interface {
+	stopCount() uint64
+	startSince(ctx context.Context, stops uint64) error
+}
 
 // fireDisconnect runs the OnDisconnect callbacks.
 func (l *Lifecycle) fireDisconnect(ctx context.Context) {
@@ -496,13 +515,15 @@ func ConnectWithRetry(ctx context.Context, s Starter, cfg RetryConfig) error {
 	}
 	backoff := initial
 	for attempt := 1; ; attempt++ {
-		if sc != nil && sc.stopCount() != stops {
-			// Stop ran while this helper waited between attempts: starting
-			// the lifecycle again would run a reconnect loop behind a Stop
-			// that already returned.
-			return fmt.Errorf("mqtt: connect gave up after %d attempts: %w", attempt-1, ErrLifecycleStopped)
+		// A Stop while this helper waited between attempts ends it: starting
+		// the lifecycle again would run a reconnect loop behind a Stop that
+		// already returned (permanentStartError below).
+		var err error
+		if sc != nil {
+			err = sc.startSince(ctx, stops)
+		} else {
+			err = s.Start(ctx)
 		}
-		err := s.Start(ctx)
 		if err == nil {
 			return nil
 		}

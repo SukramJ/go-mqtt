@@ -102,7 +102,8 @@ func TestRepeatedPropertiesAllocationBounded(t *testing.T) {
 }
 
 // matchTopicBySplit is the matcher's previous, splitting form, kept as the
-// reference the in-place walk must agree with.
+// reference the in-place walk must agree with (with the fail-closed '#'
+// rule of phase 1).
 func matchTopicBySplit(filter, topic string) bool {
 	if _, wrapped, ok := splitShared(filter); ok {
 		filter = wrapped
@@ -113,7 +114,9 @@ func matchTopicBySplit(filter, topic string) bool {
 	fl, tl := strings.Split(filter, "/"), strings.Split(topic, "/")
 	for i, f := range fl {
 		if f == "#" {
-			return true
+			// Only as the last level (MQ-P1-api-10: an invalid filter
+			// matches nothing).
+			return i == len(fl)-1
 		}
 		if i >= len(tl) {
 			return false

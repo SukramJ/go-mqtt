@@ -93,6 +93,10 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 	binary.BigEndian.PutUint16(ka[:], p.KeepAlive)
 	body.Write(ka[:])
 
+	if p.Version == V311 && p.ClientID == "" && !p.CleanStart {
+		// [MQTT-3.1.3-7]: a zero-byte ClientId requires Clean Session 1.
+		return fmt.Errorf("%w: empty ClientID with Clean Session 0", ErrProtocolViolation)
+	}
 	if p.Version == V50 {
 		if err := p.Properties.encode(&body, tgConnect); err != nil {
 			return err

@@ -45,8 +45,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reconnect attempt, e.g. a broker refusing the credentials); before, both
   were only logged.
 - `ErrInvalidConfig`, wrapped by the Connect errors for a configuration
-  that can never connect (invalid will topic or will Response Topic, an
-  empty `ClientID` for a resumable MQTT 3.1.1 session). The will-topic
+  that can never connect (an invalid will topic or will Response Topic).
+  The will-topic
   error texts now include it (`mqtt/tcp: mqtt: invalid configuration: will
   topic: …`).
 - `Breaker.Reset`, which closes the circuit and retires the outcome of
@@ -73,11 +73,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   neutral. `ErrAckTimeout` and `ErrConnectionLost` count as before.
 - `Publish`, `Subscribe` and `Unsubscribe` return the ctx's error and put
   nothing on the wire when the ctx is already done.
-- `Unsubscribe` removes the local registration also when it fails with
-  `ErrNotConnected`, `ErrConnectionLost`, `ErrAckTimeout` or the ctx's
-  error (it still returns that error), so the filter is not subscribed
-  again on the next reconnect; only a broker rejection (`*ReasonError`)
-  keeps it.
+- `Unsubscribe` removes the local registration also when it fails (it
+  still returns the error: `ErrNotConnected`, `ErrConnectionLost`,
+  `ErrAckTimeout`, the ctx's error, a write error, ...), so the filter is
+  not subscribed again on the next reconnect; only a broker rejection
+  (`*ReasonError`) keeps it, and a ctx that is already done changes
+  nothing.
 - A zero or negative `AckTimeout` or `DialTimeout` selects the default
   (before, a negative value was used as is).
 - `Subscribe` refuses locally, with an error wrapping
@@ -97,7 +98,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with the connection anyway).
 - A resumable connect of a client configured with an empty `ClientID`
   reuses the broker's Assigned Client Identifier of the last connection;
-  on MQTT 3.1.1 such a connect is refused locally ([MQTT-3.1.3-7]).
+  with none (always on MQTT 3.1.1) every connect starts clean, as
+  [MQTT-3.1.3-7] requires on 3.1.1. `protocol.ConnectPacket.Encode`
+  refuses a 3.1.1 CONNECT with an empty ClientID and Clean Session 0.
 - Session replay drops a stored PUBLISH the resumed session cannot carry
   (above the broker's Maximum Packet Size or Maximum QoS, or retained when
   Retain Available is 0) with its packet identifier and send permit, and

@@ -94,11 +94,9 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 // put it on the wire, and block for the terminal acknowledgement.
 func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.PublishPacket) error {
 	// The wait for a send permit is bounded by AckTimeout like every other
-	// wait of a Publish. A wait that saw no permit come back at all means
-	// every permit is held by an exchange the broker has left unacknowledged
-	// for at least AckTimeout; the connection is closed so the reconnect
-	// re-seeds the quota, instead of every later QoS>0 Publish failing the
-	// same way on a link that still reports IsConnected.
+	// wait of a Publish. When no permit came back during the whole wait,
+	// the connection is closed so the reconnect re-seeds the quota (see
+	// [quota.acquireWithin]).
 	quotaGen, stalled, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
 	if err != nil {
 		if stalled {

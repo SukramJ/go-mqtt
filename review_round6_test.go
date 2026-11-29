@@ -21,10 +21,10 @@ import (
 // Regression tests for the findings of review phase 1 (2026-11-29,
 // notes/review/2026-11-28/phase-1-*.md).
 
-// TestSendPermitWaitIsBoundedAndRecovers: with every send permit held by an
-// exchange the broker never acknowledges, a QoS 1 Publish returns
-// [ErrAckTimeout] within AckTimeout instead of waiting for ctx, and the
-// client closes the connection so the reconnect re-seeds the quota.
+// TestSendPermitWaitIsBoundedAndRecovers (MQ-P1-bound-105): a QoS 1
+// Publish waits for a send permit at most AckTimeout and returns
+// [ErrAckTimeout]; when no permit came back during the wait, the client
+// closes the connection so the reconnect re-seeds the quota.
 func TestSendPermitWaitIsBoundedAndRecovers(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
@@ -461,17 +461,53 @@ func TestFirstConnectStartsClean(t *testing.T) {
 	}
 }
 
-// TestEmptyClientIDNeedsCleanStartOn311 (MQ-P1-wire-13, -sess-56).
-func TestEmptyClientIDNeedsCleanStartOn311(t *testing.T) {
+// TestEmptyClientIDAlwaysStartsClean (MQ-P1-sess-56, -wire-13, -sess-160):
+// a client with an empty ClientID and no Assigned Client Identifier — every
+// MQTT 3.1.1 client — has no identity to resume under, so every connect
+// starts clean ([MQTT-3.1.3-7] on 3.1.1) instead of failing.
+func TestEmptyClientIDAlwaysStartsClean(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "")
 	cfg.ProtocolVersion = ProtocolV311
 	cfg.CleanStart = false
 	c := NewTCPClient(cfg)
-	mustConnect(t, c) // the first connect starts clean
-	_ = c.Disconnect(context.Background())
-	if err := c.Connect(context.Background()); !errors.Is(err, protocol.ErrProtocolViolation) {
-		t.Fatalf("resumable 3.1.1 connect with an empty ClientID: err = %v, want ErrProtocolViolation", err)
+	for range 2 {
+		mustConnect(t, c)
+		if !b.CleanStart() {
+			t.Fatal("a 3.1.1 connect with an empty ClientID sent Clean Session 0")
+		}
+		_ = c.Disconnect(context.Background())
+	}
+}
+
+// TestReplayDropDoesNotOverCreditTheQuota (MQ-P1-flow-164): with more
+// messages in flight than the resumed session's Receive Maximum, dropping
+// an uncarriable one must not hand the quota a permit it never had.
+func TestReplayDropDoesNotOverCreditTheQuota(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-replay-quota")
+	cfg.CleanStart = false
+	cfg.SessionExpirySeconds = 3600
+	c := NewTCPClient(cfg)
+	c.established = true
+	big := &protocol.PublishPacket{Version: protocol.V50, Topic: "big", QoS: 1, PacketID: 1, Payload: make([]byte, 400)}
+	small := &protocol.PublishPacket{Version: protocol.V50, Topic: "s", QoS: 1, PacketID: 2}
+	for _, p := range []*protocol.PublishPacket{big, small} {
+		if err := c.store.Save(StoredMessage{ID: p.PacketID, Kind: StoredPublish, Publish: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.DropNextPuback(1) // the small one stays in flight after the replay
+	rm, mps := uint16(1), uint32(200)
+	b.SetSessionPresent(true)
+	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &rm, MaximumPacketSize: &mps})
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	if c.storeContains(1, StoredPublish) {
+		t.Fatal("the oversized entry was kept")
+	}
+	if got := quotaAvail(c.quota); got != 0 {
+		t.Fatalf("quota avail = %d, want 0 (Receive Maximum 1, one message in flight)", got)
 	}
 }
 

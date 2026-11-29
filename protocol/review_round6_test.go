@@ -42,6 +42,20 @@ func TestEncodersApplyTheTopicRules(t *testing.T) {
 	}
 }
 
+// TestEncodeConnectEmptyClientIDNeedsCleanSession311 (MQ-P1-wire-13,
+// [MQTT-3.1.3-7]).
+func TestEncodeConnectEmptyClientIDNeedsCleanSession311(t *testing.T) {
+	if err := (&ConnectPacket{Version: V311}).Encode(io.Discard); !errors.Is(err, ErrProtocolViolation) {
+		t.Fatalf("err = %v, want ErrProtocolViolation", err)
+	}
+	if err := (&ConnectPacket{Version: V311, CleanStart: true}).Encode(io.Discard); err != nil {
+		t.Fatalf("clean: %v", err)
+	}
+	if err := (&ConnectPacket{Version: V50}).Encode(io.Discard); err != nil {
+		t.Fatalf("5.0 (the broker assigns one): %v", err)
+	}
+}
+
 // TestSharedSubscriptionRefusesNoLocal (MQ-P1-wire-05, [MQTT-3.8.3-4]).
 func TestSharedSubscriptionRefusesNoLocal(t *testing.T) {
 	sub := []Subscription{{Filter: "$share/g/a", Options: SubscribeOptions{NoLocal: true}}}

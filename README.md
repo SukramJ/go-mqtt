@@ -245,9 +245,14 @@ if errors.Is(err, mqtt.ErrCircuitOpen) {
 }
 ```
 
-Ack timeouts, `ErrConnectionLost`, `ErrNotConnected` and broker
-rejects (`*ReasonError` with an error reason code) count as failures;
-caller-side context cancellation, local limit violations
+`ErrAckTimeout`, `ErrConnectionLost` and the broker reason codes that
+say the broker itself is in trouble (`*ReasonError` with 0x80
+Unspecified error, 0x83 Implementation specific error or 0x97 Quota
+exceeded) count as failures. Neutral are `ErrNotConnected` (a publish
+refused while the link is down, so an outage does not open the circuit),
+every other reason code (0x87 Not authorized, 0x90 Topic Name invalid,
+...: an answer about one message or topic), caller-side context
+cancellation, local limit violations
 (`ErrPacketTooLarge`, `ErrPacketIDExhausted`), and client-side wire
 validation errors raised before any bytes reach the broker
 (`protocol.ErrProtocolViolation`, `protocol.ErrMalformedPacket`,

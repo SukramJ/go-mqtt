@@ -1,0 +1,4 @@
+go test fuzz v1
+bool(true)
+byte('\x10')
+[]byte("\x00\x010 \x03\x00\n0000000000\b\x00\x1000000000000#0000")

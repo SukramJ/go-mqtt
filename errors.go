@@ -54,8 +54,7 @@ var (
 
 	// ErrInvalidConfig is wrapped by the errors Connect returns for a
 	// [TCPConfig] it can never connect with (an invalid will topic or will
-	// Response Topic, an empty ClientID for a resumable MQTT 3.1.1
-	// session); [ConnectWithRetry] gives up on it at once.
+	// Response Topic); [ConnectWithRetry] gives up on it at once.
 	ErrInvalidConfig = errors.New("mqtt: invalid configuration")
 
 	// ErrInvalidCAFile is wrapped by the errors [NewClientTLSConfigWithCA]
