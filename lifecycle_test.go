@@ -224,10 +224,15 @@ func TestLifecycleConnackRejectionFailsStartWithoutReconnectStorm(t *testing.T) 
 				t.Fatalf("reason code = %v, want ClientIdentifierNotValid", re.Code)
 			}
 
-			// A failed first connect must not leave the loop running: give
-			// it several would-be backoff intervals, then confirm the
-			// attempt count never grew past the single rejected CONNECT.
-			time.Sleep(200 * time.Millisecond)
+			// A failed first connect must not leave the loop running: no
+			// loop goroutine was started (white box, MQ-P3-test-09), so
+			// nothing can dial again, and nothing did.
+			lc.mu.Lock()
+			started, loop := lc.started, lc.loopDone
+			lc.mu.Unlock()
+			if started || loop != nil {
+				t.Fatalf("after a failed Start: started=%v, reconnect loop running=%v; want neither", started, loop != nil)
+			}
 			if got := b.ConnCount(); got != 1 {
 				t.Fatalf("ConnCount = %d after a failed Start, want 1 (no reconnect storm)", got)
 			}

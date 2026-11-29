@@ -247,7 +247,12 @@ func TestBlockedHandlerIsNotAStalledQuota(t *testing.T) {
 	close(release)
 	t.Logf("A: %v; B: %v", errA, errB)
 
-	time.Sleep(100 * time.Millisecond)
+	// A QoS 1 round trip after the release: its PUBACK comes after every
+	// frame the blocked read loop had pending, so a stall verdict on them
+	// has been reached by then (MQ-P3-test-09); then a marker so the mock
+	// has read any DISCONNECT the client wrote before it.
+	assertStillConnected(t, c)
+	r8iMarker(t, b, c)
 	if rc, ok := b.LastDisconnectReason(); ok {
 		t.Fatalf("client sent DISCONNECT 0x%02X to a broker that acknowledged everything; "+
 			"the read loop was blocked in a handler, not the broker", byte(rc))

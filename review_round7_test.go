@@ -242,9 +242,23 @@ func r7StopReading(t *testing.T, ackTimeout time.Duration) *TCPClient {
 		t.Fatal("no broker connection")
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	l := c.link.Load()
 	big := bytes.Repeat([]byte{'x'}, 8<<20)
 	go func() { _ = c.Publish(context.Background(), "big", big, QoS0, false) }()
-	time.Sleep(300 * time.Millisecond) // the big write now holds the send path
+	// Wait until the big write holds the send path instead of assuming it
+	// does after 300 ms (MQ-P3-test-09). Nothing else writes on this link
+	// meanwhile (the keep-alive interval is 30 s).
+	if !lcPoll(5*time.Second, func() bool {
+		select {
+		case l.sendMu.slot() <- struct{}{}:
+			l.sendMu.Unlock()
+			return false
+		default:
+			return true
+		}
+	}) {
+		t.Fatal("the big write never took the send path")
+	}
 	return c
 }
 

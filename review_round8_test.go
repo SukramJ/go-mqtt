@@ -60,3 +60,32 @@ func r8iCountTopic(b *mockBroker, topic string) int {
 	}
 	return n
 }
+
+// r8iReadLoopBarrier returns once the client's read loop has handled every
+// frame the mock sent before this call: it subscribes a handler, injects a
+// QoS 0 PUBLISH behind those frames and waits for the handler (the read
+// loop handles frames in order). Anything the read loop wrote while
+// handling them is on the wire by then; r8iMarker makes the mock record it.
+func r8iReadLoopBarrier(t *testing.T, b *mockBroker, c *TCPClient) {
+	t.Helper()
+	const topic = "r8i/barrier"
+	seen := make(chan struct{}, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Subscribe(ctx, topic, QoS0, func(*Message) {
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		t.Fatalf("barrier subscribe: %v", err)
+	}
+	if err := b.InjectPublish(topic, nil, 0, false, nil); err != nil {
+		t.Fatalf("barrier publish: %v", err)
+	}
+	select {
+	case <-seen:
+	case <-ctx.Done():
+		t.Fatal("the read loop never reached the barrier PUBLISH")
+	}
+}

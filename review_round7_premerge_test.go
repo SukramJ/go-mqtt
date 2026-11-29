@@ -107,7 +107,11 @@ func TestAckForQueuedEntryKeepsReceiveMaximum(t *testing.T) {
 	if err := b.InjectRawFrame([]byte{0x40, 0x02, 0x00, 0x03}); err != nil {
 		t.Fatalf("inject: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Whatever the PUBACK made the read loop send is written once the read
+	// loop has handled it, and recorded once a later marker is
+	// (MQ-P3-test-09).
+	r8iReadLoopBarrier(t, b, c)
+	r8iMarker(t, b, c)
 	if n := r8iCountTopic(b, "s/q1") - before; n > int(rm) {
 		t.Fatalf("%d PUBLISHes unacknowledged on a link whose Receive Maximum is %d", n, rm)
 	}

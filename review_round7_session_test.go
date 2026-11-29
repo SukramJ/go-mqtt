@@ -43,11 +43,13 @@ func TestReplayHonoursTheNewReceiveMaximum(t *testing.T) {
 	b.SetSessionPresent(true)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &rm})
 	_ = c.Disconnect(context.Background())
-	before := len(b.Published())
+	before := r8iCountTopic(b, "s/q1")
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
-	time.Sleep(100 * time.Millisecond) // let the broker read what the replay wrote
-	sent := len(b.Published()) - before
+	// The replay is written before Connect returns; a marker written after
+	// it proves the broker has read all of it (MQ-P3-test-09).
+	r8iMarker(t, b, c)
+	sent := r8iCountTopic(b, "s/q1") - before
 	if sent > int(rm) {
 		t.Fatalf("replay sent %d unacknowledged QoS 1 PUBLISHes on a link whose Receive Maximum is %d", sent, rm)
 	}
@@ -149,7 +151,10 @@ func TestReconnectDoesNotReplayAnUnacknowledgedSubscription(t *testing.T) {
 	if !lcPoll(2*time.Second, func() bool { return len(b.Subscriptions()) > before }) {
 		t.Fatal("the reconnect replayed no subscription")
 	}
-	time.Sleep(50 * time.Millisecond)
+	// Every replayed SUBSCRIBE is written before Connect returns; once a
+	// marker written after them is recorded, all of them are
+	// (MQ-P3-test-09).
+	r8iMarker(t, b, c)
 	got := b.Subscriptions()[before:]
 	if len(got) != 1 || got[0].Filter != "acked" || got[0].Options.QoS != 1 {
 		t.Fatalf("replayed %+v, want only the acknowledged registration (acked, QoS 1)", got)

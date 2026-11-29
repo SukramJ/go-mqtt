@@ -535,6 +535,7 @@ func TestBlockedHandlerDoesNotPoisonNextSession(t *testing.T) {
 
 	// Kill the socket while the handler blocks; the keep-alive watchdog's
 	// failing PINGREQ write tears the link down.
+	l := c.link.Load()
 	b.InjectTCPReset()
 	if !lcPoll(3*time.Second, func() bool { return !c.IsConnected() }) {
 		t.Fatal("client never noticed the dead socket")
@@ -542,8 +543,9 @@ func TestBlockedHandlerDoesNotPoisonNextSession(t *testing.T) {
 
 	close(release) // the handler returns into a torn-down link
 
-	// The dedup entry must NOT have been saved.
-	time.Sleep(150 * time.Millisecond)
+	// The dedup entry must NOT have been saved. Once the link's loops have
+	// exited, the handler's return path has run (MQ-P3-test-09).
+	waitLinkDone(t, l)
 	msgs, err := c.store.All()
 	if err != nil {
 		t.Fatalf("store.All: %v", err)

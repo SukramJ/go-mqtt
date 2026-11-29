@@ -81,6 +81,9 @@ type mockBroker struct {
 	cur *mockLink // the most recently accepted connection, nil once closed
 
 	connCount atomic.Int32
+	// closedCount counts connections whose serve loop returned: everything
+	// the client wrote on them before closing has been read and recorded.
+	closedCount atomic.Int32
 
 	// CONNACK scripting.
 	rejectConnect  mockOneShotByte
@@ -164,6 +167,13 @@ func (b *mockBroker) URL() string { return "tcp://" + b.listener.Addr().String()
 // ConnCount returns the total number of accepted TCP connections.
 func (b *mockBroker) ConnCount() int { return int(b.connCount.Load()) }
 
+// ClosedCount returns how many connections the broker has finished
+// serving (the client closed it, or the broker did). Once it reaches
+// ConnCount, every frame a client sent has been recorded, so a test can
+// assert that something was NOT sent without waiting out a window
+// (MQ-P3-test-09).
+func (b *mockBroker) ClosedCount() int { return int(b.closedCount.Load()) }
+
 // ---------------------------------------------------------------------------
 // Connection lifecycle
 // ---------------------------------------------------------------------------
@@ -231,6 +241,7 @@ func (b *mockBroker) serve(l *mockLink) {
 		}
 		b.mu.Unlock()
 		_ = l.conn.Close()
+		b.closedCount.Add(1)
 	}()
 
 	connected := false

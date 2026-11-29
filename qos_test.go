@@ -279,9 +279,9 @@ func TestQoS2InboundDuplicateDeliveredOnce(t *testing.T) {
 	if !lcPoll(time.Second, func() bool { return delivered.Load() >= 1 }) {
 		t.Fatal("handler never fired for the original PUBLISH")
 	}
-	// Give the duplicate every chance to (wrongly) re-dispatch, then assert
-	// it did not.
-	time.Sleep(150 * time.Millisecond)
+	// The read loop handles frames in order: the PUBACK of a QoS 1 round
+	// trip arrives after it handled the duplicate (MQ-P3-test-09).
+	assertStillConnected(t, c)
 	if got := delivered.Load(); got != 1 {
 		t.Fatalf("handler fired %d times, want exactly 1 for a duplicate delivery", got)
 	}
