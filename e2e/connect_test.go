@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"testing"
@@ -175,8 +176,12 @@ func TestConnectTLS(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := c.Connect(ctx); err == nil {
+		err := c.Connect(ctx)
+		if err == nil {
 			t.Fatal("Connect with a wrong TLS ServerName succeeded, want a certificate verification failure")
+		}
+		if _, ok := errors.AsType[*tls.CertificateVerificationError](err); !ok {
+			t.Fatalf("Connect error = %v, want a *tls.CertificateVerificationError", err)
 		}
 		if c.IsConnected() {
 			t.Error("IsConnected = true after a failed TLS handshake")

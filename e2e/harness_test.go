@@ -5,7 +5,6 @@ package e2e
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"io"
 	"net"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	mqtt "sukramj.dev/go-mqtt"
 )
 
 // proxy is a transparent TCP relay in front of a real broker address. It
@@ -210,27 +211,20 @@ func certsDir(t *testing.T) string {
 	return dir
 }
 
-// clientTLSConfig loads the e2e CA (see e2e/gencert) into a RootCAs pool
-// and returns a *tls.Config pinned to it for serverName. Passing a
-// deliberately wrong serverName is how connect_test.go exercises the
+// clientTLSConfig builds the client's *tls.Config the way the consumers
+// do, through [mqtt.NewClientTLSConfigWithCA] with the e2e CA (see
+// e2e/gencert), so the scenarios exercise the library's constructor
+// against a real broker (MQ-P3-test-14). Passing a deliberately wrong
+// serverName is how connect_test.go exercises the
 // "TLS fails with wrong ServerName" case: [mqtt.NewClientTLSConfig]'s own
 // doc comment warns that tls.Client does not infer ServerName from the
 // dialed address, so a mismatched one must fail verification rather than
 // silently connect.
 func clientTLSConfig(t *testing.T, serverName string) *tls.Config {
 	t.Helper()
-	dir := certsDir(t)
-	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+	cfg, err := mqtt.NewClientTLSConfigWithCA(serverName, filepath.Join(certsDir(t), "ca.pem"), false)
 	if err != nil {
-		t.Fatalf("read ca.pem: %v", err)
+		t.Fatalf("NewClientTLSConfigWithCA: %v", err)
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		t.Fatal("ca.pem: no certificates parsed")
-	}
-	return &tls.Config{
-		RootCAs:    pool,
-		ServerName: serverName,
-		MinVersion: tls.VersionTLS12,
-	}
+	return cfg
 }
