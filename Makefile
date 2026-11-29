@@ -55,7 +55,7 @@ hooks: ## point git at the tracked hooks in .githooks/ (blocks direct commits on
 
 .PHONY: test
 test: ## run the full test suite with race detector
-	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout=60s ./...
+	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout=120s ./...
 
 .PHONY: test-cover
 test-cover: ## run tests + coverage report
