@@ -290,6 +290,12 @@ type link struct {
 	// passes l.graceful.Load().
 	graceful atomic.Bool
 
+	// writeFailed is set when a write or flush on this link failed (see
+	// writeFrame). A TLS link in that state is closed without a
+	// close_notify: the peer is not reading, so the alert could only run
+	// out its own write deadline (see [link.closeSocket]).
+	writeFailed atomic.Bool
+
 	// quotaGen and idGen are the send-quota and packet-identifier
 	// generations this link's session was established under (captured
 	// immediately after applySession). The read loop releases terminal-ack
@@ -1019,6 +1025,7 @@ func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
 	// waitersMu and quota.mu.
 	l.sendMu.Unlock()
 	if err != nil {
+		l.writeFailed.Store(true)
 		c.teardownLink(l, l.graceful.Load())
 		return err
 	}
@@ -1041,12 +1048,16 @@ func (c *TCPClient) writeFrame(l *link, encode func(io.Writer) error) error {
 // current link. connMu makes that state unreachable through Connect/
 // Disconnect themselves; the guard is defence in depth for the replay
 // window, where the link exists but was never published.
+//
+// The socket is closed last, after the waiters, the quota, the link pointer
+// and the lost signal: closing a TLS connection can block (see
+// [link.closeSocket]), and none of the shared state may wait for it. The
+// stop channel, closed first, already makes the loops drop anything the
+// socket still yields.
 func (c *TCPClient) teardownLink(l *link, graceful bool) {
 	l.closeOnce.Do(func() {
 		close(l.stop)
-		if l.conn != nil {
-			_ = l.conn.Close()
-		}
+		defer l.closeSocket(graceful)
 		if c.link.Load() != l {
 			return
 		}
@@ -1071,6 +1082,24 @@ func (c *TCPClient) teardownLink(l *link, graceful bool) {
 			}
 		}
 	})
+}
+
+// closeSocket closes the link's connection. A TLS connection's Close sends
+// a close_notify alert under a write deadline of its own (5 s in
+// crypto/tls); against a peer that stopped reading that is 5 s of nothing.
+// Unless the teardown is graceful and every write so far succeeded, the
+// TLS layer is skipped and the underlying connection closed directly.
+func (l *link) closeSocket(graceful bool) {
+	if l.conn == nil {
+		return
+	}
+	if tc, ok := l.conn.(*tls.Conn); ok && (!graceful || l.writeFailed.Load()) {
+		if raw := tc.NetConn(); raw != nil {
+			_ = raw.Close()
+			return
+		}
+	}
+	_ = l.conn.Close()
 }
 
 // registerWaiter installs a buffered result channel for the packet

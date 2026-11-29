@@ -193,6 +193,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Start`'s ctx) the reconnect loop makes no further connect attempt and
   fires no `OnDisconnect` or `OnConnectError` for one, also when a
   connection-lost signal was pending at the same moment.
+- A `tls://` link torn down after a failed write, or by the client
+  without a `Disconnect`, closes the socket without a TLS close_notify, and
+  every teardown fails the waiters, clears `IsConnected` and signals the
+  lost connection before it closes the socket; before, a peer that stopped
+  reading delayed all of it by up to 5 s.
 
 ## [1.8.0] - 2026-11-26
 
