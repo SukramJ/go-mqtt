@@ -140,3 +140,21 @@ func TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion(t *testing.T) {
 		t.Fatalf("Connect = %v, want *ReasonError{CONNECT, 0x84 Unsupported Protocol Version}", err)
 	}
 }
+
+// MQ-P3-doc-57: WithSubscriptionID is refused on an MQTT 3.1.1 link with an
+// error wrapping protocol.ErrProtocolViolation, as its doc says; it is not
+// silently dropped.
+func TestSubscriptionIDOnV311IsRefused(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(TCPConfig{BrokerURL: b.URL(), ClientID: "r8c-subid-v311", CleanStart: true, ProtocolVersion: ProtocolV311})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = c.Disconnect(ctx) }()
+	_, err := c.Subscribe(ctx, "r8c/subid", QoS1, func(*Message) {}, WithSubscriptionID(7))
+	if !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Fatalf("Subscribe = %v, want an error wrapping protocol.ErrProtocolViolation on MQTT 3.1.1", err)
+	}
+}
