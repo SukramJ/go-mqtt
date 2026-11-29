@@ -93,3 +93,19 @@ Owner decisions on the go-mqtt plan's open questions, 2026-11-29 (wizard):
 | 21 | When the `/v2` cut is decided | **By findings, once in phase 4**: phases 0–3 record API breaks as findings; phase 4 decides whether they justify `/v2` and cuts it once; `sukramj.dev/go-mqtt/v2?go-get=1` must resolve before any v2 tag |
 | 22 | A high finding reachable from the broker | **Decision 3 holds**: one tag at the end of go-mqtt's review; held items stay held until then |
 | 23 | How far the review reads the consumers | **Call sites as evidence**: reviewers read how the consumers call go-mqtt to judge API findings; a defect in a consumer becomes an issue in that repository, not a fix here |
+
+## 2026-11-29, go-mqtt phase 0
+
+Two wizards after the phase-0 verification (`held/phase-0-verify.md`); the
+owner took the recommendation in all seven. The security rows they answer
+are held and named here by ID only.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 24 | MQ-P0-bound-20 | **Version-specific**: the verifier's recommendation for 3.1.1 and for 5.0 (DISCONNECT 0x95 before the teardown on 5.0); an additive `protocol` error type; coordinator |
+| 25 | MQ-P0-data-23 | **Recover per handler call**, log `mqtt.handler_panic` with the stack and without the topic, acknowledge as usual, continue |
+| 26 | MQ-P0-bound-21 | **A fixed internal limit**, excess dropped and counted, never a teardown with 0x81; no `TCPConfig` field |
+| 27 | MQ-P0-leak-18, -api-20 | **Redact now** (no break); "reject userinfo in `BrokerURL`" goes to the `/v2` ledger for phase 4 (decision 21) |
+| 28 | Hold status of MQ-P0-leak-18 | **Held** until its fix merges; the published threat model leaves it out until then |
+| 29 | MQ-P0-test-50 | `fuzz-smoke` runs the in-process targets only; the two socket targets run in `make fuzz` |
+| 30 | Scope of the phase-0 fix wave | **Everything in phase 0**: every confirmed row, except peer-03 and err-07 (after phase 1 S and G read them) and the docs rows (phase 3), as the verifier grouped them; settings as exact `gh api` calls after the owner approves them |
