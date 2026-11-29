@@ -277,8 +277,18 @@ func TestCountableFailureClassification(t *testing.T) {
 	}{
 		{"ack timeout", ErrAckTimeout, true},
 		{"connection lost", ErrConnectionLost, true},
-		{"not connected", ErrNotConnected, true},
-		{"broker reject", &ReasonError{Packet: "PUBLISH", Code: protocol.NotAuthorized}, true},
+		// MQ-P1-api-100 (decision 32): a pre-wire fail-fast while the link
+		// is down is neutral.
+		{"not connected", ErrNotConnected, false},
+		// MQ-P1-api-101 (decision 33): only 0x80, 0x83 and 0x97 count.
+		{"broker reject not authorized", &ReasonError{Packet: "PUBLISH", Code: protocol.NotAuthorized}, false},
+		{"broker reject topic invalid", &ReasonError{Packet: "PUBLISH", Code: protocol.TopicNameInvalid}, false},
+		{"broker reject packet id in use", &ReasonError{Packet: "PUBLISH", Code: protocol.PacketIdentifierInUse}, false},
+		{"broker reject payload format", &ReasonError{Packet: "PUBLISH", Code: protocol.PayloadFormatInvalid}, false},
+		{"broker reject unspecified", &ReasonError{Packet: "PUBLISH", Code: protocol.UnspecifiedError}, true},
+		{"broker reject implementation specific", &ReasonError{Packet: "PUBLISH", Code: protocol.ImplementationSpecificError}, true},
+		{"broker reject quota exceeded", &ReasonError{Packet: "PUBLISH", Code: protocol.QuotaExceeded}, true},
+		{"broker reject wrapped", fmt.Errorf("x: %w", &ReasonError{Packet: "PUBLISH", Code: protocol.QuotaExceeded}), true},
 		{"packet too large", ErrPacketTooLarge, false},
 		{"packet ids exhausted", ErrPacketIDExhausted, false},
 		{"invalid topic", fmt.Errorf("mqtt/tcp: %w", protocol.ValidateTopicName("a/#/b")), false},

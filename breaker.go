@@ -92,13 +92,26 @@ type BreakerConfig struct {
 // RecoveryTimeout a bounded number of probes is let through, and one
 // success closes the circuit again.
 //
-// Countable failures are broker-side symptoms: acknowledgement
-// timeouts, [ErrConnectionLost], [ErrNotConnected] and broker rejects
-// ([*ReasonError]). Local conditions — caller context cancellation,
-// [ErrPacketTooLarge], [ErrPacketIDExhausted], and client-side limit
-// violations (a [protocol.ErrProtocolViolation],
-// [protocol.ErrMalformedPacket] or [protocol.ErrStringTooLong] raised
-// before any bytes reach the wire) — never trip the circuit.
+// Countable failures are broker-side symptoms: [ErrAckTimeout],
+// [ErrConnectionLost], and a *[ReasonError] whose code says the broker
+// itself is in trouble — 0x80 Unspecified error, 0x83 Implementation
+// specific error, 0x97 Quota exceeded. Everything else stays neutral:
+//
+//   - [ErrNotConnected]: the publish failed fast before any bytes reached
+//     the wire, and a link that is down is the reconnect loop's business.
+//     Counting it would open the circuit during every outage and refuse
+//     the first publishes after the reconnect.
+//   - a *[ReasonError] with any other failure code (0x87 Not authorized,
+//     0x90 Topic Name invalid, 0x99 Payload format invalid, ...): an
+//     immediate answer about one message or topic, which costs no
+//     AckTimeout and says nothing about the other topics.
+//   - caller context cancellation, [ErrPacketTooLarge],
+//     [ErrPacketIDExhausted], and client-side limit violations (a
+//     [protocol.ErrProtocolViolation], [protocol.ErrMalformedPacket] or
+//     [protocol.ErrStringTooLong] raised before any bytes reach the wire).
+//
+// [Breaker.Reset] closes the circuit, for a caller that knows the broker
+// is healthy again — after a reconnect, say.
 //
 // A Breaker is safe for concurrent use and adds no overhead beyond one
 // mutex acquisition per publish.
@@ -162,6 +175,27 @@ func NewBreaker(pub Publisher, cfg BreakerConfig) *Breaker {
 		cfg.HalfOpenMax = 1
 	}
 	return &Breaker{pub: pub, cfg: cfg}
+}
+
+// Reset closes the circuit and clears the failure count, for a caller that
+// knows the broker is healthy again — after a reconnect, say. Publishes
+// still in flight from before the reset no longer count (see the epoch on
+// [Breaker]). A transition out of open or half-open is reported to
+// OnStateChange like any other.
+func (b *Breaker) Reset() {
+	b.mu.Lock()
+	if b.state == BreakerClosed {
+		// No transition to bump the epoch: still retire the publishes
+		// admitted before the reset.
+		b.epoch++
+	}
+	fire := b.transitionLocked(BreakerClosed)
+	b.failures = 0
+	b.probes = 0
+	b.mu.Unlock()
+	if fire != nil {
+		fire()
+	}
 }
 
 // State returns the current circuit state.
@@ -390,15 +424,29 @@ func (b *Breaker) fireStateChanges() {
 	}
 }
 
+// countableReason reports whether a broker reject says the broker itself
+// is in trouble, rather than refusing this one message or topic.
+func countableReason(code ReasonCode) bool {
+	switch code {
+	case protocol.UnspecifiedError, protocol.ImplementationSpecificError, protocol.QuotaExceeded:
+		return true
+	default:
+		return false
+	}
+}
+
 // countableFailure reports whether err is a broker-side symptom that
 // should trip the circuit. Caller-driven context cancellation and
 // local validation errors stay neutral.
 func countableFailure(ctx context.Context, err error) bool {
 	switch {
 	case errors.Is(err, ErrAckTimeout),
-		errors.Is(err, ErrConnectionLost),
-		errors.Is(err, ErrNotConnected):
+		errors.Is(err, ErrConnectionLost):
 		return true
+	case errors.Is(err, ErrNotConnected):
+		// Fail-fast before the wire while the link is down: the reconnect
+		// loop's business, not a statement about a connected broker.
+		return false
 	case errors.Is(err, ErrPacketTooLarge), errors.Is(err, ErrPacketIDExhausted):
 		return false
 	case errors.Is(err, protocol.ErrProtocolViolation),
@@ -417,7 +465,7 @@ func countableFailure(ctx context.Context, err error) bool {
 		return false
 	}
 	if re, ok := errors.AsType[*ReasonError](err); ok {
-		return re.Code.IsError()
+		return countableReason(re.Code)
 	}
 	// Unknown transport-level failure (e.g. a wrapped net error from a
 	// mid-publish teardown): count it — false negatives here would keep

@@ -30,12 +30,42 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `slog.LogValuer`, and `*TCPClient` `fmt.Stringer` and `slog.LogValuer`:
   formatting either prints `Password` and the CONNECT User Property values
   as `[redacted]` and masks the password in `BrokerURL`.
+- `ErrAckTimeout`, the sentinel for an acknowledgement that did not
+  arrive within `AckTimeout` (before, an unexported error with the same
+  text).
+- `Breaker.Reset`, which closes the circuit and retires the outcome of
+  publishes admitted before it.
 - Warnings `mqtt.tcp.plaintext_credentials` (a password on a `tcp://`
   connection) and `mqtt.tcp.tls_verification_disabled`
   (`InsecureSkipVerify` without a verify callback), once per connection
   attempt, without the password.
 
 ### Changed
+
+- A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
+  Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
+  returns `ErrAckTimeout`. When no permit came back during the whole wait,
+  the client closes the connection (MQTT 5.0: DISCONNECT 0x80) and logs
+  `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a fresh
+  quota.
+- `Breaker` no longer counts `ErrNotConnected`: a publish refused while
+  the link is down neither opens the circuit nor fails a probe, so the
+  first publishes after a reconnect are not refused with
+  `ErrCircuitOpen`. Of the broker's reason codes only 0x80 Unspecified
+  error, 0x83 Implementation specific error and 0x97 Quota exceeded count;
+  any other (0x87 Not authorized, 0x90 Topic Name invalid, ...) is
+  neutral. `ErrAckTimeout` and `ErrConnectionLost` count as before.
+- `Publish`, `Subscribe` and `Unsubscribe` return the ctx's error and put
+  nothing on the wire when the ctx is already done.
+- `Unsubscribe` removes the local registration also when it fails with
+  `ErrNotConnected`, `ErrConnectionLost`, `ErrAckTimeout` or the ctx's
+  error (it still returns that error), so the filter is not subscribed
+  again on the next reconnect; only a broker rejection (`*ReasonError`)
+  keeps it.
+- A zero or negative `AckTimeout` or `DialTimeout` selects the default
+  (before, a negative value was used as is).
+- A QoS 1/2 `Publish` registers for its acknowledgement before it stores
+  the message, so an acknowledgement that arrives early resolves it.
 
 - MQTT 3.1.1: a PUBLISH larger than the inbound limit
   (`MaximumPacketSize`, 1 MiB when zero) is read past and acknowledged

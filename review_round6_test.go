@@ -220,3 +220,86 @@ func TestUnsubscribeWhileDisconnectedIsNotReplayed(t *testing.T) {
 		t.Fatal("the filter the caller unsubscribed was subscribed again on reconnect")
 	}
 }
+
+// TestBreakerRidesOutAnOutage (MQ-P1-api-100): publishes refused with
+// ErrNotConnected during an outage do not open the circuit, so the first
+// publish after the reconnect goes through.
+func TestBreakerRidesOutAnOutage(t *testing.T) {
+	fp := &r6FakePublisher{}
+	b := NewBreaker(fp, BreakerConfig{FailureThreshold: 2, RecoveryTimeout: time.Hour})
+	fp.set(ErrNotConnected)
+	for range 10 {
+		if err := b.Publish(context.Background(), "t", nil, QoS1, false); !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("err = %v, want ErrNotConnected", err)
+		}
+	}
+	fp.set(nil)
+	if err := b.Publish(context.Background(), "t", nil, QoS1, false); err != nil {
+		t.Fatalf("first publish after the outage: %v", err)
+	}
+	if b.State() != BreakerClosed {
+		t.Fatalf("state = %s, want closed", b.State())
+	}
+}
+
+// TestBreakerReset closes an open circuit, reports the transition and
+// retires failures booked before it.
+func TestBreakerReset(t *testing.T) {
+	fp := &r6FakePublisher{}
+	var mu sync.Mutex
+	var seen []BreakerState
+	b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Hour, OnStateChange: func(_, to BreakerState) {
+		mu.Lock()
+		seen = append(seen, to)
+		mu.Unlock()
+	}})
+	fp.set(ErrAckTimeout)
+	_ = b.Publish(context.Background(), "t", nil, QoS1, false)
+	if b.State() != BreakerOpen {
+		t.Fatalf("state = %s, want open", b.State())
+	}
+	b.Reset()
+	if b.State() != BreakerClosed {
+		t.Fatalf("state after Reset = %s, want closed", b.State())
+	}
+	mu.Lock()
+	got := append([]BreakerState(nil), seen...)
+	mu.Unlock()
+	if len(got) != 2 || got[1] != BreakerClosed {
+		t.Fatalf("transitions = %v, want [open closed]", got)
+	}
+	// Reset on a closed breaker retires a publish admitted before it: its
+	// failure, booked after the reset, does not count.
+	gate := make(chan struct{})
+	entered := make(chan struct{})
+	slow := r6PublisherFunc(func() error { close(entered); <-gate; return ErrAckTimeout })
+	b2 := NewBreaker(slow, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Hour})
+	done := make(chan struct{})
+	go func() { _ = b2.Publish(context.Background(), "t", nil, QoS1, false); close(done) }()
+	<-entered
+	b2.Reset()
+	close(gate)
+	<-done
+	if b2.State() != BreakerClosed {
+		t.Fatal("a publish admitted before Reset still counted")
+	}
+}
+
+type r6PublisherFunc func() error
+
+func (f r6PublisherFunc) Publish(context.Context, string, []byte, QoS, bool, ...PublishOption) error {
+	return f()
+}
+
+type r6FakePublisher struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (p *r6FakePublisher) set(err error) { p.mu.Lock(); p.err = err; p.mu.Unlock() }
+
+func (p *r6FakePublisher) Publish(context.Context, string, []byte, QoS, bool, ...PublishOption) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
