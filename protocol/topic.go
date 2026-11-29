@@ -76,9 +76,9 @@ func splitShared(s string) (shareName, filter string, ok bool) {
 // the effective filter after stripping — MatchTopic("$share/grp/#",
 // "$SYS/x") is false, exactly as for the bare filter "#". A string that
 // cannot be a well-formed shared subscription (no third level, an empty
-// ShareName, or a wildcard character inside the ShareName — see
-// splitShared) is matched verbatim as the ordinary filter it is, so the
-// literal filter "$share" still matches the literal topic "$share".
+// ShareName, or a wildcard character inside the ShareName) is matched
+// verbatim as the ordinary filter it is, so the literal filter "$share"
+// still matches the literal topic "$share".
 //
 // MatchTopic does not validate filter or topic; callers that accept
 // filters/topics from untrusted input should run them through

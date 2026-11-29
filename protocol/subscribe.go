@@ -168,8 +168,8 @@ var unsubackReasonV50 = map[byte]bool{
 // identifier, a [V50]-only property block, then one reason code byte per
 // subscription. At least one reason code is required (MQTT 5.0 §3.9.3), the
 // packet identifier must be non-zero ([MQTT-2.2.1-3]) and every reason code
-// must be one the version defines (see [subackReasonV311] /
-// [subackReasonV50]). Any truncation, illegal property, out-of-range reason
+// must be one the version defines (see subackReasonV311 /
+// subackReasonV50 in subscribe.go). Any truncation, illegal property, out-of-range reason
 // code or empty payload yields an error wrapping [ErrMalformedPacket];
 // decoding never panics. An unsupported version yields
 // [ErrProtocolViolation] once a non-zero packet identifier has been read
@@ -283,8 +283,8 @@ type UnsubackPacket struct {
 // UNSUBACK is exactly the two-byte packet identifier (no reason codes). A
 // [V50] UNSUBACK adds a property block and one reason code byte per filter
 // (at least one), each of which must be defined for UNSUBACK (see
-// [unsubackReasonV50]). Any truncation, trailing byte, illegal property,
-// zero packet identifier ([MQTT-2.2.1-3]), out-of-range reason code or
+// unsubackReasonV50 in subscribe.go). Any truncation, trailing byte,
+// illegal property, zero packet identifier ([MQTT-2.2.1-3]), out-of-range reason code or
 // empty [V50] payload yields an error wrapping [ErrMalformedPacket];
 // decoding never panics. An unsupported version yields
 // [ErrProtocolViolation] once a non-zero packet identifier has been read

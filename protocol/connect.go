@@ -144,7 +144,7 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 }
 
 // ConnackPacket is a decoded server CONNACK. In MQTT 3.1.1 the return code
-// is mapped onto the equivalent MQTT 5.0 [ReasonCode] (see [reason.go]);
+// is mapped onto the equivalent MQTT 5.0 [ReasonCode] (see reason.go);
 // Properties is always nil for 3.1.1.
 type ConnackPacket struct {
 	SessionPresent bool

@@ -21,9 +21,10 @@ type UserProperty struct {
 // or decodes. Numeric properties use pointers because zero is a
 // meaningful value distinct from "absent"; string and binary properties
 // treat their zero value (empty) as absent. Which properties are legal on
-// which control packet is decided solely by [propertySpec]; a caller that
-// populates a field illegal for the packet being encoded gets an
-// [ErrProtocolViolation] from [Properties.encode].
+// which control packet is decided solely by the codec's allow-table
+// (propertySpec in properties.go); a caller that populates a field illegal
+// for the packet being encoded gets an [ErrProtocolViolation] from the
+// packet's Encode.
 type Properties struct {
 	PayloadFormat           *byte          // 0x01 Payload Format Indicator
 	MessageExpiryInterval   *uint32        // 0x02 Message Expiry Interval

@@ -25,11 +25,12 @@ type Connector interface {
 
 // ConnectionNotifier is an optional capability a [Connector] may also
 // satisfy to drive the reconnect loop event-driven instead of purely
-// timer-polled. [ConnectionLost] returns a channel that receives a value
-// whenever the underlying session drops. [Lifecycle.loop] selects on it
-// so a detected drop triggers an immediate reconnect attempt rather than
-// waiting out the (possibly [LifecycleConfig.MaxBackoff]) idle-probe
-// timer. [TCPClient] implements this via its buffered, non-blocking
+// timer-polled. ConnectionLost returns a channel that receives a value
+// whenever the underlying session drops. The reconnect loop selects on it
+// so a detected drop triggers an immediate reconnect attempt (after a
+// connection that lasted at least [LifecycleConfig.FlapWindow]; a faster
+// drop backs off) rather than waiting out the (possibly
+// [LifecycleConfig.MaxBackoff]) idle-probe timer. [TCPClient] implements this via its buffered, non-blocking
 // ConnectionLost channel.
 type ConnectionNotifier interface {
 	ConnectionLost() <-chan struct{}
