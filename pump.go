@@ -506,7 +506,20 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 	case protocol.Puback:
 		c.completeOutbound(l, ack.PacketID, StoredPublish, ackResult{code: ack.ReasonCode, reason: reason})
 	case protocol.Pubcomp:
-		c.completeOutbound(l, ack.PacketID, StoredPubrel, ackResult{code: ack.ReasonCode, reason: reason})
+		res := ackResult{code: ack.ReasonCode, reason: reason}
+		if ack.ReasonCode.IsError() {
+			// A PUBCOMP answers a PUBREL, which this client sends only after
+			// a successful PUBREC: the receiver had accepted ownership of the
+			// message by then ([MQTT-4.3.3-8]). 0x92 Packet Identifier not
+			// found, the only error a PUBCOMP carries, is a session mismatch
+			// (§3.7.2.1), not a rejection; reporting it as one invites a
+			// retry and a second delivery of an exactly-once message.
+			c.warnPeerNoise(l, "mqtt.tcp.pubcomp_error",
+				slog.Uint64("packet_id", uint64(ack.PacketID)),
+				slog.String("reason_code", fmt.Sprintf("0x%02X", byte(knownReasonCode(ack.ReasonCode)))))
+			res = ackResult{code: protocol.Success}
+		}
+		c.completeOutbound(l, ack.PacketID, StoredPubrel, res)
 	case protocol.Pubrec:
 		c.handlePubrec(l, ack, reason)
 	default:

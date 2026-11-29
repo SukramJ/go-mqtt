@@ -4,6 +4,7 @@
 package mqtt
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -65,5 +66,43 @@ func TestRefusedPublishWithUnknownAliasDisconnects0x82(t *testing.T) {
 	}
 	if rc := r8cLastDisconnect(t, b); rc != protocol.ProtocolErrorReason {
 		t.Fatalf("DISCONNECT reason = 0x%02X, want 0x82 Protocol Error (§3.3.4 rule 3a)", byte(rc))
+	}
+}
+
+// MQ-P3-sess-15: a PUBCOMP 0x92 Packet Identifier not found after a
+// successful PUBREC completes the Publish successfully: the broker took
+// ownership at the PUBREC ([MQTT-4.3.3-8]) and 0x92 is a session mismatch
+// (§3.7.2.1), not a rejection of the message.
+func TestPubcompErrorAfterSuccessfulPubrecIsDelivered(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r8c-pubcomp92"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	b.DropNextPubcomp(1)
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.Publish(context.Background(), "r8c/q2", []byte("y"), QoS2, false) }()
+	var id uint16
+	if !lcPoll(2*time.Second, func() bool {
+		for _, a := range b.Acks() {
+			if a.Type == protocol.Pubrel {
+				id = a.PacketID
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatal("client sent no PUBREL")
+	}
+	injectAckWithReason(t, b, protocol.Pubcomp, id, protocol.PacketIdentifierNotFound, "")
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Publish = %v, want nil: the broker owned the message after PUBREC Success", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Publish did not return after the PUBCOMP")
+	}
+	if !c.IsConnected() {
+		t.Fatal("client dropped the connection after a PUBCOMP 0x92")
 	}
 }

@@ -268,6 +268,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Malformed Packet). An alias above `TopicAliasMaximum` still gets 0x94.
   In `protocol`, a Topic Alias of 0 wraps `ErrProtocolViolation` besides
   `ErrMalformedPacket`.
+- A QoS 2 `Publish` whose PUBCOMP carries an error code (0x92 Packet
+  Identifier not found) after a successful PUBREC returns nil instead of
+  a `*ReasonError`: the broker owned the message from the PUBREC on. The
+  mismatch is logged as `mqtt.tcp.pubcomp_error` (rate-limited).
 
 ## [1.8.0] - 2026-11-26
 
