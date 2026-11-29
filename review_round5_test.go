@@ -285,6 +285,35 @@ func TestHandlerPanicIsContained(t *testing.T) {
 	}
 }
 
+// MQ-P3-test-10 (carried MQ-P0-log-60): after the first peerNoiseBurst
+// handler panics, each logged with its stack, only one line without a
+// stack is written per peerNoiseEvery panics, carrying the running count.
+func TestHandlerPanicLogRate(t *testing.T) {
+	var buf bytes.Buffer
+	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", Logger: slog.New(slog.NewTextHandler(&buf, nil))})
+	h := MessageHandler(func(*Message) { panic("handler bug") })
+	for range 2 * peerNoiseEvery {
+		c.callHandler(h, &Message{Topic: "t"})
+	}
+	var withStack, without int
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		if !strings.Contains(line, "mqtt.handler_panic") {
+			continue
+		}
+		if strings.Contains(line, "stack=") {
+			withStack++
+			continue
+		}
+		without++
+		if !strings.Contains(line, fmt.Sprintf("count=%d", without*peerNoiseEvery)) {
+			t.Errorf("rate line %d does not carry count=%d: %s", without, without*peerNoiseEvery, line)
+		}
+	}
+	if withStack != peerNoiseBurst || without != 2 {
+		t.Fatalf("handler_panic lines: %d with a stack, %d without; want %d and 2", withStack, without, peerNoiseBurst)
+	}
+}
+
 // MQ-P0-data-22: a PUBLISH stamped with a subscription's identifier
 // reaches that subscription only if its topic matches the filter.
 func TestStampedPublishMustMatchFilter(t *testing.T) {
