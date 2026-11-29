@@ -395,7 +395,7 @@ func (b *Breaker) fireStateChanges() {
 // local validation errors stay neutral.
 func countableFailure(ctx context.Context, err error) bool {
 	switch {
-	case errors.Is(err, errAckTimeout),
+	case errors.Is(err, ErrAckTimeout),
 		errors.Is(err, ErrConnectionLost),
 		errors.Is(err, ErrNotConnected):
 		return true

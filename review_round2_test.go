@@ -134,8 +134,8 @@ func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 			Subscriptions: []protocol.Subscription{{Filter: "a/b", Options: protocol.SubscribeOptions{QoS: 0}}},
 		}
 	})
-	if !errors.Is(err, errAckTimeout) {
-		t.Fatalf("requestAck err = %v, want errAckTimeout", err)
+	if !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("requestAck err = %v, want ErrAckTimeout", err)
 	}
 
 	c.waitersMu.Lock()

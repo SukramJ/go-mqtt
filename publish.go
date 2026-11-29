@@ -9,14 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"sukramj.dev/go-mqtt/protocol"
 )
-
-// errAckTimeout is returned when an acknowledgement does not arrive within
-// the configured AckTimeout.
-var errAckTimeout = errors.New("mqtt/tcp: timed out waiting for acknowledgement")
 
 // Publish implements [Publisher]. QoS 0 is fire-and-forget; QoS 1 blocks
 // until PUBACK; QoS 2 blocks until PUBCOMP. A disconnected client fails
@@ -34,6 +31,10 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 	}
 	if qos > QoS2 {
 		return fmt.Errorf("%w: unsupported QoS %d", protocol.ErrProtocolViolation, qos)
+	}
+	// A ctx that is already done puts nothing on the wire.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	var po publishOptions
@@ -89,11 +90,22 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 }
 
 // publishAcked runs the QoS 1/2 flow-control path: reserve a send permit and
-// a packet identifier, persist the PUBLISH for replay, register the waiter,
+// a packet identifier, register the waiter, persist the PUBLISH for replay,
 // put it on the wire, and block for the terminal acknowledgement.
 func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.PublishPacket) error {
-	quotaGen, err := c.quota.acquire(ctx)
+	// The wait for a send permit is bounded by AckTimeout like every other
+	// wait of a Publish. A wait that saw no permit come back at all means
+	// every permit is held by an exchange the broker has left unacknowledged
+	// for at least AckTimeout; the connection is closed so the reconnect
+	// re-seeds the quota, instead of every later QoS>0 Publish failing the
+	// same way on a link that still reports IsConnected.
+	quotaGen, stalled, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
 	if err != nil {
+		if stalled {
+			c.logger.Warn("mqtt.tcp.send_quota_stalled",
+				slog.Duration("ack_timeout", c.cfg.AckTimeout))
+			c.protocolError(l, protocol.UnspecifiedError)
+		}
 		return err
 	}
 	// The permit is now owned by the in-flight message, not by this
@@ -120,13 +132,23 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 	}
 	pkt.PacketID = id
 
+	// The waiter is registered before the entry is saved: an acknowledgement
+	// for this identifier that arrives before Save finds no stored entry and
+	// is dropped as unknown without touching anything, and the waiter
+	// resolves through the broker's acknowledgement of the frame written
+	// below. Registered after Save, an early acknowledgement would complete
+	// the exchange with no one waiting and strand this Publish until
+	// AckTimeout. Each of these steps takes and releases its own lock, so the
+	// order adds no nesting to the documented lock order.
+	ch := c.registerWaiter(id, ackClassPublish)
 	if err := c.store.Save(StoredMessage{ID: id, Kind: StoredPublish, Publish: storedCopy(pkt)}); err != nil {
+		// Remove the waiter before freeing the identifier (see requestAck).
+		c.removeWaiter(id, ch)
 		c.ids.ReleaseAt(id, idGen)
 		c.quota.releaseAt(quotaGen)
 		return err
 	}
 
-	ch := c.registerWaiter(id, ackClassPublish)
 	if err := c.writeFrame(l, pkt.Encode); err != nil {
 		c.removeWaiter(id, ch)
 		// The stored entry, the identifier and the send-quota permit are one
@@ -147,7 +169,13 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		// while l is the old link — the acquire-time generation is the
 		// correct one: booking against l's would skip the release and leak
 		// that permit for the new session's lifetime.
-		if c.quota.generation() == quotaGen {
+		//
+		// The release also requires the stored entry to still be there: the
+		// read loop deletes it before it releases (completeOutbound,
+		// handlePubrec), so an absent entry means the read loop owns the
+		// release, or already did it, and a second one here would credit the
+		// quota a permit nobody holds.
+		if c.quota.generation() == quotaGen && c.storeContains(id, StoredPublish) {
 			// The frame never (completely) reached the broker and no
 			// reconnect has re-accounted the session since: drop the stored
 			// state, free the identifier and release the permit — there is
@@ -240,6 +268,9 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	if qos > QoS2 {
 		return SubscribeResult{}, fmt.Errorf("%w: unsupported QoS %d", protocol.ErrProtocolViolation, qos)
 	}
+	if err := ctx.Err(); err != nil {
+		return SubscribeResult{}, err
+	}
 	l := c.link.Load()
 	if l == nil {
 		return SubscribeResult{}, ErrNotConnected
@@ -310,29 +341,42 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 // intact (the broker processed the later SUBSCRIBE after this UNSUBSCRIBE,
 // so its subscription is live and removing the handler would silently drop
 // its messages).
+//
+// The local registration is also removed when the UNSUBSCRIBE fails for any
+// reason other than a broker rejection (not connected, connection lost, ack
+// timeout, ctx done while waiting), and the error is still returned: the
+// caller asked for the subscription to end, and a registration left behind
+// would be re-subscribed on every later reconnect. Only a *[ReasonError]
+// keeps it, because the broker answered that the subscription stays. A ctx
+// that is already done when Unsubscribe is called changes nothing.
 func (c *TCPClient) Unsubscribe(ctx context.Context, filter string) error {
 	if err := protocol.ValidateTopicFilter(filter); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	snap, existed := c.snapshotSubscription(filter)
 	l := c.link.Load()
 	if l == nil {
+		if existed {
+			c.removeSubscriptionIfCurrent(filter, snap.token)
+		}
 		return ErrNotConnected
 	}
 
-	snap, existed := c.snapshotSubscription(filter)
-	if _, err := c.requestAck(ctx, l, "UNSUBSCRIBE", ackClassUnsuback, func(id uint16) frameEncoder {
+	_, err := c.requestAck(ctx, l, "UNSUBSCRIBE", ackClassUnsuback, func(id uint16) frameEncoder {
 		return &protocol.UnsubscribePacket{
 			Version:  c.version,
 			PacketID: id,
 			Filters:  []string{filter},
 		}
-	}); err != nil {
-		return err
-	}
-	if existed {
+	})
+	var re *ReasonError
+	if existed && !errors.As(err, &re) {
 		c.removeSubscriptionIfCurrent(filter, snap.token)
 	}
-	return nil
+	return err
 }
 
 // frameEncoder is any packet that can encode itself onto the wire — the
@@ -393,7 +437,7 @@ func (c *TCPClient) waitAck(ctx context.Context, ch chan ackResult) (ackResult, 
 	case <-ctx.Done():
 		return ackResult{}, ctx.Err()
 	case <-timer.C:
-		return ackResult{}, errAckTimeout
+		return ackResult{}, ErrAckTimeout
 	}
 }
 

@@ -275,7 +275,7 @@ func TestCountableFailureClassification(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"ack timeout", errAckTimeout, true},
+		{"ack timeout", ErrAckTimeout, true},
 		{"connection lost", ErrConnectionLost, true},
 		{"not connected", ErrNotConnected, true},
 		{"broker reject", &ReasonError{Packet: "PUBLISH", Code: protocol.NotAuthorized}, true},

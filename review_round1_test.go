@@ -160,8 +160,8 @@ func TestPublishHoldsQuotaPermitOnAckTimeout(t *testing.T) {
 	b.DropNextPuback(1) // A's PUBACK never arrives -> A ack-times-out, stays in flight.
 	ctxA, cancelA := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelA()
-	if err := c.Publish(ctxA, "hold/a", []byte("a"), QoS1, false); !errors.Is(err, errAckTimeout) {
-		t.Fatalf("Publish A err = %v, want errAckTimeout", err)
+	if err := c.Publish(ctxA, "hold/a", []byte("a"), QoS1, false); !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("Publish A err = %v, want ErrAckTimeout", err)
 	}
 
 	// The permit must still be held by the in-flight A: quota is empty.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"sukramj.dev/go-mqtt/protocol"
 )
@@ -274,11 +275,16 @@ func (a *idAllocator) Reset() {
 // caller's context — re-evaluate. Capturing the channel under the mutex
 // before selecting closes the lost-wakeup window.
 type quota struct {
-	wake   chan struct{}
-	mu     sync.Mutex
-	avail  int
-	gen    uint64
-	failed bool
+	wake  chan struct{}
+	mu    sync.Mutex
+	avail int
+	gen   uint64
+	// released counts the permits returned by releaseAt since the quota was
+	// created. acquireWithin compares it across its wait to tell a quota
+	// that is merely busy (permits come and go) from one that is stalled
+	// (no permit came back for the whole wait).
+	released uint64
+	failed   bool
 }
 
 // newQuota returns a quota seeded with n permits.
@@ -293,29 +299,8 @@ func newQuota(n int) *quota {
 // already been invoked). A permit that is immediately available is granted
 // without consulting ctx.
 func (q *quota) acquire(ctx context.Context) (uint64, error) {
-	for {
-		q.mu.Lock()
-		if q.failed {
-			gen := q.gen
-			q.mu.Unlock()
-			return gen, ErrConnectionLost
-		}
-		if q.avail > 0 {
-			q.avail--
-			gen := q.gen
-			q.mu.Unlock()
-			return gen, nil
-		}
-		wake := q.wake
-		q.mu.Unlock()
-
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-wake:
-			// State changed (release/reset/fail); re-evaluate.
-		}
-	}
+	gen, _, err := q.acquireUntil(ctx, nil, 0)
+	return gen, err
 }
 
 // releaseAt returns one permit only when gen still matches the quota
@@ -333,9 +318,62 @@ func (q *quota) releaseAt(gen uint64) {
 	q.mu.Lock()
 	if gen == q.gen {
 		q.avail++
+		q.released++
 		q.broadcast()
 	}
 	q.mu.Unlock()
+}
+
+// acquireWithin is [quota.acquire] bounded by limit: when no permit becomes
+// available within limit it returns [ErrAckTimeout]. stalled then reports
+// whether the quota made no progress at all during the wait — no permit
+// came back, no reset and no fail — which means every permit is held by an
+// exchange whose terminal acknowledgement has been outstanding for at least
+// limit: none could have been handed out during the wait, since avail
+// stayed at zero. The caller recovers those permits the only way the
+// protocol allows, by closing the connection so the reconnect re-seeds the
+// quota (§4.4 forbids resending on the same connection).
+func (q *quota) acquireWithin(ctx context.Context, limit time.Duration) (gen uint64, stalled bool, err error) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	return q.acquireUntil(ctx, timer.C, limit)
+}
+
+// acquireUntil is the wait loop of [quota.acquire] and
+// [quota.acquireWithin]; a nil expired channel never fires.
+func (q *quota) acquireUntil(ctx context.Context, expired <-chan time.Time, limit time.Duration) (gen uint64, stalled bool, err error) {
+	q.mu.Lock()
+	startGen, startReleased := q.gen, q.released
+	q.mu.Unlock()
+
+	for {
+		q.mu.Lock()
+		if q.failed {
+			gen := q.gen
+			q.mu.Unlock()
+			return gen, false, ErrConnectionLost
+		}
+		if q.avail > 0 {
+			q.avail--
+			gen := q.gen
+			q.mu.Unlock()
+			return gen, false, nil
+		}
+		wake := q.wake
+		q.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return 0, false, ctx.Err()
+		case <-expired:
+			q.mu.Lock()
+			stalled := q.gen == startGen && q.released == startReleased && !q.failed && q.avail == 0
+			q.mu.Unlock()
+			return 0, stalled, fmt.Errorf("%w: no send permit freed within %s", ErrAckTimeout, limit)
+		case <-wake:
+			// State changed (release/reset/fail); re-evaluate.
+		}
+	}
 }
 
 // reset sets the number of currently-available permits to n and clears any

@@ -127,10 +127,10 @@ func TestClosedOpensAfterExactlyThresholdConsecutiveFailures(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 3})
 
-		fp.setResults(errAckTimeout)
+		fp.setResults(ErrAckTimeout)
 		for i := 1; i < 3; i++ {
-			if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-				t.Fatalf("publish %d err = %v, want errAckTimeout", i, err)
+			if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+				t.Fatalf("publish %d err = %v, want ErrAckTimeout", i, err)
 			}
 			if got := b.State(); got != BreakerClosed {
 				t.Fatalf("after %d/3 failures State() = %v, want closed", i, got)
@@ -146,18 +146,18 @@ func TestClosedOpensAfterExactlyThresholdConsecutiveFailures(t *testing.T) {
 			t.Fatalf("State() after reset success = %v, want closed", got)
 		}
 
-		fp.setResults(errAckTimeout)
+		fp.setResults(ErrAckTimeout)
 		for i := 1; i < 3; i++ {
-			if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-				t.Fatalf("post-reset publish %d err = %v, want errAckTimeout", i, err)
+			if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+				t.Fatalf("post-reset publish %d err = %v, want ErrAckTimeout", i, err)
 			}
 			if got := b.State(); got != BreakerClosed {
 				t.Fatalf("post-reset after %d/3 failures State() = %v, want closed", i, got)
 			}
 		}
 		// Third consecutive countable failure trips the breaker.
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerOpen {
 			t.Fatalf("State() after threshold failures = %v, want open", got)
@@ -175,9 +175,9 @@ func TestOpenFailsFastWithoutCallingWrappedPublisher(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Minute})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerOpen {
 			t.Fatalf("State() = %v, want open", got)
@@ -206,9 +206,9 @@ func TestOpenAdmitsExactlyOneProbeAfterRecoveryTimeout(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: 10 * time.Second, HalfOpenMax: 1})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerOpen {
 			t.Fatalf("State() = %v, want open", got)
@@ -281,9 +281,9 @@ func TestHalfOpenProbeSuccessCloses(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Second})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 
 		reachRecovery(t, b, time.Second)
@@ -296,9 +296,9 @@ func TestHalfOpenProbeSuccessCloses(t *testing.T) {
 		}
 
 		// A fresh failure streak from closed needs the full threshold again.
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("post-close publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("post-close publish err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerOpen {
 			t.Fatalf("State() = %v, want open (threshold 1)", got)
@@ -316,15 +316,15 @@ func TestHalfOpenProbeFailureReopensWithFreshWindow(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: 10 * time.Second})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 
 		reachRecovery(t, b, 10*time.Second)
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("failed probe err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("failed probe err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerOpen {
 			t.Fatalf("State() after failed probe = %v, want open", got)
@@ -366,10 +366,10 @@ func TestNeutralErrorsDoNotTripOrResetFailureCounter(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 5})
 
-		fp.setResults(errAckTimeout)
+		fp.setResults(ErrAckTimeout)
 		for i := 1; i <= 2; i++ {
-			if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-				t.Fatalf("countable failure %d err = %v, want errAckTimeout", i, err)
+			if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+				t.Fatalf("countable failure %d err = %v, want ErrAckTimeout", i, err)
 			}
 		}
 
@@ -389,21 +389,21 @@ func TestNeutralErrorsDoNotTripOrResetFailureCounter(t *testing.T) {
 		// 2 + 3 = 5, hitting the threshold on the fifth (the neutral error in
 		// between must not have reset the streak back to zero, nor must it
 		// have silently counted toward the threshold on its own).
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("countable failure 3 err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("countable failure 3 err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerClosed {
 			t.Fatalf("State() after 3rd countable failure = %v, want closed", got)
 		}
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("countable failure 4 err = %v, want errAckTimeout", err)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("countable failure 4 err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerClosed {
 			t.Fatalf("State() after 4th countable failure = %v, want closed", got)
 		}
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("countable failure 5 err = %v, want errAckTimeout", err)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("countable failure 5 err = %v, want ErrAckTimeout", err)
 		}
 		if got := b.State(); got != BreakerOpen {
 			t.Fatalf("State() after 5th countable failure = %v, want open (neutral error must not have reset the streak)", got)
@@ -434,9 +434,9 @@ func TestNeutralErrorDuringHalfOpenReleasesProbeSlot(t *testing.T) {
 		fp := &fakePublisher{}
 		b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Second, HalfOpenMax: 1})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 		reachRecovery(t, b, time.Second)
 
@@ -545,9 +545,9 @@ func TestOnStateChangeSequenceClosedOpenHalfOpenClosed(t *testing.T) {
 			},
 		})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 		reachRecovery(t, b, time.Second)
 		fp.setResults(nil)
@@ -596,14 +596,14 @@ func TestOnStateChangeSequenceClosedOpenHalfOpenOpen(t *testing.T) {
 			},
 		})
 
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("tripping publish err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("tripping publish err = %v, want ErrAckTimeout", err)
 		}
 		reachRecovery(t, b, time.Second)
-		fp.setResults(errAckTimeout)
-		if err := publishOnce(t, b); !errors.Is(err, errAckTimeout) {
-			t.Fatalf("failed probe err = %v, want errAckTimeout", err)
+		fp.setResults(ErrAckTimeout)
+		if err := publishOnce(t, b); !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("failed probe err = %v, want ErrAckTimeout", err)
 		}
 
 		want := []transition{
@@ -643,7 +643,7 @@ func TestBreakerConcurrentPublishNoRace(t *testing.T) {
 	var toggle atomic.Int64
 	flipping := publisherFunc(func(ctx context.Context, topic string, payload []byte, qos QoS, retain bool, opts ...PublishOption) error {
 		if toggle.Add(1)%2 == 0 {
-			return errAckTimeout
+			return ErrAckTimeout
 		}
 		return nil
 	})
@@ -731,8 +731,8 @@ func TestBreakerAgainstRealAckTimeout(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		err := breaker.Publish(ctx, "breaker/real", []byte("x"), QoS1, false)
 		cancel()
-		if !errors.Is(err, errAckTimeout) {
-			t.Fatalf("publish %d err = %v, want errAckTimeout", i, err)
+		if !errors.Is(err, ErrAckTimeout) {
+			t.Fatalf("publish %d err = %v, want ErrAckTimeout", i, err)
 		}
 	}
 	if got := breaker.State(); got != BreakerOpen {

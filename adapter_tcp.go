@@ -92,10 +92,11 @@ type TCPConfig struct {
 	// schedule even below the floor.
 	KeepAlive time.Duration
 	// DialTimeout bounds the dial and CONNECT/CONNACK round-trip (default
-	// 10s).
+	// 10s; zero or negative selects the default).
 	DialTimeout time.Duration
-	// AckTimeout bounds each Publish/Subscribe acknowledgement wait (default
-	// 20s).
+	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
+	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
+	// 20s; zero or negative selects the default).
 	AckTimeout time.Duration
 	// MaxInflight caps concurrent in-flight outbound QoS>0 sends on an MQTT
 	// 3.1.1 link (which has no Receive Maximum). Zero selects 65535.
@@ -371,10 +372,10 @@ func NewTCPClient(cfg TCPConfig) *TCPClient {
 	if cfg.KeepAlive < keepAliveFloor {
 		cfg.KeepAlive = keepAliveFloor
 	}
-	if cfg.DialTimeout == 0 {
+	if cfg.DialTimeout <= 0 {
 		cfg.DialTimeout = defaultDialTimeout
 	}
-	if cfg.AckTimeout == 0 {
+	if cfg.AckTimeout <= 0 {
 		cfg.AckTimeout = defaultAckTimeout
 	}
 	inboundMax := cfg.MaximumPacketSize

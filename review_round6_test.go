@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 OpenCCU-Loom authors.
+
+package mqtt
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"sukramj.dev/go-mqtt/protocol"
+)
+
+// Regression tests for the findings of review phase 1 (2026-11-29,
+// notes/review/2026-11-28/phase-1-*.md).
+
+// TestSendPermitWaitIsBoundedAndRecovers: with every send permit held by an
+// exchange the broker never acknowledges, a QoS 1 Publish returns
+// [ErrAckTimeout] within AckTimeout instead of waiting for ctx, and the
+// client closes the connection so the reconnect re-seeds the quota.
+func TestSendPermitWaitIsBoundedAndRecovers(t *testing.T) {
+	b := newMockBroker(t)
+	one := uint16(1)
+	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &one})
+	cfg := newIntegrationConfig(b.URL(), "p1-quota")
+	cfg.AckTimeout = 150 * time.Millisecond
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+
+	b.DropNextPuback(1)
+	if err := c.Publish(context.Background(), "t/a", []byte("1"), QoS1, false); !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("first publish err = %v, want ErrAckTimeout", err)
+	}
+
+	start := time.Now()
+	err := c.Publish(context.Background(), "t/b", []byte("2"), QoS1, false)
+	if !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("second publish err = %v, want ErrAckTimeout", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("second publish took %v, want about AckTimeout", d)
+	}
+
+	select {
+	case <-c.ConnectionLost():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a stalled send quota did not close the connection")
+	}
+	mustConnect(t, c)
+	if err := c.Publish(context.Background(), "t/c", []byte("3"), QoS1, false); err != nil {
+		t.Fatalf("publish after reconnect: %v", err)
+	}
+}
+
+// TestBusySendQuotaDoesNotCloseTheConnection: a permit wait that times out
+// while permits do come back (the quota is busy, not stalled) returns
+// ErrAckTimeout but leaves the connection up.
+func TestBusySendQuotaDoesNotCloseTheConnection(t *testing.T) {
+	q := newQuota(1)
+	gen, err := q.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		q.releaseAt(gen)
+		// Take it straight back, so the waiter below still finds none.
+		_, _ = q.acquire(context.Background())
+	}()
+	_, stalled, err := q.acquireWithin(context.Background(), 200*time.Millisecond)
+	if err == nil {
+		// The waiter won the race for the released permit: nothing to judge.
+		t.Skip("waiter took the released permit")
+	}
+	if !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("err = %v, want ErrAckTimeout", err)
+	}
+	if stalled {
+		t.Fatal("a quota that released a permit during the wait was reported stalled")
+	}
+}
+
+// TestStalledSendQuotaIsReported: no release, reset or fail during the
+// whole wait → stalled.
+func TestStalledSendQuotaIsReported(t *testing.T) {
+	q := newQuota(0)
+	_, stalled, err := q.acquireWithin(context.Background(), 30*time.Millisecond)
+	if !errors.Is(err, ErrAckTimeout) || !stalled {
+		t.Fatalf("err = %v, stalled = %v; want ErrAckTimeout, true", err, stalled)
+	}
+}
+
+// saveGatedStore holds the first Save open after the inner store has
+// recorded the entry, so a test can act while the entry is visible but the
+// Publish goroutine has not returned from Save.
+type saveGatedStore struct {
+	SessionStore
+	saved chan struct{}
+	gate  chan struct{}
+	once  sync.Once
+}
+
+func (g *saveGatedStore) Save(m StoredMessage) error {
+	err := g.SessionStore.Save(m)
+	g.once.Do(func() {
+		close(g.saved)
+		<-g.gate
+	})
+	return err
+}
+
+// TestEarlyAckDoesNotStrandPublish (MQ-P0-peer-03): an acknowledgement for
+// the identifier that arrives while Save is still running must resolve the
+// Publish, not leave it waiting out AckTimeout for an exchange already
+// completed.
+func TestEarlyAckDoesNotStrandPublish(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-early-ack")
+	cfg.AckTimeout = time.Second
+	c := NewTCPClient(cfg)
+	gs := &saveGatedStore{SessionStore: c.store, saved: make(chan struct{}), gate: make(chan struct{})}
+	c.store = gs
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+
+	done := make(chan error, 1)
+	go func() { done <- c.Publish(context.Background(), "t/early", []byte("x"), QoS1, false) }()
+	<-gs.saved
+	injectAck(t, b, protocol.Puback, 1)
+	// Let the read loop process the injected PUBACK before Save returns.
+	if !lcPoll(time.Second, func() bool { return !c.storeContains(1, StoredPublish) }) {
+		t.Fatal("injected PUBACK was not processed")
+	}
+	close(gs.gate)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Publish err = %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Publish stranded")
+	}
+}
+
+// TestDoneContextWritesNothing (MQ-P1-api-150): a ctx that is done before
+// the call returns its error and puts no packet on the wire.
+func TestDoneContextWritesNothing(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-done-ctx"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	pubBefore, subBefore := len(b.Published()), b.SubscribeCount()
+	for _, qos := range []QoS{QoS0, QoS1, QoS2} {
+		if err := c.Publish(ctx, "t/x", []byte("p"), qos, false); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Publish QoS %d err = %v, want context.Canceled", qos, err)
+		}
+	}
+	if _, err := c.Subscribe(ctx, "cmd/#", QoS1, func(*Message) {}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Subscribe err = %v, want context.Canceled", err)
+	}
+	if _, ok := c.snapshotSubscription("cmd/#"); ok {
+		t.Fatal("Subscribe with a done ctx registered a handler")
+	}
+	if err := c.Unsubscribe(ctx, "cmd/#"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Unsubscribe err = %v, want context.Canceled", err)
+	}
+	// A QoS 1 round trip orders the check after anything the calls above
+	// could have written.
+	if err := c.Publish(context.Background(), "t/sync", nil, QoS1, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(b.Published()) - pubBefore; got != 1 {
+		t.Fatalf("broker saw %d PUBLISH frames, want 1 (the sync publish)", got)
+	}
+	if b.SubscribeCount() != subBefore {
+		t.Fatal("a SUBSCRIBE was written for a done ctx")
+	}
+}
+
+// TestNonPositiveTimeoutsSelectDefaults (MQ-P1-api-151).
+func TestNonPositiveTimeoutsSelectDefaults(t *testing.T) {
+	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", AckTimeout: -time.Second, DialTimeout: -time.Second})
+	if c.cfg.AckTimeout != defaultAckTimeout || c.cfg.DialTimeout != defaultDialTimeout {
+		t.Fatalf("AckTimeout %v DialTimeout %v, want the defaults", c.cfg.AckTimeout, c.cfg.DialTimeout)
+	}
+}
+
+// TestUnsubscribeWhileDisconnectedIsNotReplayed (MQ-P1-sess-102): the
+// caller's Unsubscribe fails with ErrNotConnected, but the registration is
+// gone, so the reconnect does not subscribe the filter again.
+func TestUnsubscribeWhileDisconnectedIsNotReplayed(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-unsub-down"))
+	mustConnect(t, c)
+	ctx := context.Background()
+	if _, err := c.Subscribe(ctx, "sweep/#", QoS0, func(*Message) {}); err != nil {
+		t.Fatal(err)
+	}
+	b.InjectTCPReset()
+	if !lcPoll(2*time.Second, func() bool { return !c.IsConnected() }) {
+		t.Fatal("never saw the drop")
+	}
+	if err := c.Unsubscribe(ctx, "sweep/#"); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Unsubscribe err = %v, want ErrNotConnected", err)
+	}
+	before := b.SubscribeCount()
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(ctx) }()
+	// A QoS 1 round trip orders the check after the resubscribe replay.
+	if err := c.Publish(ctx, "t/sync", nil, QoS1, false); err != nil {
+		t.Fatal(err)
+	}
+	if b.SubscribeCount() != before {
+		t.Fatal("the filter the caller unsubscribed was subscribed again on reconnect")
+	}
+}
