@@ -198,13 +198,14 @@ func (p *proxy) stop() {
 // --- TLS -----------------------------------------------------------------
 
 // certsDir returns MQTT_E2E_CERTS_DIR, skipping the test when it is
-// unset. There is no dial probe here: the directory is local filesystem
-// state produced by `make e2e-certs`, not a network address.
+// unset (failing it under MQTT_E2E_REQUIRE=1). There is no dial probe
+// here: the directory is local filesystem state produced by
+// `make e2e-certs`, not a network address.
 func certsDir(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv(envCertsDir)
 	if dir == "" {
-		t.Skipf("%s not set, skipping", envCertsDir)
+		skipUnlessRequired(t, "%s not set, skipping", envCertsDir)
 	}
 	return dir
 }

@@ -267,7 +267,7 @@ make fuzz          # FUZZTIME per Fuzz target of every package (default 5m; loca
 make e2e-certs     # generate the e2e CA + server TLS cert (idempotent unless expired/expiring soon, gitignored output)
 make e2e-up        # start the e2e mosquitto (plain/TLS/password listeners) + EMQX containers
 make e2e-down      # stop and remove them
-make test-e2e      # run ./e2e against the containers started by e2e-up (env-var gated, auto-skips without a broker)
+make test-e2e      # run ./e2e against the containers started by e2e-up (sets MQTT_E2E_REQUIRE=1: a missing broker fails, not skips)
 make setup         # install gofumpt/goimports/golangci-lint/govulncheck + git hooks
 make clean         # remove coverage.out and generated e2e assets (certs, passwd)
 ```
@@ -312,7 +312,8 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   EMQX brokers over Docker, gated by `MQTT_E2E_MOSQUITTO`/
   `MQTT_E2E_MOSQUITTO_TLS`/`MQTT_E2E_MOSQUITTO_AUTH`/`MQTT_E2E_EMQX`/
   `MQTT_E2E_CERTS_DIR` plus a 2s dial probe, `t.Skip`-ping when no
-  broker is reachable. Covers both protocol versions, TLS (pinned CA),
+  broker is reachable — except under `MQTT_E2E_REQUIRE=1`, which only
+  `make test-e2e` sets, where that is a failure. Covers both protocol versions, TLS (pinned CA),
   password auth, QoS 0/1/2, retained replay, LWT (incl. v5 will
   properties) after a hard socket kill, session resumption across a
   simulated broker "restart" (an in-test TCP proxy that drops and

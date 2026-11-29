@@ -213,7 +213,8 @@ e2e-down: ## stop and remove the e2e docker containers
 	docker rm -f gomqtt-e2e-mosquitto gomqtt-e2e-emqx >/dev/null 2>&1 || true
 
 .PHONY: test-e2e
-test-e2e: ## run ./e2e against the containers started by `make e2e-up`
+test-e2e: ## run ./e2e against the containers started by `make e2e-up` (a missing broker fails, MQTT_E2E_REQUIRE=1)
+	MQTT_E2E_REQUIRE=1 \
 	MQTT_E2E_MOSQUITTO=tcp://127.0.0.1:1883 \
 	MQTT_E2E_MOSQUITTO_TLS=tls://127.0.0.1:8883 \
 	MQTT_E2E_MOSQUITTO_AUTH=tcp://127.0.0.1:1884 \

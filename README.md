@@ -302,7 +302,9 @@ make check          # vet + fmt-check + lint + test — the pre-commit/pre-push 
 The `e2e/` package exercises real brokers over Docker (mosquitto and
 EMQX, both protocol versions, TLS, auth, QoS 0/1/2, retained replay,
 LWT, session resumption, reconnection). It is gated by environment
-variables and skips itself when no broker is reachable:
+variables and skips itself when no broker is reachable; under
+`make test-e2e` (which sets `MQTT_E2E_REQUIRE=1`) a missing broker fails
+the run instead:
 
 ```sh
 make e2e-up      # start mosquitto (plain/TLS/password listeners) + EMQX via docker
