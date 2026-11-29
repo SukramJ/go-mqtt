@@ -33,6 +33,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ErrAckTimeout`, the sentinel for an acknowledgement that did not
   arrive within `AckTimeout` (before, an unexported error with the same
   text).
+- `TCPConfig.OnResubscribeError`, told about every subscription the client
+  could not restore after a reconnect (the broker's `*ReasonError`, an
+  unavailable feature, or the write error); before, these were only
+  logged. The registration stays for the next reconnect.
+- `ConnectResult.WildcardSubAvailable`, `SubscriptionIDAvailable` and
+  `SharedSubAvailable` (MQTT 5.0 properties 0x28, 0x29, 0x2A; true when
+  the broker did not send them).
 - `Breaker.Reset`, which closes the circuit and retires the outcome of
   publishes admitted before it.
 - Warnings `mqtt.tcp.plaintext_credentials` (a password on a `tcp://`
@@ -64,6 +71,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keeps it.
 - A zero or negative `AckTimeout` or `DialTimeout` selects the default
   (before, a negative value was used as is).
+- `Subscribe` refuses locally, with an error wrapping
+  `protocol.ErrProtocolViolation`, a wildcard filter, a `$share/` filter or
+  a Subscription Identifier the broker advertised as unavailable; the
+  reconnect's resubscribe skips such a subscription
+  (`mqtt.tcp.resubscribe_unsupported`) instead of sending a SUBSCRIBE the
+  broker answers with a DISCONNECT (§3.2.2.3.11-13).
+- A failed re-`Subscribe` of a registered filter with a new Subscription
+  Identifier restores the previous identifier with the previous handler.
 - A QoS 1/2 `Publish` registers for its acknowledgement before it stores
   the message, so an acknowledgement that arrives early resolves it.
 

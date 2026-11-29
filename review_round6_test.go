@@ -303,3 +303,123 @@ func (p *r6FakePublisher) Publish(context.Context, string, []byte, QoS, bool, ..
 	defer p.mu.Unlock()
 	return p.err
 }
+
+// TestRejectedResubscribeReachesTheCaller (MQ-P0-err-07): a SUBACK
+// failure for a replayed subscription is handed to OnResubscribeError with
+// a *ReasonError; the registration stays and the link stays up.
+func TestRejectedResubscribeReachesTheCaller(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-resub-reject")
+	type report struct {
+		filter string
+		err    error
+	}
+	reports := make(chan report, 4)
+	cfg.OnResubscribeError = func(filter string, err error) { reports <- report{filter, err} }
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	ctx := context.Background()
+	if _, err := c.Subscribe(ctx, "cmd/#", QoS1, func(*Message) {}); err != nil {
+		t.Fatal(err)
+	}
+	b.InjectTCPReset()
+	if !lcPoll(2*time.Second, func() bool { return !c.IsConnected() }) {
+		t.Fatal("never saw the drop")
+	}
+	b.RejectSubscribe(byte(protocol.NotAuthorized))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(ctx) }()
+	select {
+	case r := <-reports:
+		var re *ReasonError
+		if r.filter != "cmd/#" || !errors.As(r.err, &re) || re.Code != protocol.NotAuthorized {
+			t.Fatalf("report = %q %v, want cmd/# with ReasonError 0x87", r.filter, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnResubscribeError was not called")
+	}
+	if _, ok := c.snapshotSubscription("cmd/#"); !ok || !c.IsConnected() {
+		t.Fatal("the registration or the link did not survive the rejection")
+	}
+}
+
+// TestReplaySkipsSubscriptionTheBrokerCannotCarry (MQ-P1-peer-54): after a
+// reconnect to a broker that advertises Subscription Identifier Available =
+// 0, a subscription with an identifier is not sent (it would cost the
+// link a DISCONNECT 0xA1), the caller is told, and a new Subscribe with an
+// identifier is refused locally.
+func TestReplaySkipsSubscriptionTheBrokerCannotCarry(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "p1-subid-unavailable")
+	reports := make(chan error, 4)
+	cfg.OnResubscribeError = func(_ string, err error) { reports <- err }
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	ctx := context.Background()
+	if _, err := c.Subscribe(ctx, "a/#", QoS0, func(*Message) {}, WithSubscriptionID(7)); err != nil {
+		t.Fatal(err)
+	}
+	b.InjectTCPReset()
+	if !lcPoll(2*time.Second, func() bool { return !c.IsConnected() }) {
+		t.Fatal("never saw the drop")
+	}
+	zero := byte(0)
+	b.SetConnackProperties(&protocol.Properties{SubIDAvailable: &zero, WildcardSubAvailable: &zero})
+	before := b.SubscribeCount()
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(ctx) }()
+	select {
+	case err := <-reports:
+		if !errors.Is(err, protocol.ErrProtocolViolation) {
+			t.Fatalf("report err = %v, want ErrProtocolViolation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnResubscribeError was not called")
+	}
+	if err := c.Publish(ctx, "t/sync", nil, QoS1, false); err != nil {
+		t.Fatal(err)
+	}
+	if b.SubscribeCount() != before {
+		t.Fatal("a SUBSCRIBE the broker advertised it cannot take was sent")
+	}
+	res, _ := c.ConnectResult()
+	if res.SubscriptionIDAvailable || res.WildcardSubAvailable || !res.SharedSubAvailable {
+		t.Fatalf("ConnectResult flags = %+v", res)
+	}
+	if _, err := c.Subscribe(ctx, "b/#", QoS0, func(*Message) {}); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Fatalf("wildcard Subscribe err = %v, want ErrProtocolViolation", err)
+	}
+	if _, err := c.Subscribe(ctx, "b/c", QoS0, func(*Message) {}, WithSubscriptionID(8)); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Fatalf("identifier Subscribe err = %v, want ErrProtocolViolation", err)
+	}
+	if _, err := c.Subscribe(ctx, "b/c", QoS0, func(*Message) {}); err != nil {
+		t.Fatalf("plain Subscribe: %v", err)
+	}
+}
+
+// TestFailedResubscribeRestoresTheIdentifier (MQ-P1-sess-108): a failed
+// re-Subscribe with a new identifier rolls the registration back
+// completely, so stamped deliveries for the live identifier still arrive.
+func TestFailedResubscribeRestoresTheIdentifier(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-subid-rollback"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	ctx := context.Background()
+	got := make(chan struct{}, 1)
+	if _, err := c.Subscribe(ctx, "a/#", QoS0, func(*Message) { got <- struct{}{} }, WithSubscriptionID(1)); err != nil {
+		t.Fatal(err)
+	}
+	b.RejectSubscribe(byte(protocol.NotAuthorized))
+	if _, err := c.Subscribe(ctx, "a/#", QoS0, func(*Message) {}, WithSubscriptionID(2)); err == nil {
+		t.Fatal("second Subscribe succeeded against a rejecting broker")
+	}
+	if err := b.InjectPublish("a/x", []byte("v"), 0, false, &protocol.Properties{SubscriptionIdentifiers: []uint32{1}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a delivery stamped with the live identifier was dropped after the rollback")
+	}
+}

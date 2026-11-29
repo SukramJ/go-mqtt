@@ -36,7 +36,7 @@ func TestReplaySubscriptionsIDExhaustedSkipsWithWarn(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		c.replaySubscriptions(nil) // never reaches the link: Acquire fails first
+		c.replaySubscriptions(nil, allFeatures) // never reaches the link: Acquire fails first
 		close(done)
 	}()
 	select {
@@ -59,7 +59,7 @@ func TestReplaySubscriptionsWriteFrameTooLargeSkipsWithWarn(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		c.replaySubscriptions(l)
+		c.replaySubscriptions(l, allFeatures)
 		close(done)
 	}()
 	select {
@@ -172,3 +172,7 @@ func TestAddSubscriptionReplacesInPlace(t *testing.T) {
 		t.Fatalf("options.QoS = %d, want %d (the second Subscribe's options)", qos, QoS2)
 	}
 }
+
+// allFeatures is a ConnectResult whose broker supports every subscription
+// feature, for tests that drive replaySubscriptions directly.
+var allFeatures = ConnectResult{WildcardSubAvailable: true, SubscriptionIDAvailable: true, SharedSubAvailable: true}

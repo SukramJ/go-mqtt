@@ -117,6 +117,17 @@ type TCPConfig struct {
 	Will *Will
 	// Logger receives structured diagnostics. Defaults to [slog.Default].
 	Logger *slog.Logger
+	// OnResubscribeError, when set, is told about every subscription the
+	// client could not restore after a reconnect: with a *[ReasonError]
+	// when the broker rejected it in its SUBACK, with an error wrapping
+	// [protocol.ErrProtocolViolation] when the new session's broker
+	// advertised the feature the subscription needs as unavailable
+	// (wildcards, Subscription Identifiers, shared subscriptions; the
+	// SUBSCRIBE is then not sent), or with the write or identifier error.
+	// The registration stays, so the next reconnect tries again; call
+	// Unsubscribe to drop it. It runs on a goroutine of its own and may
+	// call any method of the client.
+	OnResubscribeError func(filter string, err error)
 }
 
 // String renders the configuration for logs and %v with the secrets taken
@@ -576,7 +587,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// check the instant the pointer is stored. Until then it keeps failing
 	// fast with ErrNotConnected, per the documented contract.
 	c.replaySession(l)
-	c.replaySubscriptions(l)
+	c.replaySubscriptions(l, result)
 	if isStopping(l) {
 		// A replay write failed and tore the link down before it was ever
 		// published. Surface the failure instead of storing a dead link the
@@ -738,16 +749,22 @@ func (c *TCPClient) replaySession(l *link) {
 // only surfaces a rejection, so a slow or hostile broker cannot stall the
 // connect path, and the identifier is returned once the ack (or the
 // connection drop) resolves.
-func (c *TCPClient) replaySubscriptions(l *link) {
+func (c *TCPClient) replaySubscriptions(l *link, res ConnectResult) {
 	c.subsMu.RLock()
 	subs := make([]subscription, len(c.subs))
 	copy(subs, c.subs)
 	c.subsMu.RUnlock()
 
 	for _, s := range subs {
+		if err := subscribeUnsupported(res, s.filter, s.subID); err != nil {
+			c.logger.Warn("mqtt.tcp.resubscribe_unsupported", slog.String("filter", s.filter), slog.String("err", err.Error()))
+			c.reportResubscribeError(s.filter, err)
+			continue
+		}
 		id, gen, err := c.ids.Acquire()
 		if err != nil {
 			c.logger.Warn("mqtt.tcp.resubscribe", slog.String("filter", s.filter), slog.String("err", err.Error()))
+			c.reportResubscribeError(s.filter, err)
 			continue
 		}
 		pkt := &protocol.SubscribePacket{
@@ -769,6 +786,7 @@ func (c *TCPClient) replaySubscriptions(l *link) {
 			c.removeWaiter(id, ch)
 			c.ids.ReleaseAt(id, gen)
 			c.logger.Warn("mqtt.tcp.resubscribe", slog.String("filter", s.filter), slog.String("err", err.Error()))
+			c.reportResubscribeError(s.filter, err)
 			continue
 		}
 		l.wg.Add(1)
@@ -797,6 +815,17 @@ func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter stri
 	if res.code.IsError() {
 		c.logger.Warn("mqtt.tcp.resubscribe_rejected",
 			slog.String("filter", filter), slog.String("reason", res.code.String()))
+		c.reportResubscribeError(filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
+	}
+}
+
+// reportResubscribeError hands a failed subscription restore to
+// [TCPConfig.OnResubscribeError] on a goroutine of its own: the replay runs
+// under connMu and awaitResubscribe is counted in the link's wait group, so
+// a callback that calls Connect or Disconnect inline would deadlock.
+func (c *TCPClient) reportResubscribeError(filter string, err error) {
+	if cb := c.cfg.OnResubscribeError; cb != nil {
+		go cb(filter, err)
 	}
 }
 
@@ -1070,6 +1099,7 @@ func (c *TCPClient) restoreSubscription(filter string, prev subscription, existe
 		c.subs[idx].options = prev.options
 		c.subs[idx].handler = prev.handler
 		c.subs[idx].token = prev.token
+		c.subs[idx].subID = prev.subID
 		return
 	}
 	c.subs = append(c.subs[:idx], c.subs[idx+1:]...)
@@ -1213,6 +1243,10 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 		ReceiveMaximum:  defaultReceiveMaximum,
 		MaximumQoS:      QoS2,
 		RetainAvailable: true,
+
+		WildcardSubAvailable:    true,
+		SubscriptionIDAvailable: true,
+		SharedSubAvailable:      true,
 	}
 	p := ack.Properties
 	if p == nil {
@@ -1240,6 +1274,15 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 	}
 	if p.TopicAliasMaximum != nil {
 		res.TopicAliasMaximum = *p.TopicAliasMaximum
+	}
+	if p.WildcardSubAvailable != nil {
+		res.WildcardSubAvailable = *p.WildcardSubAvailable != 0
+	}
+	if p.SubIDAvailable != nil {
+		res.SubscriptionIDAvailable = *p.SubIDAvailable != 0
+	}
+	if p.SharedSubAvailable != nil {
+		res.SharedSubAvailable = *p.SharedSubAvailable != 0
 	}
 	res.UserProperties = p.UserProperties
 	return res

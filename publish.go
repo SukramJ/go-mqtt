@@ -280,6 +280,11 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	for _, o := range opts {
 		o(&so)
 	}
+	if res, ok := c.ConnectResult(); ok {
+		if err := subscribeUnsupported(res, filter, so.subscriptionID); err != nil {
+			return SubscribeResult{}, err
+		}
+	}
 	options := protocol.SubscribeOptions{
 		QoS:               byte(qos),
 		NoLocal:           so.noLocal,

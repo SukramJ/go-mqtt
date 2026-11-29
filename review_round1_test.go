@@ -170,8 +170,9 @@ func TestPublishHoldsQuotaPermitOnAckTimeout(t *testing.T) {
 	}
 
 	// A second Publish cannot acquire a permit: it blocks and its own ctx
-	// fires. Crucially the broker must never observe B.
-	ctxB, cancelB := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// fires (shorter than AckTimeout, which also bounds the permit wait).
+	// Crucially the broker must never observe B.
+	ctxB, cancelB := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelB()
 	if err := c.Publish(ctxB, "hold/b", []byte("b"), QoS1, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Publish B err = %v, want context.DeadlineExceeded (blocked on the saturated quota)", err)

@@ -913,6 +913,15 @@ func appendMockConnackProps(body *bytes.Buffer, p *protocol.Properties) {
 			props.WriteByte(0x27)
 			writeMockU32(&props, *p.MaximumPacketSize)
 		}
+		for _, f := range []struct {
+			id byte
+			v  *byte
+		}{{0x28, p.WildcardSubAvailable}, {0x29, p.SubIDAvailable}, {0x2A, p.SharedSubAvailable}} {
+			if f.v != nil {
+				props.WriteByte(f.id)
+				props.WriteByte(*f.v)
+			}
+		}
 	}
 	body.Write(encodeMockVarint(props.Len()))
 	body.Write(props.Bytes())
