@@ -58,7 +58,11 @@ type mockAck struct {
 }
 
 // mockPublished is a recorded inbound PUBLISH (client -> broker).
+// PacketID is the identifier the client sent (0 for QoS 0); a test that
+// acknowledges by hand acks what the broker received, not what the client
+// stored (MQ-P0-test-02).
 type mockPublished struct {
+	PacketID   uint16
 	Topic      string
 	Payload    []byte
 	QoS        byte
@@ -1088,7 +1092,7 @@ func buildMockUnsuback(v protocol.Version, pid uint16, filterCount int) []byte {
 func (b *mockBroker) recordPublished(p *protocol.PublishPacket) {
 	b.pubMu.Lock()
 	b.published = append(b.published, mockPublished{
-		Topic: p.Topic, Payload: p.Payload, QoS: p.QoS,
+		PacketID: p.PacketID, Topic: p.Topic, Payload: p.Payload, QoS: p.QoS,
 		Retain: p.Retain, Dup: p.Dup, Properties: p.Properties,
 	})
 	b.pubMu.Unlock()

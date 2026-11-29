@@ -332,32 +332,66 @@ func TestFailFastAfterConnectionReset(t *testing.T) {
 // completion.
 func TestFlowControlCapsInFlightAndDrains(t *testing.T) {
 	t.Parallel()
+	testFlowControlCapsInFlightAndDrains(t, 0)
+}
+
+// TestFlowControlDrainsWithSlowSave is the standing guard of
+// MQ-P0-test-02: a Publish stores its entry before it registers its ack
+// waiter, so a test that acks from the client's store can ack an exchange
+// that has no waiter yet. A slow Save widens that window to 50 ms; the
+// drain acks only what the broker received, which comes after the waiter
+// exists, so every publish still completes.
+func TestFlowControlDrainsWithSlowSave(t *testing.T) {
+	t.Parallel()
+	testFlowControlCapsInFlightAndDrains(t, 50*time.Millisecond)
+}
+
+// slowSaveStore delays every Save after it has stored the entry, so the
+// entry is visible through All for the duration of the delay.
+type slowSaveStore struct {
+	SessionStore
+	delay time.Duration
+}
+
+func (s *slowSaveStore) Save(m StoredMessage) error {
+	err := s.SessionStore.Save(m)
+	time.Sleep(s.delay)
+	return err
+}
+
+func testFlowControlCapsInFlightAndDrains(t *testing.T, saveDelay time.Duration) {
+	t.Helper()
 
 	b := newMockBroker(t)
 	receiveMax := uint16(2)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &receiveMax})
 
 	cfg := newIntegrationConfig(b.URL(), "flow-cap")
-	cfg.AckTimeout = 5 * time.Second
+	cfg.AckTimeout = 10 * time.Second
 	c := NewTCPClient(cfg)
+	if saveDelay > 0 {
+		c.store = &slowSaveStore{SessionStore: c.store, delay: saveDelay} // whitebox: same-package field swap
+	}
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 
 	const n = 5
 	b.DropNextPuback(n) // every automatic ack is suppressed; acked manually below.
 
+	// Budgets: the publish context outlives the cap poll (2 s), the
+	// stability check (100 ms) and the drain (5 s) together.
 	results := make(chan error, n)
 	for i := range n {
 		go func(i int) {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			results <- c.Publish(ctx, fmt.Sprintf("flow/%d", i), []byte("x"), QoS1, false)
 		}(i)
 	}
 
-	if !lcPoll(time.Second, func() bool {
+	if !lcPoll(2*time.Second, func() bool {
 		msgs, _ := c.store.All()
-		return len(msgs) == int(receiveMax)
+		return len(msgs) == int(receiveMax) && len(b.Published()) == int(receiveMax)
 	}) {
 		t.Fatal("in-flight count never reached the ReceiveMaximum ceiling of 2")
 	}
@@ -367,21 +401,24 @@ func TestFlowControlCapsInFlightAndDrains(t *testing.T) {
 		if len(msgs) > int(receiveMax) {
 			t.Fatalf("in-flight count exceeded ReceiveMaximum: %d", len(msgs))
 		}
+		if got := len(b.Published()); got > int(receiveMax) {
+			t.Fatalf("broker received %d unacknowledged publishes, ReceiveMaximum is %d", got, receiveMax)
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	acked := make(map[uint16]bool)
+	// Ack what the broker received, each recorded PUBLISH once, in order.
+	// The client wrote it after registering its waiter, so the ack cannot
+	// overtake the waiter.
+	acked := 0
 	completed := 0
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for completed < n && time.Now().Before(deadline) {
-		msgs, _ := c.store.All()
-		for _, m := range msgs {
-			if m.Kind == StoredPublish && !acked[m.ID] {
-				acked[m.ID] = true
-				injectAck(t, b, protocol.Puback, m.ID)
-			}
+		pubs := b.Published()
+		for ; acked < len(pubs); acked++ {
+			injectAck(t, b, protocol.Puback, pubs[acked].PacketID)
 		}
 		select {
 		case err := <-results:
