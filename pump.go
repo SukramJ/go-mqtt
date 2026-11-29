@@ -275,8 +275,8 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	}
 	pub.Topic = topic
 	if n := pub.Properties.Dropped(); n > 0 {
-		c.logger.Warn("mqtt.tcp.properties_dropped",
-			slog.Int("count", n), slog.Int("limit", protocol.MaxRepeatedProperties))
+		c.warnPeerNoise(l, "mqtt.tcp.properties_dropped",
+			slog.Int("dropped", n), slog.Int("limit", protocol.MaxRepeatedProperties))
 	}
 
 	switch pub.QoS {
@@ -429,7 +429,7 @@ func (c *TCPClient) inboundQuotaExceeded(l *link) bool {
 func (c *TCPClient) dispatchOn(l *link, msg *Message) {
 	l.handlerSince.Store(time.Now().UnixNano())
 	defer l.handlerSince.Store(0)
-	c.dispatch(msg)
+	c.dispatch(l, msg)
 }
 
 // handleInboundPubrel completes the receiver-side QoS 2 handshake: PUBCOMP
@@ -757,7 +757,7 @@ func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
 // into a topic match: it names a subscription this process did not register
 // — a session resumed from a previous run, say — and guessing a handler for
 // it would deliver a message to code that never asked for it.
-func (c *TCPClient) dispatch(msg *Message) {
+func (c *TCPClient) dispatch(l *link, msg *Message) {
 	c.subsMu.RLock()
 	handlers := make([]MessageHandler, 0, len(c.subs))
 	stamped, mismatched := 0, 0
@@ -813,6 +813,14 @@ func (c *TCPClient) dispatch(msg *Message) {
 		// has its own handlers to log from.
 		c.logger.Warn("mqtt.tcp.unstamped_publish_dropped",
 			slog.Int("stamped_subscriptions", stamped))
+	}
+	if n := len(msg.SubscriptionIdentifiers); n > 0 && len(handlers) == 0 && mismatched == 0 {
+		// Every identifier names a subscription this client does not have
+		// (a broker can forward an identifier the publisher set): the copy
+		// was sent for nothing registered here. As above, the topic is not
+		// logged; the count is rate-limited like other peer events.
+		c.warnPeerNoise(l, "mqtt.tcp.unknown_subscription_id_dropped",
+			slog.Int("identifiers", n))
 	}
 	if mismatched > 0 {
 		// As above, the topic is not logged.

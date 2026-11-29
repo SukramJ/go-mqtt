@@ -70,6 +70,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   logs `mqtt.tcp.publish_refused` (rate-limited, with the rule, QoS and
   packet identifier) and keeps the connection and its topic aliases. On
   MQTT 3.1.1 the connection is still closed.
+- `mqtt.tcp.properties_dropped` goes through the per-connection rate
+  limit of the other peer events; its attribute `count` is now `dropped`
+  (`count` is the rate limiter's running count). A message whose
+  Subscription Identifiers name no subscription of this client is still
+  dropped, now with `mqtt.tcp.unknown_subscription_id_dropped`.
 - A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
   Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
   returns `ErrAckTimeout`. When no permit came back during the whole wait,

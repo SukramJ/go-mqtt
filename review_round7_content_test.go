@@ -294,3 +294,51 @@ func (l *r7Logs) String() string {
 	defer l.mu.Unlock()
 	return l.buf.String()
 }
+
+// MQ-P2-data-51: a message whose Subscription Identifiers name no
+// subscription of this client reaches no handler and is logged
+// (rate-limited), as the other dispatch drops are.
+func TestUnknownSubscriptionIDDropIsLogged(t *testing.T) {
+	t.Parallel()
+	b := newMockBroker(t)
+	logs := &r7Logs{}
+	cfg := newIntegrationConfig(b.URL(), "r7-subid")
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	c, delivered := r7Connected(t, b, cfg)
+	if err := b.InjectRawFrame(r7Publish(1, "r7/a", 40, []byte{0x0B, 0x05}, []byte("p"))); err != nil {
+		t.Fatalf("InjectRawFrame: %v", err)
+	}
+	if _, ok := r7WaitAck(b, protocol.Puback, 40); !ok {
+		t.Fatal("no PUBACK")
+	}
+	r7AssertUp(t, c)
+	if delivered.Load() != 0 {
+		t.Fatalf("handler called %d times, want 0", delivered.Load())
+	}
+	if !strings.Contains(logs.String(), "mqtt.tcp.unknown_subscription_id_dropped") {
+		t.Fatalf("drop not logged: %q", logs.String())
+	}
+}
+
+// MQ-P2-bound-50: the properties_dropped warning goes through the per-link
+// peer-event rate limit: at most peerNoiseBurst lines for 50 messages.
+func TestPropertiesDroppedWarningIsRateLimited(t *testing.T) {
+	t.Parallel()
+	b := newMockBroker(t)
+	logs := &r7Logs{}
+	cfg := newIntegrationConfig(b.URL(), "r7-drop")
+	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	r7Connected(t, b, cfg)
+	props := bytes.Repeat(r7UserProp("", ""), protocol.MaxRepeatedProperties+1)
+	for i := 1; i <= 50; i++ {
+		if err := b.InjectRawFrame(r7Publish(1, "r7/a", uint16(i), props, nil)); err != nil { //nolint:gosec // i <= 50
+			t.Fatalf("InjectRawFrame: %v", err)
+		}
+	}
+	if _, ok := r7WaitAck(b, protocol.Puback, 50); !ok {
+		t.Fatal("no PUBACK for the last message")
+	}
+	if n := strings.Count(logs.String(), "mqtt.tcp.properties_dropped"); n > peerNoiseBurst {
+		t.Fatalf("properties_dropped logged %d times for 50 messages, want at most %d", n, peerNoiseBurst)
+	}
+}
