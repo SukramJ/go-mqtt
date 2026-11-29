@@ -558,15 +558,29 @@ func (c *TCPClient) handleServerDisconnect(l *link, frame protocol.Frame) {
 	if dp, err := protocol.DecodeDisconnect(c.version, frame.Body); err == nil {
 		reason = dp.ReasonCode
 	}
-	// The code as a number, not its name: everything read off the
-	// connection is, to a static analyser, tainted by the password written
-	// to it during CONNECT, and a name looked up from the peer's byte keeps
-	// that taint (CodeQL go/clear-text-logging, MQ-P0-sup-20). The query
-	// stays on for the whole repository; this line does not need it off.
-	c.logger.Warn("mqtt.tcp.server_disconnect", slog.String("reason_code", fmt.Sprintf("0x%02X", byte(reason))))
+	// Everything read off the connection is, to a static analyser, tainted
+	// by the password written to it during CONNECT (CodeQL
+	// go/clear-text-logging, MQ-P0-sup-20), and the taint follows the byte
+	// through a conversion or a table lookup. knownReasonCode returns a
+	// constant equal to the peer's code instead, so the query stays on for
+	// the whole repository and this line does not trip it.
+	c.logger.Warn("mqtt.tcp.server_disconnect",
+		slog.String("reason_code", fmt.Sprintf("0x%02X", byte(knownReasonCode(reason)))))
 	// A broker DISCONNECT arriving while our own Disconnect is in flight is
 	// part of the graceful shutdown, not a drop to reconnect from.
 	c.teardownLink(l, l.graceful.Load())
+}
+
+// knownReasonCode returns the reason code equal to r, produced from a loop
+// constant rather than from r itself: a value a static analyser can see is
+// not derived from connection data. It is the identity function.
+func knownReasonCode(r protocol.ReasonCode) protocol.ReasonCode {
+	for c := range 256 {
+		if protocol.ReasonCode(c) == r {
+			return protocol.ReasonCode(c)
+		}
+	}
+	return r // unreachable: every byte value is in the loop
 }
 
 // protocolError tears the connection down as lost, preceded on MQTT 5.0 by

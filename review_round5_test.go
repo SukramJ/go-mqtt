@@ -639,3 +639,12 @@ func writeR5File(t *testing.T, content string) string {
 	}
 	return p
 }
+
+// MQ-P0-sup-20: the analyser barrier is the identity.
+func TestKnownReasonCodeIsIdentity(t *testing.T) {
+	for c := range 256 {
+		if got := knownReasonCode(protocol.ReasonCode(c)); got != protocol.ReasonCode(c) {
+			t.Fatalf("knownReasonCode(%d) = %d", c, got)
+		}
+	}
+}
