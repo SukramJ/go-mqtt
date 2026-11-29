@@ -96,15 +96,18 @@ type TCPConfig struct {
 	MaximumPacketSize uint32
 	// TopicAliasMaximum is the highest inbound topic alias the client
 	// accepts, advertised to the broker (MQTT 5.0 0x22). Zero disables
-	// inbound topic aliasing.
+	// inbound topic aliasing. The client keeps one topic name of up to
+	// 65535 bytes per alias for the life of a connection, so the value
+	// bounds that table at TopicAliasMaximum × 64 KiB (4 GiB at 65535);
+	// choose the smallest value the broker needs.
 	TopicAliasMaximum uint16
 	// UserProperties are MQTT 5.0 User Property pairs (0x26) attached to the
 	// CONNECT.
 	UserProperties []UserProperty
 
 	// KeepAlive is the requested keep-alive interval; values below the 30s
-	// floor are raised to it. A broker Server Keep Alive overrides the ping
-	// schedule even below the floor.
+	// floor are raised to it, values above 65535s lowered to it. A broker
+	// Server Keep Alive overrides the ping schedule even below the floor.
 	KeepAlive time.Duration
 	// DialTimeout bounds the dial and the CONNECT/CONNACK round-trip
 	// (default 10s; zero or negative selects the default). The replay of a
