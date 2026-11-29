@@ -96,19 +96,33 @@ check: vet fmt-check lint test ## the pre-commit / pre-push gate
 FUZZTIME ?= 5m
 COVER_MIN ?= 90
 
+# fuzz-run walks every package that has a Fuzz target and runs each target
+# for FUZZ_FOR. It stops at the first failing target (set -e; a plain for
+# loop reports only the last target's status) and fails on an empty target
+# list, so a moved or renamed fuzz file cannot turn the gate into a no-op.
+FUZZ_FOR ?= 10s
+
+.PHONY: fuzz-run
+fuzz-run:
+	@set -e; n=0; \
+	for pkg in $$($(GO) list ./...); do \
+	  list=$$($(GO) test "$$pkg" -list '^Fuzz'); \
+	  for fn in $$(printf '%s\n' "$$list" | grep '^Fuzz' || true); do \
+	    n=$$((n+1)); \
+	    echo "== fuzz: $$pkg $$fn (fuzztime=$(FUZZ_FOR)) =="; \
+	    $(GO) test "$$pkg" -run '^$$' -fuzz "^$$fn$$" -fuzztime=$(FUZZ_FOR); \
+	  done; \
+	done; \
+	if [ "$$n" -eq 0 ]; then echo "fuzz: no Fuzz targets found" >&2; exit 1; fi; \
+	echo "fuzz: $$n targets passed"
+
 .PHONY: fuzz-smoke
-fuzz-smoke: ## run every Fuzz target in ./protocol for 10s each (CI smoke gate)
-	@for fn in $$($(GO) test ./protocol -list '^Fuzz' | grep '^Fuzz'); do \
-	  echo "== fuzz-smoke: $$fn (10s) =="; \
-	  $(GO) test ./protocol -run '^$$' -fuzz "^$$fn$$" -fuzztime=10s; \
-	done
+fuzz-smoke: ## run every Fuzz target of every package for 10s each (CI smoke gate)
+	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=10s
 
 .PHONY: fuzz
-fuzz: ## run every Fuzz target in ./protocol for FUZZTIME (default 5m)
-	@for fn in $$($(GO) test ./protocol -list '^Fuzz' | grep '^Fuzz'); do \
-	  echo "== fuzz: $$fn (fuzztime=$(FUZZTIME)) =="; \
-	  $(GO) test ./protocol -run '^$$' -fuzz "^$$fn$$" -fuzztime=$(FUZZTIME); \
-	done
+fuzz: ## run every Fuzz target of every package for FUZZTIME (default 5m)
+	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=$(FUZZTIME)
 
 .PHONY: cover-check
 cover-check: ## per-package coverage gate (COVER_MIN percent, default 90); NOT part of `check`
