@@ -246,6 +246,10 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 // connection down.
 func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	pub, err := protocol.DecodePublish(c.version, frame.Header, frame.Body)
+	var content *protocol.PublishContentError
+	if errors.As(err, &content) && pub != nil {
+		return c.refusePublish(l, pub, content)
+	}
 	if err != nil {
 		// A Malformed Packet is fatal (§4.13.1): close the connection with
 		// reason 0x81 rather than logging and reading on. Swallowing it would
@@ -258,10 +262,16 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 		return false
 	}
 
+	aliasOnly := pub.Topic == ""
 	topic, ok := c.resolveTopicAlias(l, pub)
 	if !ok {
 		c.protocolError(l, protocol.TopicAliasInvalid)
 		return false
+	}
+	if aliasOnly && protocol.ValidateTopicName(topic) != nil {
+		// The alias was set by a PUBLISH refused for its topic
+		// (refusePublish); a message that reuses it is refused the same way.
+		return c.refuseMessage(l, pub, "PUBLISH topic alias names a refused topic")
 	}
 	pub.Topic = topic
 	if n := pub.Properties.Dropped(); n > 0 {
@@ -284,6 +294,49 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 		c.sendAck(l, protocol.Puback, pub.PacketID)
 	case 2:
 		return c.handleInboundQoS2(l, pub)
+	}
+	return true
+}
+
+// refusePublish handles an MQTT 5.0 PUBLISH whose structure is intact but
+// whose content breaks a rule the publisher controls (see
+// [protocol.PublishContentError]). Closing the connection, as for any other
+// Malformed Packet, is a SHOULD for a client (§4.13.1); here it would hand
+// one publisher the connection every other message shares, and a retained
+// message would repeat that on every reconnect. So the one message is
+// refused instead (§5.4.9.2): no handler sees it, a QoS 1 PUBLISH gets
+// PUBACK 0x80, a QoS 2 PUBLISH gets PUBREC 0x80 with no dedup record (the
+// exchange ends there, [MQTT-4.3.3-9]), and the connection stays up.
+//
+// The topic-alias table is kept in step: a refused PUBLISH that sets an
+// alias still sets it, so a later PUBLISH that uses only the alias is
+// judged on its own content; an invalid alias stays fatal (0x94). A QoS 2
+// identifier that already has a dedup record is a retransmission of a
+// message delivered before and gets the usual success PUBREC.
+func (c *TCPClient) refusePublish(l *link, pub *protocol.PublishPacket, content *protocol.PublishContentError) bool {
+	if _, ok := c.resolveTopicAlias(l, pub); !ok {
+		c.protocolError(l, protocol.TopicAliasInvalid)
+		return false
+	}
+	return c.refuseMessage(l, pub, content.Reason)
+}
+
+// refuseMessage refuses one inbound PUBLISH whose topic alias, if any, is
+// already resolved: see [TCPClient.refusePublish].
+func (c *TCPClient) refuseMessage(l *link, pub *protocol.PublishPacket, reason string) bool {
+	c.warnPeerNoise(l, "mqtt.tcp.publish_refused",
+		slog.String("reason", reason),
+		slog.Uint64("qos", uint64(pub.QoS)),
+		slog.Uint64("packet_id", uint64(pub.PacketID)))
+	switch pub.QoS {
+	case 1:
+		c.sendAckReason(l, protocol.Puback, pub.PacketID, protocol.UnspecifiedError)
+	case 2:
+		if c.storeContains(pub.PacketID, StoredInboundID) {
+			c.sendAck(l, protocol.Pubrec, pub.PacketID)
+			return true
+		}
+		c.sendAckReason(l, protocol.Pubrec, pub.PacketID, protocol.UnspecifiedError)
 	}
 	return true
 }

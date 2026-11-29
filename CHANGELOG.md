@@ -7,6 +7,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `protocol.PublishContentError`: on MQTT 5.0, `DecodePublish` returns it
+  together with the decoded packet when the structure is intact but a
+  rule the publisher controls fails (a topic or string property that is
+  not well-formed UTF-8 or carries U+0000, a topic with a wildcard, a
+  Payload Format Indicator above 1). It matches
+  `protocol.ErrMalformedPacket`; its text carries no bytes of the packet.
 - `protocol.FrameTooLargeError`, the error `ReadFrame` now returns for a
   frame above its limit. It matches `protocol.ErrFrameTooLarge` as before,
   with the same text, and carries the frame's header byte and remaining
@@ -58,6 +64,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- An MQTT 5.0 PUBLISH whose content breaks such a rule no longer closes
+  the connection with 0x81: the client refuses that one message (no
+  handler call; PUBACK or PUBREC 0x80, a QoS 2 exchange ends there),
+  logs `mqtt.tcp.publish_refused` (rate-limited, with the rule, QoS and
+  packet identifier) and keeps the connection and its topic aliases. On
+  MQTT 3.1.1 the connection is still closed.
 - A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
   Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
   returns `ErrAckTimeout`. When no permit came back during the whole wait,
