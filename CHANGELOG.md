@@ -83,6 +83,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and logs `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a
   fresh quota. A wait during which the client's own read loop was held up
   (a slow handler) only returns `ErrAckTimeout`.
+- A connect while an earlier connection's read loop is still inside a
+  message handler logs `mqtt.tcp.previous_loops_running`; such a handler
+  can overlap the new connection's deliveries (documented on
+  `MessageHandler`).
 - A `Publish`, `Subscribe` or `Unsubscribe` whose write fails (the
   connection closed under it, or a write deadline expired) returns an
   error wrapping `ErrConnectionLost` and the socket error, instead of the

@@ -737,6 +737,12 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	now := time.Now()
 	c.connectedAt.Store(&now)
 
+	if n := len(c.liveLoopExits()); n > 0 {
+		// An earlier link's read loop is still inside a message handler:
+		// it keeps running beside this connection's deliveries (see
+		// [MessageHandler]). Disconnect waits for it.
+		c.logger.Warn("mqtt.tcp.previous_loops_running", slog.Int("links", n))
+	}
 	l.wg.Add(2)
 	go c.readLoop(l)
 	go c.keepAliveLoop(l)
