@@ -322,6 +322,12 @@ func (l *Lifecycle) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-lost:
+			// select picks at random among ready arms: a pending lost signal
+			// can win over a run context that has already ended. Stopped
+			// means stopped — no OnDisconnect, no further connect attempt.
+			if ctx.Err() != nil {
+				return
+			}
 			l.fireDisconnect(ctx)
 			if l.cfg.FlapWindow > 0 && time.Since(lastSuccess) < l.cfg.FlapWindow {
 				// The link died within FlapWindow of coming up. An
@@ -357,6 +363,12 @@ func (l *Lifecycle) loop(ctx context.Context) {
 				backoff = l.cfg.InitialBackoff
 			}
 		case <-time.After(l.jittered(backoff)):
+		}
+		// The same race for the timer arms (here and in the flap delay):
+		// never attempt a connect, or report its failure, for a run context
+		// that ended while the timer was ready too.
+		if ctx.Err() != nil {
+			return
 		}
 		if err := l.connectOnce(ctx); err != nil {
 			// "already connected" is the connector's idempotency

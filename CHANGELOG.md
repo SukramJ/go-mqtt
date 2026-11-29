@@ -189,6 +189,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   url (userinfo redacted)`); the parser's error stays reachable with
   `errors.As`. Without `@` the text is `mqtt/tcp: mqtt: bad broker url: `
   followed by the parser's.
+- `Lifecycle`: once the run context has ended (`Stop`, or a cancel of
+  `Start`'s ctx) the reconnect loop makes no further connect attempt and
+  fires no `OnDisconnect` or `OnConnectError` for one, also when a
+  connection-lost signal was pending at the same moment.
 
 ## [1.8.0] - 2026-11-26
 
