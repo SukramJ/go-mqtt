@@ -7,6 +7,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `BreakerConfig.SlowPublish`: when set, a publish that ends with the
+  caller's context deadline after running at least that long counts
+  toward opening the circuit. Without it a deadline stays neutral, as
+  before; the `Breaker` doc now says so, and that a caller whose deadline
+  is shorter than `AckTimeout` only reaches the circuit this way. A
+  cancelled context stays neutral.
 - `protocol.PublishContentError`: on MQTT 5.0, `DecodePublish` returns it
   together with the decoded packet when the structure is intact but a
   rule the publisher controls fails (a topic or string property that is

@@ -73,3 +73,47 @@ func TestQuotaStallVerdictOnContextEnd(t *testing.T) {
 		t.Fatal("a freshly seeded quota was reported stalled")
 	}
 }
+
+// r9cCtxPublisher waits for the caller's context and returns its error, as
+// a TCPClient does whose broker never acknowledges.
+type r9cCtxPublisher struct{}
+
+func (r9cCtxPublisher) Publish(ctx context.Context, _ string, _ []byte, _ QoS, _ bool, _ ...PublishOption) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestBreakerSlowPublishCountsDeadlines (MQ-P4-api-140): without
+// SlowPublish a caller deadline stays neutral (the documented limit); with
+// it, a deadline that cut a publish that ran at least SlowPublish counts,
+// and a cancel never does.
+func TestBreakerSlowPublishCountsDeadlines(t *testing.T) {
+	run := func(slow time.Duration, cancelInstead bool) BreakerState {
+		br := NewBreaker(r9cCtxPublisher{}, BreakerConfig{FailureThreshold: 2, SlowPublish: slow})
+		for range 3 {
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if cancelInstead {
+				ctx, cancel = context.WithCancel(context.Background())
+				time.AfterFunc(30*time.Millisecond, cancel)
+			} else {
+				ctx, cancel = context.WithTimeout(context.Background(), 30*time.Millisecond)
+			}
+			_ = br.Publish(ctx, "t", nil, QoS1, false)
+			cancel()
+		}
+		return br.State()
+	}
+	if got := run(0, false); got != BreakerClosed {
+		t.Errorf("SlowPublish 0, deadline-ended publishes: state %v, want closed (deadline neutral)", got)
+	}
+	if got := run(10*time.Millisecond, false); got != BreakerOpen {
+		t.Errorf("MQ-P4-api-140: SlowPublish 10ms, publishes cut by a 30 ms deadline: state %v, want open", got)
+	}
+	if got := run(time.Hour, false); got != BreakerClosed {
+		t.Errorf("SlowPublish 1h, publishes cut after 30 ms: state %v, want closed (not slow)", got)
+	}
+	if got := run(10*time.Millisecond, true); got != BreakerClosed {
+		t.Errorf("SlowPublish 10ms, cancelled publishes: state %v, want closed (a cancel is neutral)", got)
+	}
+}

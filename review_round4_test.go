@@ -297,7 +297,7 @@ func TestCountableFailureClassification(t *testing.T) {
 		{"string too long", fmt.Errorf("encode: %w", protocol.ErrStringTooLong), false},
 	}
 	for _, tc := range cases {
-		if got := countableFailure(bg, tc.err); got != tc.want {
+		if got := countableFailure(bg, tc.err, false); got != tc.want {
 			t.Errorf("countableFailure(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}

@@ -60,6 +60,18 @@ type BreakerConfig struct {
 	// the half-open state; excess publishes keep failing fast. Zero or
 	// negative uses 1.
 	HalfOpenMax int
+	// SlowPublish, when positive, makes a publish that ends with the
+	// caller's context deadline ([context.DeadlineExceeded]) after it ran
+	// for at least SlowPublish a countable failure, measured by the Breaker
+	// from admission. Zero or negative (the default) keeps a deadline
+	// neutral. Set it for callers whose publish deadline is shorter than
+	// the client's AckTimeout: their publishes against a broker that stops
+	// acknowledging end on the deadline, never with [ErrAckTimeout], and
+	// the circuit would otherwise never open. Choose it well above the
+	// broker's normal acknowledgement time, or a merely slow broker opens
+	// the circuit. A cancelled context ([context.Canceled]) is always
+	// neutral.
+	SlowPublish time.Duration
 	// OnStateChange, when non-nil, is called synchronously after every
 	// state transition, outside the breaker's lock. Wire metrics or
 	// logging here.
@@ -96,6 +108,12 @@ type BreakerConfig struct {
 // RecoveryTimeout a bounded number of probes is let through, and one
 // success closes the circuit again.
 //
+// The Breaker sees a broker that stops acknowledging through
+// [ErrAckTimeout]. A caller whose context deadline is shorter than the
+// client's AckTimeout gets [context.DeadlineExceeded] instead, which is
+// neutral: set AckTimeout at or below the publish deadline, or
+// [BreakerConfig.SlowPublish].
+//
 // Countable failures are broker-side symptoms: [ErrAckTimeout],
 // [ErrConnectionLost], and a *[ReasonError] whose code says the broker
 // itself is in trouble — 0x80 Unspecified error, 0x83 Implementation
@@ -109,7 +127,8 @@ type BreakerConfig struct {
 //     0x90 Topic Name invalid, 0x99 Payload format invalid, ...): an
 //     immediate answer about one message or topic, which costs no
 //     AckTimeout and says nothing about the other topics.
-//   - caller context cancellation, [ErrPacketTooLarge],
+//   - the caller's context ending, cancelled or past its deadline (a
+//     deadline counts only with [BreakerConfig.SlowPublish]), [ErrPacketTooLarge],
 //     [ErrPacketIDExhausted], and client-side limit violations (a
 //     [protocol.ErrProtocolViolation], [protocol.ErrMalformedPacket] or
 //     [protocol.ErrStringTooLong] raised before any bytes reach the wire).
@@ -224,8 +243,10 @@ func (b *Breaker) Publish(ctx context.Context, topic string, payload []byte, qos
 	if transition != nil {
 		transition()
 	}
+	start := time.Now()
 	err := b.pub.Publish(ctx, topic, payload, qos, retain, opts...)
-	if fire := b.record(ctx, adm, err); fire != nil {
+	slow := b.cfg.SlowPublish > 0 && time.Since(start) >= b.cfg.SlowPublish
+	if fire := b.record(ctx, adm, err, slow); fire != nil {
 		fire()
 	}
 	return err
@@ -266,12 +287,12 @@ func (b *Breaker) admit() (adm admission, admitted bool, transition func()) {
 // record books the publish outcome against the state it was admitted in
 // and returns the pending OnStateChange callback, if any. An outcome from
 // a superseded epoch is discarded without touching failures, probes or
-// state.
-func (b *Breaker) record(ctx context.Context, adm admission, err error) func() {
+// state. slow reports that the publish ran for at least SlowPublish.
+func (b *Breaker) record(ctx context.Context, adm admission, err error, slow bool) func() {
 	switch {
 	case err == nil:
 		return b.recordSuccess(adm)
-	case countableFailure(ctx, err):
+	case countableFailure(ctx, err, slow):
 		return b.recordFailure(adm)
 	default:
 		// Local / caller-side condition: neutral. The half-open probe slot
@@ -447,8 +468,9 @@ func countableReason(code ReasonCode) bool {
 
 // countableFailure reports whether err is a broker-side symptom that
 // should trip the circuit. Caller-driven context cancellation and
-// local validation errors stay neutral.
-func countableFailure(ctx context.Context, err error) bool {
+// local validation errors stay neutral; a caller deadline counts only when
+// slow (the publish ran for at least [BreakerConfig.SlowPublish]).
+func countableFailure(ctx context.Context, err error, slow bool) bool {
 	switch {
 	case errors.Is(err, ErrAckTimeout),
 		errors.Is(err, ErrConnectionLost):
@@ -471,8 +493,10 @@ func countableFailure(ctx context.Context, err error) bool {
 		return false
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		// The caller's own deadline/cancellation surfaced — not a
-		// statement about broker health.
-		return false
+		// statement about broker health, unless the caller opted in with
+		// SlowPublish and the deadline cut a publish that waited that long
+		// (MQ-P4-api-140).
+		return slow && errors.Is(err, context.DeadlineExceeded)
 	}
 	if re, ok := errors.AsType[*ReasonError](err); ok {
 		return countableReason(re.Code)
