@@ -207,6 +207,69 @@ func TestMockBrokerSubscribeUnsubscribe(t *testing.T) {
 	}
 }
 
+func TestMockBrokerDropNextUnsuback(t *testing.T) {
+	t.Parallel()
+
+	b := newMockBroker(t)
+	c := dialMock(t, b)
+	c.connect(protocol.V50, "cid-unsub-drop", true)
+
+	unsubscribe := func(id uint16) {
+		unsub := &protocol.UnsubscribePacket{PacketID: id, Version: protocol.V50, Filters: []string{"a/b"}}
+		if err := unsub.Encode(c.conn); err != nil {
+			t.Fatalf("encode UNSUBSCRIBE: %v", err)
+		}
+	}
+
+	b.DropNextUnsuback(1)
+	unsubscribe(11)
+	if f, ok := c.readFrameTimeout(200 * time.Millisecond); ok {
+		t.Fatalf("UNSUBACK should have been dropped, got %s", f.PacketType())
+	}
+
+	unsubscribe(12)
+	frame := c.readFrame()
+	if frame.PacketType() != protocol.Unsuback {
+		t.Fatalf("want UNSUBACK after the dropped one, got %s", frame.PacketType())
+	}
+	unsuback, err := protocol.DecodeUnsuback(protocol.V50, frame.Body)
+	if err != nil {
+		t.Fatalf("decode UNSUBACK: %v", err)
+	}
+	if unsuback.PacketID != 12 {
+		t.Fatalf("UNSUBACK packet id = %d, want 12", unsuback.PacketID)
+	}
+}
+
+func TestMockBrokerConnackFeatureAvailability(t *testing.T) {
+	t.Parallel()
+
+	b := newMockBroker(t)
+	wildcard, subID, shared := byte(0), byte(0), byte(0)
+	b.SetConnackProperties(&protocol.Properties{
+		WildcardSubAvailable: &wildcard,
+		SubIDAvailable:       &subID,
+		SharedSubAvailable:   &shared,
+	})
+
+	c := dialMock(t, b)
+	ack := c.connect(protocol.V50, "cid-features", true)
+
+	p := ack.Properties
+	if p == nil {
+		t.Fatal("CONNACK carries no properties")
+	}
+	for name, got := range map[string]*byte{
+		"Wildcard Subscription Available (0x28)":   p.WildcardSubAvailable,
+		"Subscription Identifier Available (0x29)": p.SubIDAvailable,
+		"Shared Subscription Available (0x2A)":     p.SharedSubAvailable,
+	} {
+		if got == nil || *got != 0 {
+			t.Errorf("%s = %v, want present and 0", name, got)
+		}
+	}
+}
+
 func TestMockBrokerInboundPublishQoS0(t *testing.T) {
 	t.Parallel()
 
