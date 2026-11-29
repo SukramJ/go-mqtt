@@ -40,6 +40,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ConnectResult.WildcardSubAvailable`, `SubscriptionIDAvailable` and
   `SharedSubAvailable` (MQTT 5.0 properties 0x28, 0x29, 0x2A; true when
   the broker did not send them).
+- `Lifecycle.OnDisconnect` (a callback when the loop sees an established
+  connection drop) and `LifecycleConfig.OnConnectError` (every failed
+  reconnect attempt, e.g. a broker refusing the credentials); before, both
+  were only logged.
+- `ErrInvalidConfig`, wrapped by the Connect errors for a configuration
+  that can never connect (invalid will topic or will Response Topic, an
+  empty `ClientID` for a resumable MQTT 3.1.1 session). The will-topic
+  error texts now include it (`mqtt/tcp: mqtt: invalid configuration: will
+  topic: …`).
 - `Breaker.Reset`, which closes the circuit and retires the outcome of
   publishes admitted before it.
 - Warnings `mqtt.tcp.plaintext_credentials` (a password on a `tcp://`
@@ -102,6 +111,17 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   client could not send its own acknowledgements within it.
 - `KeepAlive` above 65535 s is clamped to 65535 s, the most the CONNECT
   carries, for the ping schedule too.
+- `ConnectWithRetry` gives up at once on an error retrying cannot heal
+  (`ErrLifecycleStarted`, `ErrLifecycleStopped`, `ErrBadBrokerURL`,
+  `ErrInvalidConfig`), and with `ErrLifecycleStopped` when the
+  `Lifecycle` it drives was stopped while it waited between attempts;
+  before, it retried them until its ctx ended and could start a lifecycle
+  after `Stop` had returned.
+- `Disconnect` returns an error wrapping `ctx.Err()` when its ctx ends
+  before the connection's goroutines have exited (before, nil), and waits
+  for them without holding the lock `Connect` takes, so a `Disconnect`
+  called from a handler no longer blocks every later `Connect`.
+  `Lifecycle.Stop` returns that error.
 - A QoS 1/2 `Publish` registers for its acknowledgement before it stores
   the message, so an acknowledgement that arrives early resolves it.
 

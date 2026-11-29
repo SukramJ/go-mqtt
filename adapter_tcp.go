@@ -514,18 +514,18 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	if c.version == protocol.V311 && c.clientID() == "" && !c.cleanStart() {
 		// [MQTT-3.1.3-7]: a zero-byte ClientId requires Clean Session 1; the
 		// broker would refuse the CONNECT (return code 2) on every attempt.
-		return fmt.Errorf("mqtt/tcp: %w: an empty ClientID needs CleanStart on MQTT 3.1.1", protocol.ErrProtocolViolation)
+		return fmt.Errorf("mqtt/tcp: %w: %w: an empty ClientID needs CleanStart on MQTT 3.1.1", ErrInvalidConfig, protocol.ErrProtocolViolation)
 	}
 	if c.cfg.Will != nil {
 		// Fail fast on an invalid will topic instead of letting the broker
 		// reject (or drop the connection over) a malformed CONNECT on every
 		// reconnect attempt — a silent reconnect loop with no useful error.
 		if err := protocol.ValidateTopicName(c.cfg.Will.Topic); err != nil {
-			return fmt.Errorf("mqtt/tcp: will topic: %w", err)
+			return fmt.Errorf("mqtt/tcp: %w: will topic: %w", ErrInvalidConfig, err)
 		}
 		if c.version == protocol.V50 && c.cfg.Will.ResponseTopic != "" {
 			if err := protocol.ValidateTopicName(c.cfg.Will.ResponseTopic); err != nil {
-				return fmt.Errorf("mqtt/tcp: will response topic: %w", err)
+				return fmt.Errorf("mqtt/tcp: %w: will response topic: %w", ErrInvalidConfig, err)
 			}
 		}
 	}
@@ -922,25 +922,34 @@ func (c *TCPClient) reportResubscribeError(filter string, err error) {
 // bounded by ctx — for the read and keep-alive loops to exit. It is
 // serialised against Connect (connMu), so it can no longer report success
 // while a concurrent Connect is mid-handshake and about to establish a
-// fresh link.
+// fresh link. The wait for the loops runs after connMu is released: the
+// link is already torn down, and a Connect may proceed meanwhile.
+//
+// When ctx ends before the loops have exited, Disconnect returns an error
+// wrapping ctx.Err(); the link is torn down either way. A [MessageHandler]
+// runs on the read loop, so a Disconnect called from inside a handler can
+// only return through ctx: give it a bounded one, or call it from another
+// goroutine.
 func (c *TCPClient) Disconnect(ctx context.Context) error {
 	c.connMu.Lock()
-	defer c.connMu.Unlock()
-
 	l := c.link.Load()
 	if l == nil {
+		c.connMu.Unlock()
 		return nil
 	}
 	l.graceful.Store(true)
 	dp := &protocol.DisconnectPacket{Version: c.version, ReasonCode: protocol.NormalDisconnection}
 	_ = c.writeFrame(l, dp.Encode)
 	c.teardownLink(l, true)
+	c.connMu.Unlock()
 
 	done := make(chan struct{})
 	go func() { l.wg.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-ctx.Done():
+		c.logger.Info("mqtt.tcp.disconnected", slog.Bool("loops_exited", false))
+		return fmt.Errorf("mqtt/tcp: disconnect: loops still running: %w", ctx.Err())
 	}
 	c.logger.Info("mqtt.tcp.disconnected")
 	return nil

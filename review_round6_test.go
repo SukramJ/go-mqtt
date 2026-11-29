@@ -6,7 +6,10 @@ package mqtt
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -565,5 +568,166 @@ func TestResumableConnectReusesTheAssignedClientID(t *testing.T) {
 	c.cfg.CleanStart = true
 	if got := c.buildConnectPacket().ClientID; got != "" {
 		t.Fatalf("clean CONNECT ClientID = %q, want empty", got)
+	}
+}
+
+// r6Conn is a Connector that fails its first failFirst connects and can
+// signal a connection loss.
+type r6Conn struct {
+	failFirst int32
+	failErr   error
+	calls     atomic.Int32
+	connected atomic.Bool
+	lost      chan struct{}
+}
+
+func (g *r6Conn) Connect(context.Context) error {
+	n := g.calls.Add(1)
+	if g.connected.Load() {
+		return ErrAlreadyConnected
+	}
+	if n <= g.failFirst {
+		if g.failErr != nil {
+			return g.failErr
+		}
+		return errors.New("dial refused")
+	}
+	g.connected.Store(true)
+	return nil
+}
+
+func (g *r6Conn) Disconnect(context.Context) error { g.connected.Store(false); return nil }
+
+func (g *r6Conn) ConnectionLost() <-chan struct{} { return g.lost }
+
+// TestConnectWithRetryGivesUpOnPermanentErrors (MQ-P1-err-106).
+func TestConnectWithRetryGivesUpOnPermanentErrors(t *testing.T) {
+	conn := &r6Conn{}
+	lc := NewLifecycle(LifecycleConfig{FlapWindow: -1}, conn)
+	if err := lc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lc.Stop(context.Background()) }()
+	err := ConnectWithRetry(context.Background(), lc, RetryConfig{InitialBackoff: time.Millisecond})
+	if !errors.Is(err, ErrLifecycleStarted) || !strings.Contains(err.Error(), "after 1 attempts") {
+		t.Fatalf("err = %v, want ErrLifecycleStarted after 1 attempt", err)
+	}
+
+	for _, perm := range []error{ErrBadBrokerURL, ErrInvalidConfig} {
+		c := &r6Conn{failFirst: 100, failErr: fmt.Errorf("x: %w", perm)}
+		err := ConnectWithRetry(context.Background(), NewLifecycle(LifecycleConfig{FlapWindow: -1}, c),
+			RetryConfig{InitialBackoff: time.Millisecond})
+		if !errors.Is(err, perm) || c.calls.Load() != 1 {
+			t.Fatalf("%v: err = %v after %d connects, want one attempt", perm, err, c.calls.Load())
+		}
+	}
+
+	// A bad URL from a real client is one of them.
+	c := NewTCPClient(TCPConfig{BrokerURL: "ws://example.invalid"})
+	err = ConnectWithRetry(context.Background(), NewLifecycle(LifecycleConfig{FlapWindow: -1}, c),
+		RetryConfig{InitialBackoff: time.Millisecond})
+	if !errors.Is(err, ErrBadBrokerURL) {
+		t.Fatalf("bad URL: err = %v, want ErrBadBrokerURL", err)
+	}
+}
+
+// TestStopEndsConnectWithRetry (MQ-P1-conc-107): a Stop while
+// ConnectWithRetry waits between attempts ends it with
+// ErrLifecycleStopped; the lifecycle stays down.
+func TestStopEndsConnectWithRetry(t *testing.T) {
+	conn := &r6Conn{failFirst: 1}
+	lc := NewLifecycle(LifecycleConfig{FlapWindow: -1}, conn)
+	done := make(chan error, 1)
+	go func() {
+		done <- ConnectWithRetry(context.Background(), lc, RetryConfig{InitialBackoff: 200 * time.Millisecond})
+	}()
+	if !lcPoll(time.Second, func() bool { return conn.calls.Load() >= 1 }) {
+		t.Fatal("no first attempt")
+	}
+	if err := lc.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrLifecycleStopped) {
+		t.Fatalf("err = %v, want ErrLifecycleStopped", err)
+	}
+	if conn.connected.Load() {
+		t.Fatal("the lifecycle connected after Stop returned")
+	}
+}
+
+// TestLifecycleReportsDropsAndFailedReconnects (MQ-P1-api-109).
+func TestLifecycleReportsDropsAndFailedReconnects(t *testing.T) {
+	conn := &r6Conn{lost: make(chan struct{}, 1)}
+	connErrs := make(chan error, 4)
+	lc := NewLifecycle(LifecycleConfig{
+		FlapWindow: -1, InitialBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond,
+		OnConnectError: func(err error) { connErrs <- err },
+	}, conn)
+	drops := make(chan struct{}, 4)
+	lc.OnDisconnect(func(context.Context) { drops <- struct{}{} })
+	if err := lc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lc.Stop(context.Background()) }()
+
+	conn.connected.Store(false)
+	conn.failFirst = conn.calls.Load() + 1 // the next reconnect fails once
+	conn.lost <- struct{}{}
+	select {
+	case <-drops:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnDisconnect was not called")
+	}
+	select {
+	case err := <-connErrs:
+		if err == nil || errors.Is(err, ErrAlreadyConnected) {
+			t.Fatalf("OnConnectError got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnConnectError was not called")
+	}
+	if !lcPoll(2*time.Second, conn.connected.Load) {
+		t.Fatal("never reconnected")
+	}
+}
+
+// TestDisconnectFromHandlerReleasesConnect (MQ-P1-conc-53, -err-113): a
+// handler's Disconnect with a bounded ctx returns that ctx's error (it
+// cannot wait for its own goroutine), and Connect is not blocked meanwhile.
+func TestDisconnectFromHandlerReleasesConnect(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-disc-handler"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	if _, err := c.Subscribe(context.Background(), "cmd/#", QoS0, func(*Message) {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { <-release; cancel() }()
+		done <- c.Disconnect(ctx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.InjectPublish("cmd/stop", []byte("x"), 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !lcPoll(2*time.Second, func() bool { return !c.IsConnected() }) {
+		t.Fatal("the handler's Disconnect did not tear the link down")
+	}
+	// connMu is free while the handler's Disconnect waits.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect while a handler's Disconnect waits: %v", err)
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("handler Disconnect err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the handler's Disconnect did not return when its ctx ended")
 	}
 }
