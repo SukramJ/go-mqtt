@@ -119,7 +119,7 @@ Scratch tests, deleted after the run (no file left):
    then the flow test's own pattern (poll the store, inject a PUBACK for
    the id found): 3/3 runs the Publish returned
    `context deadline exceeded` although its PUBACK had arrived.
-4. See held MQ-P0-leak-18.
+4. See MQ-P0-leak-18 under "Held rows, published with the fix".
 
 CI logs fetched once to the scratchpad and grepped: run 46228920174
 attempt 1, `test (windows-latest)`:
@@ -150,8 +150,8 @@ loop's deadline of 3 s ran out).
 | MQ-P0-sup-15 | low | open |
 | MQ-P0-sup-16 | note | open |
 | MQ-P0-sup-17 | low | open |
-| held: MQ-P0-leak-18 | — | held |
-| held: MQ-P0-bound-19 | — | held |
+| MQ-P0-leak-18 | low | open (held until the fix) |
+| MQ-P0-bound-19 | low | open (held until the fix) |
 
 ### MQ-P0-test-01 — the breaker chain test assumes the clock moves while the workers run
 
@@ -430,4 +430,67 @@ Working tree of `review/p0`, uncommitted:
 - `held/phase-0-evidence-held.md` (untracked, excluded)
 
 Scratchpad (`p0ev/`): the two CI logs, the four 60 s fuzz logs, the seed
-coverage profile, one further probe (held).
+coverage profile, one further probe (MQ-P0-leak-18).
+
+## Held rows, published with the fix
+
+Held while their fixes were open; published with the phase 0 pull request
+that fixes them. Baseline `d250ed2`, HEAD `9cd7c43`, 2026-11-29. Commit
+subjects, `CHANGELOG.md` and `MIGRATION.md` describe the fix by behaviour.
+
+### MQ-P0-leak-18 — the broker URL, password included, lands in a connect error and the reconnect log
+
+- **Severity:** low.
+- **Where:** `adapter_tcp.go:380-383`
+  (`fmt.Errorf("mqtt/tcp: bad broker url: %w", err)` around
+  `url.Parse(c.cfg.BrokerURL)`); logged by `lifecycle.go:327`
+  (`mqtt.reconnect`) and `:448` (`mqtt.connect_retry`) as `err.Error()`.
+- **Claim:** `url.Parse` returns `*url.Error` whose text quotes the raw
+  URL (`net/url/url.go:403-404`). A `BrokerURL` with user information
+  that fails to parse (a bad port, a bad escape) puts the password
+  verbatim into the error the caller receives and into the warn logs.
+  The success path logs `u.Redacted()` (`adapter_tcp.go:531`); the client
+  otherwise ignores URL user information (credentials come from
+  `TCPConfig.Username`/`Password`, `:56-60`, `:1036-1037`), so a URL with
+  a password is already a caller mistake the client does not report.
+- **Measured:** `url.Parse("tcp://user:s3cret@broker:port")` →
+  `parse "tcp://user:s3cret@broker:port": invalid port ":port" after host`
+  (scratchpad `p0ev/urlprobe.go`).
+- **Reach:** caller configuration only (trusted, decision 6); not
+  reachable by a broker or publisher. Held because it is a secret in a
+  log line.
+- **Proposed fix:** never wrap the `url.Parse` error text: return a
+  sentinel-wrapped error that names the problem without the URL (or
+  rebuild the message from `(*url.Error).Err` only); refuse a
+  `BrokerURL` that carries user information instead of ignoring it.
+  Guard: a test with a password in an unparsable URL asserting the error
+  text and the captured log do not contain it.
+
+### MQ-P0-bound-19 — broker-filled state sized by the caller's limits, not by what the client advertised
+
+- **Severity:** low.
+- **Where:** inbound alias table `pump.go:166-185` (`l.aliases[alias] =
+  pub.Topic`, `:183`), bounded by `TCPConfig.TopicAliasMaximum`
+  (`adapter_tcp.go:81-84`, up to 65 535); inbound QoS 2 dedup entries
+  `pump.go:191-216` (`StoredInboundID` saved at `:209`), released only
+  by PUBREL (`:227-245`).
+- **Claim:** (1) Each alias may hold a topic up to the string limit of
+  65 535 bytes, so a broker can make one link retain up to
+  `TopicAliasMaximum × 64 KiB` (about 4 GiB at the maximum setting, 0
+  by default: aliasing is off unless the caller enables it); every
+  alias rewrite also keeps the previous string until collection. (2) The
+  client advertises `TCPConfig.ReceiveMaximum` (`adapter_tcp.go:1049-1052`)
+  but does not count inbound QoS 2 exchanges against it: a broker that
+  never sends PUBREL can leave up to 65 535 dedup entries in the store
+  for the life of the session (small entries; a few MiB in `memStore`,
+  unbounded cost in a persistent `SessionStore`).
+- **Inferred** (read, not measured). Whether exceeding the advertised
+  Receive Maximum obliges the client to disconnect (0x93) is a
+  specification question for phase 1 S / phase 2 X1 with the pinned
+  text; no citation is made here.
+- **Proposed fix:** document the alias memory bound on
+  `TopicAliasMaximum` or cap the total bytes held per link; count
+  unreleased inbound QoS 2 identifiers and, past the advertised Receive
+  Maximum, close with 0x93 if the specification text confirms it.
+  Guard: a fuzz invariant in `FuzzClientFrameSequence` on the number of
+  `StoredInboundID` entries once the cap exists.
