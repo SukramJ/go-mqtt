@@ -31,6 +31,9 @@ const (
 	// bandwidth on a bridge). A broker-imposed Server Keep Alive may still
 	// drive the ping schedule below this floor.
 	keepAliveFloor = 30 * time.Second
+
+	// keepAliveCeiling is the largest keep-alive the CONNECT can carry.
+	keepAliveCeiling = 65535 * time.Second
 	// defaultDialTimeout bounds the TCP/TLS dial plus the CONNECT/CONNACK
 	// round-trip.
 	defaultDialTimeout = 10 * time.Second
@@ -40,6 +43,12 @@ const (
 	// defaultMaxInflight / defaultReceiveMaximum is the 16-bit ceiling the
 	// spec assigns when a Receive Maximum is absent (§3.1.2.11.3).
 	defaultReceiveMaximum = 65535
+
+	// minBrokerPacketSize is the smallest broker Maximum Packet Size the
+	// client accepts: its largest control packet of fixed size, an MQTT 5.0
+	// acknowledgement with a reason code and an empty property block
+	// (2 + 2 + 1 + 1 bytes).
+	minBrokerPacketSize = 6
 )
 
 // TCPConfig wires a [TCPClient] against a real broker. The zero value is
@@ -65,7 +74,13 @@ type TCPConfig struct {
 	ProtocolVersion ProtocolVersion
 	// CleanStart is the CONNECT Clean Start bit (MQTT 3.1.1 Clean Session).
 	// When true the broker discards any prior session and the client resets
-	// its own stored QoS>0 state.
+	// its own stored QoS>0 state. When false, the first connect of a
+	// TCPClient still starts clean — it holds no session state to resume,
+	// so a process restart does not resume the broker's session — and the
+	// later reconnects of the same TCPClient ask to resume. A connect with
+	// nothing to resume under also starts clean: an MQTT 5.0 Session Expiry
+	// of 0, or an empty ClientID the broker assigned none for (always so
+	// on MQTT 3.1.1).
 	CleanStart bool
 	// SessionExpirySeconds is the MQTT 5.0 Session Expiry Interval (0x11)
 	// requested in CONNECT. Zero requests a session that ends when the
@@ -92,10 +107,11 @@ type TCPConfig struct {
 	// schedule even below the floor.
 	KeepAlive time.Duration
 	// DialTimeout bounds the dial and CONNECT/CONNACK round-trip (default
-	// 10s).
+	// 10s; zero or negative selects the default).
 	DialTimeout time.Duration
-	// AckTimeout bounds each Publish/Subscribe acknowledgement wait (default
-	// 20s).
+	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
+	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
+	// 20s; zero or negative selects the default).
 	AckTimeout time.Duration
 	// MaxInflight caps concurrent in-flight outbound QoS>0 sends on an MQTT
 	// 3.1.1 link (which has no Receive Maximum). Zero selects 65535.
@@ -116,6 +132,17 @@ type TCPConfig struct {
 	Will *Will
 	// Logger receives structured diagnostics. Defaults to [slog.Default].
 	Logger *slog.Logger
+	// OnResubscribeError, when set, is told about every subscription the
+	// client could not restore after a reconnect: with a *[ReasonError]
+	// when the broker rejected it in its SUBACK, with an error wrapping
+	// [protocol.ErrProtocolViolation] when the new session's broker
+	// advertised the feature the subscription needs as unavailable
+	// (wildcards, Subscription Identifiers, shared subscriptions; the
+	// SUBSCRIBE is then not sent), or with the write or identifier error.
+	// The registration stays, so the next reconnect tries again; call
+	// Unsubscribe to drop it. It runs on a goroutine of its own and may
+	// call any method of the client.
+	OnResubscribeError func(filter string, err error)
 }
 
 // String renders the configuration for logs and %v with the secrets taken
@@ -349,6 +376,42 @@ type TCPClient struct {
 
 	result      atomic.Pointer[ConnectResult]
 	connectedAt atomic.Pointer[time.Time]
+
+	// established reports that a connection of this client has completed,
+	// so the client holds session state of its own to resume; assignedID
+	// is the broker's Assigned Client Identifier of the last connection,
+	// reused by a later resumable connect of a client configured with an
+	// empty ClientID. Both are guarded by connMu.
+	established bool
+	assignedID  string
+}
+
+// cleanStart is the Clean Start bit of the next CONNECT. The first connect
+// of a TCPClient always starts clean: the client holds no session state
+// yet, and a broker that resumed one ([MQTT-3.2.2-4] forbids accepting
+// Session Present = 1 without state) could pair a new exchange with an
+// identifier its old session still has in flight. An MQTT 5.0 Session
+// Expiry of zero ends the session with the connection, so there is never
+// one to resume. The caller holds connMu.
+//
+// A client with no identity to resume under — an empty ClientID and no
+// Assigned Client Identifier, which is always the case on MQTT 3.1.1 —
+// starts clean as well ([MQTT-3.1.3-7] requires it on 3.1.1).
+func (c *TCPClient) cleanStart() bool {
+	return c.cfg.CleanStart || !c.established ||
+		(c.version == protocol.V50 && c.cfg.SessionExpirySeconds == 0) ||
+		(c.cfg.ClientID == "" && c.assignedID == "")
+}
+
+// clientID is the ClientID of the next CONNECT: the configured one, or for
+// a resumable connect of a client configured with none, the identifier the
+// broker assigned last time, so the session can be found again. The caller
+// holds connMu.
+func (c *TCPClient) clientID() string {
+	if c.cfg.ClientID == "" && !c.cleanStart() {
+		return c.assignedID
+	}
+	return c.cfg.ClientID
 }
 
 // Compile-time confirmation that TCPClient satisfies every contract a
@@ -371,10 +434,15 @@ func NewTCPClient(cfg TCPConfig) *TCPClient {
 	if cfg.KeepAlive < keepAliveFloor {
 		cfg.KeepAlive = keepAliveFloor
 	}
-	if cfg.DialTimeout == 0 {
+	if cfg.KeepAlive > keepAliveCeiling {
+		// The CONNECT field holds at most 65535 s; the ping schedule is
+		// derived from the same value, so it is clamped here once.
+		cfg.KeepAlive = keepAliveCeiling
+	}
+	if cfg.DialTimeout <= 0 {
 		cfg.DialTimeout = defaultDialTimeout
 	}
-	if cfg.AckTimeout == 0 {
+	if cfg.AckTimeout <= 0 {
 		cfg.AckTimeout = defaultAckTimeout
 	}
 	inboundMax := cfg.MaximumPacketSize
@@ -458,11 +526,11 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		// reject (or drop the connection over) a malformed CONNECT on every
 		// reconnect attempt — a silent reconnect loop with no useful error.
 		if err := protocol.ValidateTopicName(c.cfg.Will.Topic); err != nil {
-			return fmt.Errorf("mqtt/tcp: will topic: %w", err)
+			return fmt.Errorf("mqtt/tcp: %w: will topic: %w", ErrInvalidConfig, err)
 		}
 		if c.version == protocol.V50 && c.cfg.Will.ResponseTopic != "" {
 			if err := protocol.ValidateTopicName(c.cfg.Will.ResponseTopic); err != nil {
-				return fmt.Errorf("mqtt/tcp: will response topic: %w", err)
+				return fmt.Errorf("mqtt/tcp: %w: will response topic: %w", ErrInvalidConfig, err)
 			}
 		}
 	}
@@ -522,7 +590,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 		// with a corrupt send quota or packet-size limit.
 		return c.refuseConnack(conn, bw, err)
 	}
-	if c.cfg.CleanStart && ack.SessionPresent {
+	if c.cleanStart() && ack.SessionPresent {
 		// [MQTT-3.2.2-4] (MQTT 3.1.1 §3.2.2.2): a CONNECT carrying Clean
 		// Start / Clean Session = 1 obliges the broker to answer with Session
 		// Present = 0. A broker that reports 1 is handing back session state
@@ -575,7 +643,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// check the instant the pointer is stored. Until then it keeps failing
 	// fast with ErrNotConnected, per the documented contract.
 	c.replaySession(l)
-	c.replaySubscriptions(l)
+	c.replaySubscriptions(l, result)
 	if isStopping(l) {
 		// A replay write failed and tore the link down before it was ever
 		// published. Surface the failure instead of storing a dead link the
@@ -592,6 +660,10 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// and the Publish gates that do read it are unreachable until the link
 	// pointer below is stored (they fail fast with ErrNotConnected).
 	c.result.Store(&result)
+	c.established = true
+	if result.AssignedClientID != "" {
+		c.assignedID = result.AssignedClientID
+	}
 	c.link.Store(l)
 	now := time.Now()
 	c.connectedAt.Store(&now)
@@ -650,12 +722,14 @@ func connectAbortCause(ctx context.Context, err error) error {
 // their acks arrive (§4.9). On a reset session the store was just cleared,
 // so the in-flight count is zero and the quota starts at the full ceiling.
 func (c *TCPClient) applySession(result ConnectResult) {
-	reset := c.cfg.CleanStart ||
-		(c.version == protocol.V50 && c.cfg.SessionExpirySeconds == 0) ||
-		!result.SessionPresent
+	reset := c.cleanStart() || !result.SessionPresent
 	if reset {
 		_ = c.store.Reset()
 		c.ids.Reset()
+	} else {
+		// Before the quota is seeded, so a dropped entry is not counted as
+		// in flight and no permit has to be handed back for it.
+		c.dropUncarriable(result)
 	}
 	size := max(c.quotaSize(result)-c.inflightPermits(), 0)
 	c.quota.reset(size)
@@ -697,6 +771,9 @@ func (c *TCPClient) inflightPermits() int {
 // order before any new traffic: an unacknowledged PUBLISH is resent with
 // the DUP flag set, a PUBREL leg is resent as-is. Completions arriving for
 // these have no waiter and are logged at debug by the read loop.
+//
+// What the new session cannot carry was dropped before (see
+// [TCPClient.dropUncarriable]).
 func (c *TCPClient) replaySession(l *link) {
 	msgs, err := c.store.All()
 	if err != nil {
@@ -727,6 +804,47 @@ func (c *TCPClient) replaySession(l *link) {
 	}
 }
 
+// dropUncarriable discards, before a resumed session is replayed, every
+// stored PUBLISH the new session cannot carry — larger than the broker's
+// Maximum Packet Size ([MQTT-3.2.2-15]), above its Maximum QoS
+// ([MQTT-3.2.2-11]), or retained when Retain Available is 0
+// ([MQTT-3.2.2-14]) — with its packet identifier. Sending it would cost
+// the connection (and the next one, and so on); kept unsent it would hold
+// an identifier and a send permit for good. Each drop is logged as
+// mqtt.tcp.replay_dropped; the Publish that stored it has long returned.
+func (c *TCPClient) dropUncarriable(res ConnectResult) {
+	msgs, err := c.store.All()
+	if err != nil {
+		return
+	}
+	for _, m := range msgs {
+		if m.Kind != StoredPublish || m.Publish == nil {
+			continue
+		}
+		reason := ""
+		switch {
+		case QoS(m.Publish.QoS) > res.MaximumQoS:
+			reason = "qos above the broker's maximum"
+		case m.Publish.Retain && !res.RetainAvailable:
+			reason = "retain not available"
+		case res.MaximumPacketSize != 0:
+			p := *m.Publish
+			p.Dup = true
+			var buf bytes.Buffer
+			if p.Encode(&buf) == nil && int64(buf.Len()) > int64(res.MaximumPacketSize) {
+				reason = "packet too large"
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		c.logger.Warn("mqtt.tcp.replay_dropped",
+			slog.Uint64("packet_id", uint64(m.ID)), slog.String("reason", reason))
+		_ = c.store.Delete(m.ID, StoredPublish)
+		c.ids.ReleaseAt(m.ID, c.ids.generation())
+	}
+}
+
 // replaySubscriptions re-sends every registered subscription on a fresh
 // connection. Without this a CleanStart=true reconnect (the common bridge
 // configuration) silently loses every SUBSCRIBE from the previous socket
@@ -737,16 +855,22 @@ func (c *TCPClient) replaySession(l *link) {
 // only surfaces a rejection, so a slow or hostile broker cannot stall the
 // connect path, and the identifier is returned once the ack (or the
 // connection drop) resolves.
-func (c *TCPClient) replaySubscriptions(l *link) {
+func (c *TCPClient) replaySubscriptions(l *link, res ConnectResult) {
 	c.subsMu.RLock()
 	subs := make([]subscription, len(c.subs))
 	copy(subs, c.subs)
 	c.subsMu.RUnlock()
 
 	for _, s := range subs {
+		if err := subscribeUnsupported(res, s.filter, s.subID); err != nil {
+			c.logger.Warn("mqtt.tcp.resubscribe_unsupported", slog.String("filter", s.filter), slog.String("err", err.Error()))
+			c.reportResubscribeError(s.filter, err)
+			continue
+		}
 		id, gen, err := c.ids.Acquire()
 		if err != nil {
 			c.logger.Warn("mqtt.tcp.resubscribe", slog.String("filter", s.filter), slog.String("err", err.Error()))
+			c.reportResubscribeError(s.filter, err)
 			continue
 		}
 		pkt := &protocol.SubscribePacket{
@@ -768,6 +892,7 @@ func (c *TCPClient) replaySubscriptions(l *link) {
 			c.removeWaiter(id, ch)
 			c.ids.ReleaseAt(id, gen)
 			c.logger.Warn("mqtt.tcp.resubscribe", slog.String("filter", s.filter), slog.String("err", err.Error()))
+			c.reportResubscribeError(s.filter, err)
 			continue
 		}
 		l.wg.Add(1)
@@ -796,6 +921,17 @@ func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter stri
 	if res.code.IsError() {
 		c.logger.Warn("mqtt.tcp.resubscribe_rejected",
 			slog.String("filter", filter), slog.String("reason", res.code.String()))
+		c.reportResubscribeError(filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
+	}
+}
+
+// reportResubscribeError hands a failed subscription restore to
+// [TCPConfig.OnResubscribeError] on a goroutine of its own: the replay runs
+// under connMu and awaitResubscribe is counted in the link's wait group, so
+// a callback that calls Connect or Disconnect inline would deadlock.
+func (c *TCPClient) reportResubscribeError(filter string, err error) {
+	if cb := c.cfg.OnResubscribeError; cb != nil {
+		go cb(filter, err)
 	}
 }
 
@@ -804,25 +940,34 @@ func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter stri
 // bounded by ctx — for the read and keep-alive loops to exit. It is
 // serialised against Connect (connMu), so it can no longer report success
 // while a concurrent Connect is mid-handshake and about to establish a
-// fresh link.
+// fresh link. The wait for the loops runs after connMu is released: the
+// link is already torn down, and a Connect may proceed meanwhile.
+//
+// When ctx ends before the loops have exited, Disconnect returns an error
+// wrapping ctx.Err(); the link is torn down either way. A [MessageHandler]
+// runs on the read loop, so a Disconnect called from inside a handler can
+// only return through ctx: give it a bounded one, or call it from another
+// goroutine.
 func (c *TCPClient) Disconnect(ctx context.Context) error {
 	c.connMu.Lock()
-	defer c.connMu.Unlock()
-
 	l := c.link.Load()
 	if l == nil {
+		c.connMu.Unlock()
 		return nil
 	}
 	l.graceful.Store(true)
 	dp := &protocol.DisconnectPacket{Version: c.version, ReasonCode: protocol.NormalDisconnection}
 	_ = c.writeFrame(l, dp.Encode)
 	c.teardownLink(l, true)
+	c.connMu.Unlock()
 
 	done := make(chan struct{})
 	go func() { l.wg.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-ctx.Done():
+		c.logger.Info("mqtt.tcp.disconnected", slog.Bool("loops_exited", false))
+		return fmt.Errorf("mqtt/tcp: disconnect: loops still running: %w", ctx.Err())
 	}
 	c.logger.Info("mqtt.tcp.disconnected")
 	return nil
@@ -1069,6 +1214,7 @@ func (c *TCPClient) restoreSubscription(filter string, prev subscription, existe
 		c.subs[idx].options = prev.options
 		c.subs[idx].handler = prev.handler
 		c.subs[idx].token = prev.token
+		c.subs[idx].subID = prev.subID
 		return
 	}
 	c.subs = append(c.subs[:idx], c.subs[idx+1:]...)
@@ -1104,11 +1250,11 @@ func (c *TCPClient) removeSubscriptionIfCurrent(filter string, token uint64) {
 func (c *TCPClient) buildConnectPacket() *protocol.ConnectPacket {
 	pkt := &protocol.ConnectPacket{
 		Version:    c.version,
-		ClientID:   c.cfg.ClientID,
+		ClientID:   c.clientID(),
 		KeepAlive:  c.keepAliveSeconds(),
 		Username:   c.cfg.Username,
 		Password:   c.cfg.Password,
-		CleanStart: c.cfg.CleanStart,
+		CleanStart: c.cleanStart(),
 	}
 	if c.cfg.Will != nil {
 		pkt.Will = buildWill(c.version, c.cfg.Will)
@@ -1200,6 +1346,12 @@ func validateConnackLimits(v protocol.Version, ack *protocol.ConnackPacket) erro
 	if p.MaximumPacketSize != nil && *p.MaximumPacketSize == 0 {
 		return fmt.Errorf("mqtt/tcp: %w: broker CONNACK Maximum Packet Size is 0", protocol.ErrProtocolViolation)
 	}
+	if p.MaximumPacketSize != nil && *p.MaximumPacketSize < minBrokerPacketSize {
+		// Not a Protocol Error, but a session this client cannot run: it
+		// could not send its own acknowledgements or PINGREQ within it.
+		return fmt.Errorf("mqtt/tcp: %w: broker CONNACK Maximum Packet Size %d is below %d",
+			protocol.ErrProtocolViolation, *p.MaximumPacketSize, minBrokerPacketSize)
+	}
 	return nil
 }
 
@@ -1212,6 +1364,10 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 		ReceiveMaximum:  defaultReceiveMaximum,
 		MaximumQoS:      QoS2,
 		RetainAvailable: true,
+
+		WildcardSubAvailable:    true,
+		SubscriptionIDAvailable: true,
+		SharedSubAvailable:      true,
 	}
 	p := ack.Properties
 	if p == nil {
@@ -1239,6 +1395,15 @@ func (c *TCPClient) buildConnectResult(ack *protocol.ConnackPacket) ConnectResul
 	}
 	if p.TopicAliasMaximum != nil {
 		res.TopicAliasMaximum = *p.TopicAliasMaximum
+	}
+	if p.WildcardSubAvailable != nil {
+		res.WildcardSubAvailable = *p.WildcardSubAvailable != 0
+	}
+	if p.SubIDAvailable != nil {
+		res.SubscriptionIDAvailable = *p.SubIDAvailable != 0
+	}
+	if p.SharedSubAvailable != nil {
+		res.SharedSubAvailable = *p.SharedSubAvailable != 0
 	}
 	res.UserProperties = p.UserProperties
 	return res

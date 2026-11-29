@@ -109,3 +109,16 @@ are held and named here by ID only.
 | 28 | Hold status of MQ-P0-leak-18 | **Held** until its fix merges; the published threat model leaves it out until then |
 | 29 | MQ-P0-test-50 | `fuzz-smoke` runs the in-process targets only; the two socket targets run in `make fuzz` |
 | 30 | Scope of the phase-0 fix wave | **Everything in phase 0**: every confirmed row, except peer-03 and err-07 (after phase 1 S and G read them) and the docs rows (phase 3), as the verifier grouped them; settings as exact `gh api` calls after the owner approves them |
+
+## 2026-11-29, go-mqtt phase 1
+
+Two wizards after the phase-1 verification (`held/phase-1-verify.md`); the
+owner took the recommendation in all five. The held row is named by ID only.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 31 | MQ-P1-bound-105 (held) | **Bound and recover**: the verifier's option (a); coordinator; wording commit-safe until it merges |
+| 32 | MQ-P1-api-100 | **`ErrNotConnected` neutral in v1** (behaviour fix, `CHANGELOG.md` line, note in the break ledger), `ErrConnectionLost` still counted, an additive `Breaker.Reset()` |
+| 33 | MQ-P1-api-101 | **Only 0x80, 0x83, 0x97 count**; 0x87, 0x90, 0x91, 0x99 neutral; the same v1 behaviour line as row 32 |
+| 34 | MQ-P1-sess-50 | **The first connect of a `TCPClient` always starts clean** (Clean Start 1); later reconnects honour `CleanStart=false`; documented that a process restart does not resume |
+| 35 | Scope of the phase-1 fix wave | **Every confirmed row in groups A–G** of `held/phase-1-verify.md` section 4; the phase-2/3 and `/v2` rows stay where that section puts them |

@@ -166,6 +166,7 @@ func TestResumedSessionReplayPrecedesNewPublish(t *testing.T) {
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 300
 	c := NewTCPClient(cfg)
+	c.established = true // a session of this client survived a drop
 
 	// Seed an unacknowledged QoS 1 PUBLISH as if it survived a drop.
 	stored := &protocol.PublishPacket{

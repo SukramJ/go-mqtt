@@ -29,6 +29,11 @@ type Will struct {
 // level 4 and no property blocks; [V50] writes level 5, a CONNECT property
 // block after the keep-alive, and a will property block before the will
 // topic.
+//
+// An empty Username means "no user name": the User Name Flag stays clear
+// and no user name field is written, so a present-but-empty user name
+// (User Name Flag set, zero-length string) cannot be sent with this type.
+// Password behaves the same way.
 type ConnectPacket struct {
 	Version    Version
 	ClientID   string
@@ -88,6 +93,10 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 	binary.BigEndian.PutUint16(ka[:], p.KeepAlive)
 	body.Write(ka[:])
 
+	if p.Version == V311 && p.ClientID == "" && !p.CleanStart {
+		// [MQTT-3.1.3-7]: a zero-byte ClientId requires Clean Session 1.
+		return fmt.Errorf("%w: empty ClientID with Clean Session 0", ErrProtocolViolation)
+	}
 	if p.Version == V50 {
 		if err := p.Properties.encode(&body, tgConnect); err != nil {
 			return err
@@ -99,7 +108,15 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 	}
 
 	if p.Will != nil {
+		if err := encodeTopicRule(ValidateTopicName, p.Will.Topic, "will topic"); err != nil {
+			return err
+		}
 		if p.Version == V50 {
+			if p.Will.Properties != nil && p.Will.Properties.ResponseTopic != "" {
+				if err := encodeTopicRule(ValidateTopicName, p.Will.Properties.ResponseTopic, "will response topic"); err != nil {
+					return err
+				}
+			}
 			if err := p.Will.Properties.encode(&body, willBit); err != nil {
 				return err
 			}

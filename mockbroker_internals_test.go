@@ -4,7 +4,7 @@
 package mqtt
 
 // Direct, same-package unit tests for mockBroker's own wire-decoding
-// internals (test_mock_broker.go): decodeMockProperty/decodeMockProperties
+// internals (mock_broker_test.go): decodeMockProperty/decodeMockProperties
 // for every MQTT 5.0 property id the mock recognises (most never appear
 // in a real client's CONNECT/SUBSCRIBE/UNSUBSCRIBE — the codec's own
 // propertySpec restricts what TCPClient ever emits there — so the only
@@ -15,11 +15,7 @@ package mqtt
 // the Inject* helpers' "nothing connected yet" guard, and allocID's
 // wraparound.
 //
-// This is test infrastructure testing test infrastructure — legitimate
-// here because test_mock_broker.go is compiled into the package proper
-// (not a _test.go file, see its own header comment) and therefore counts
-// toward the root package's statement coverage like any other source
-// file.
+// This is test infrastructure testing test infrastructure.
 
 import (
 	"bytes"

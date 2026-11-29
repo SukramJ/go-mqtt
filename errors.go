@@ -27,6 +27,16 @@ var (
 	// acknowledgement arrives.
 	ErrConnectionLost = errors.New("mqtt: connection lost")
 
+	// ErrAckTimeout is returned by Publish, Subscribe and Unsubscribe when
+	// the broker's acknowledgement does not arrive within
+	// [TCPConfig.AckTimeout], and by a QoS 1/2 Publish when no send permit
+	// (the broker's Receive Maximum, or [TCPConfig.MaxInflight] on MQTT
+	// 3.1.1) frees up within AckTimeout. A QoS 1/2 PUBLISH that timed out
+	// waiting for its acknowledgement stays in flight: it is still
+	// completed by a late acknowledgement, or resent after a reconnect that
+	// resumes the session.
+	ErrAckTimeout = errors.New("mqtt/tcp: timed out waiting for acknowledgement")
+
 	// ErrPacketTooLarge is returned when an outbound packet would exceed
 	// the broker-advertised Maximum Packet Size.
 	ErrPacketTooLarge = errors.New("mqtt: packet exceeds maximum packet size")
@@ -41,6 +51,11 @@ var (
 	// When the URL carries userinfo, the error leaves the URL and the
 	// parser's message out, so a password in it never reaches a log.
 	ErrBadBrokerURL = errors.New("mqtt: bad broker url")
+
+	// ErrInvalidConfig is wrapped by the errors Connect returns for a
+	// [TCPConfig] it can never connect with (an invalid will topic or will
+	// Response Topic); [ConnectWithRetry] gives up on it at once.
+	ErrInvalidConfig = errors.New("mqtt: invalid configuration")
 
 	// ErrInvalidCAFile is wrapped by the errors [NewClientTLSConfigWithCA]
 	// returns for a CA file that holds no certificate, or a PEM block that

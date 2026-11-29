@@ -11,10 +11,10 @@ package mqtt
 // answers with scriptable, canned responses. It understands both MQTT
 // 3.1.1 and MQTT 5.0 on the wire.
 //
-// It is kept in a non-"_test.go" file (like its predecessor) so it is
-// reachable from every test file in the package without visibility
-// tricks, while remaining entirely unexported so nothing here is part of
-// the module's public API.
+// It lives in a "_test.go" file so that neither it nor the "testing"
+// package is compiled into the library (TestLibraryDoesNotImportTesting
+// guards that); every test file of this package is "package mqtt" and
+// reaches it directly.
 //
 // All accept/reply plumbing is goroutine-safe: the accept loop, the
 // per-connection read loop and every Inject*/scripting call may run
@@ -110,6 +110,9 @@ type mockBroker struct {
 	dupNextPuback   atomic.Bool
 	dropNextPubrec  atomic.Int32
 	dropNextPubcomp atomic.Int32
+
+	// UNSUBACK scripting.
+	dropNextUnsuback atomic.Int32
 
 	// PINGREQ scripting + counting.
 	dropPings     atomic.Bool
@@ -255,6 +258,9 @@ func (b *mockBroker) serve(l *mockLink) {
 			if err != nil {
 				b.t.Errorf("mockbroker: decode UNSUBSCRIBE: %v", err)
 				return
+			}
+			if mockTakeCounter(&b.dropNextUnsuback) {
+				continue
 			}
 			body := buildMockUnsuback(l.version, info.packetID, len(info.filters))
 			if err := l.sendRaw(byte(protocol.Unsuback)<<4, body); err != nil {
@@ -854,7 +860,8 @@ func (b *mockBroker) SetSessionPresent(v bool) { b.sessionPresent.Store(v) }
 
 // SetConnackProperties sets the MQTT 5.0 CONNACK properties (a subset:
 // ReceiveMaximum, ServerKeepAlive, AssignedClientID, TopicAliasMaximum,
-// MaximumPacketSize, MaximumQoS, RetainAvailable) attached to every
+// MaximumPacketSize, MaximumQoS, RetainAvailable, WildcardSubAvailable,
+// SubIDAvailable, SharedSubAvailable) attached to every
 // subsequent v5 CONNACK. Pass nil to stop attaching any. Ignored on an MQTT
 // 3.1.1 link.
 func (b *mockBroker) SetConnackProperties(p *protocol.Properties) { b.connackProps.Store(p) }
@@ -912,6 +919,18 @@ func appendMockConnackProps(body *bytes.Buffer, p *protocol.Properties) {
 		if p.MaximumPacketSize != nil {
 			props.WriteByte(0x27)
 			writeMockU32(&props, *p.MaximumPacketSize)
+		}
+		if p.WildcardSubAvailable != nil {
+			props.WriteByte(0x28)
+			props.WriteByte(*p.WildcardSubAvailable)
+		}
+		if p.SubIDAvailable != nil {
+			props.WriteByte(0x29)
+			props.WriteByte(*p.SubIDAvailable)
+		}
+		if p.SharedSubAvailable != nil {
+			props.WriteByte(0x2A)
+			props.WriteByte(*p.SharedSubAvailable)
 		}
 	}
 	body.Write(encodeMockVarint(props.Len()))
@@ -1149,6 +1168,11 @@ func (b *mockBroker) DropNextPubrec(n int) { b.dropNextPubrec.Store(int32(n)) } 
 // DropNextPubcomp makes the broker swallow the next n PUBCOMPs it would
 // otherwise send after an inbound PUBREL.
 func (b *mockBroker) DropNextPubcomp(n int) { b.dropNextPubcomp.Store(int32(n)) } //nolint:gosec // test-only small counts
+
+// DropNextUnsuback makes the broker swallow the next n UNSUBACKs it would
+// otherwise send for inbound UNSUBSCRIBEs (the UNSUBSCRIBE is still
+// decoded), so a client's unacknowledged-Unsubscribe path can be exercised.
+func (b *mockBroker) DropNextUnsuback(n int) { b.dropNextUnsuback.Store(int32(n)) } //nolint:gosec // test-only small counts
 
 func (b *mockBroker) replyPuback(l *mockLink, id uint16) {
 	if mockTakeCounter(&b.dropNextPuback) {

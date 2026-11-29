@@ -10,6 +10,12 @@ import "fmt"
 // Values >= 0x80 denote failure (see [ReasonCode.IsError]). In MQTT
 // 3.1.1 these packets carry narrower return/QoS bytes; this package maps
 // the 3.1.1 CONNACK return codes onto their v5 equivalents.
+//
+// Decoding checks a reason code against its packet's set of codes only
+// for SUBACK and UNSUBACK, where an undefined code is a malformed packet.
+// CONNACK, PUBACK/PUBREC/PUBREL/PUBCOMP, DISCONNECT and AUTH accept any
+// byte; the receiver reads it by the §2.4 rule that a code below 0x80 is
+// a success and 0x80 or above a failure ([ReasonCode.IsError]).
 type ReasonCode byte
 
 // MQTT 5.0 reason codes (spec §2.4). Some byte values carry more than

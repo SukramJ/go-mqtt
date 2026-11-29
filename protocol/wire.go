@@ -6,6 +6,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -152,8 +153,9 @@ func (f Frame) ValidateFlags() error {
 // before any body buffer is allocated, so a hostile length field cannot
 // force a large allocation. That error is a [*FrameTooLargeError]; the
 // reader is then positioned at the first body byte, so a caller can read
-// past the frame (see [FrameTooLargeError]). A short/erroring reader surfaces the reader's
-// error (io.EOF / io.ErrUnexpectedEOF).
+// past the frame (see [FrameTooLargeError]). A reader that ends before the
+// first byte surfaces its error (io.EOF on a clean close); one that ends
+// anywhere inside the frame surfaces io.ErrUnexpectedEOF.
 func ReadFrame(r io.Reader, maxPacketSize uint32) (Frame, error) {
 	var head [1]byte
 	if _, err := io.ReadFull(r, head[:]); err != nil {
@@ -161,7 +163,7 @@ func ReadFrame(r io.Reader, maxPacketSize uint32) (Frame, error) {
 	}
 	length, err := readVarintFrom(r)
 	if err != nil {
-		return Frame{}, err
+		return Frame{}, midFrame(err)
 	}
 	// The fixed header costs one byte plus the (minimal, per readVarintFrom)
 	// remaining-length varint. Subtracting it from the cap rather than adding
@@ -180,10 +182,20 @@ func ReadFrame(r io.Reader, maxPacketSize uint32) (Frame, error) {
 	body := make([]byte, length)
 	if length > 0 {
 		if _, err := io.ReadFull(r, body); err != nil {
-			return Frame{}, err
+			return Frame{}, midFrame(err)
 		}
 	}
 	return Frame{Header: head[0], Body: body}, nil
+}
+
+// midFrame maps io.EOF to io.ErrUnexpectedEOF for a read that began after
+// the frame's first byte: the stream was cut inside a frame, not closed
+// between two.
+func midFrame(err error) error {
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // writePacket writes a complete control packet: the fixed-header byte,

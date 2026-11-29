@@ -30,12 +30,120 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `slog.LogValuer`, and `*TCPClient` `fmt.Stringer` and `slog.LogValuer`:
   formatting either prints `Password` and the CONNECT User Property values
   as `[redacted]` and masks the password in `BrokerURL`.
+- `ErrAckTimeout`, the sentinel for an acknowledgement that did not
+  arrive within `AckTimeout` (before, an unexported error with the same
+  text).
+- `TCPConfig.OnResubscribeError`, told about every subscription the client
+  could not restore after a reconnect (the broker's `*ReasonError`, an
+  unavailable feature, or the write error); before, these were only
+  logged. The registration stays for the next reconnect.
+- `ConnectResult.WildcardSubAvailable`, `SubscriptionIDAvailable` and
+  `SharedSubAvailable` (MQTT 5.0 properties 0x28, 0x29, 0x2A; true when
+  the broker did not send them).
+- `Lifecycle.OnDisconnect` (a callback when the loop sees an established
+  connection drop) and `LifecycleConfig.OnConnectError` (every failed
+  reconnect attempt, e.g. a broker refusing the credentials); before, both
+  were only logged.
+- `ErrInvalidConfig`, wrapped by the Connect errors for a configuration
+  that can never connect (an invalid will topic or will Response Topic).
+  The will-topic
+  error texts now include it (`mqtt/tcp: mqtt: invalid configuration: will
+  topic: …`).
+- `Breaker.Reset`, which closes the circuit and retires the outcome of
+  publishes admitted before it.
 - Warnings `mqtt.tcp.plaintext_credentials` (a password on a `tcp://`
   connection) and `mqtt.tcp.tls_verification_disabled`
   (`InsecureSkipVerify` without a verify callback), once per connection
   attempt, without the password.
 
 ### Changed
+
+- A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
+  Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
+  returns `ErrAckTimeout`. When no permit came back during the whole wait,
+  the client closes the connection (MQTT 5.0: DISCONNECT 0x80) and logs
+  `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a fresh
+  quota.
+- `Breaker` no longer counts `ErrNotConnected`: a publish refused while
+  the link is down neither opens the circuit nor fails a probe, so the
+  first publishes after a reconnect are not refused with
+  `ErrCircuitOpen`. Of the broker's reason codes only 0x80 Unspecified
+  error, 0x83 Implementation specific error and 0x97 Quota exceeded count;
+  any other (0x87 Not authorized, 0x90 Topic Name invalid, ...) is
+  neutral. `ErrAckTimeout` and `ErrConnectionLost` count as before.
+- `Publish`, `Subscribe` and `Unsubscribe` return the ctx's error and put
+  nothing on the wire when the ctx is already done.
+- `Unsubscribe` removes the local registration also when it fails (it
+  still returns the error: `ErrNotConnected`, `ErrConnectionLost`,
+  `ErrAckTimeout`, the ctx's error, a write error, ...), so the filter is
+  not subscribed again on the next reconnect; only a broker rejection
+  (`*ReasonError`) keeps it, and a ctx that is already done changes
+  nothing.
+- A zero or negative `AckTimeout` or `DialTimeout` selects the default
+  (before, a negative value was used as is).
+- `Subscribe` refuses locally, with an error wrapping
+  `protocol.ErrProtocolViolation`, a wildcard filter, a `$share/` filter or
+  a Subscription Identifier the broker advertised as unavailable; the
+  reconnect's resubscribe skips such a subscription
+  (`mqtt.tcp.resubscribe_unsupported`) instead of sending a SUBSCRIBE the
+  broker answers with a DISCONNECT (§3.2.2.3.11-13).
+- A failed re-`Subscribe` of a registered filter with a new Subscription
+  Identifier restores the previous identifier with the previous handler.
+- The first connect of a `TCPClient` always sends Clean Start 1, also with
+  `CleanStart: false`: the client holds no session state yet, and
+  [MQTT-3.2.2-4] forbids accepting a resumed one. Later reconnects of the
+  same `TCPClient` ask to resume as before; a process restart therefore
+  does not resume the broker's session. On MQTT 5.0 with
+  `SessionExpirySeconds: 0` every connect starts clean (the session ends
+  with the connection anyway).
+- A resumable connect of a client configured with an empty `ClientID`
+  reuses the broker's Assigned Client Identifier of the last connection;
+  with none (always on MQTT 3.1.1) every connect starts clean, as
+  [MQTT-3.1.3-7] requires on 3.1.1. `protocol.ConnectPacket.Encode`
+  refuses a 3.1.1 CONNECT with an empty ClientID and Clean Session 0.
+- Session replay drops a stored PUBLISH the resumed session cannot carry
+  (above the broker's Maximum Packet Size or Maximum QoS, or retained when
+  Retain Available is 0) with its packet identifier and send permit, and
+  logs `mqtt.tcp.replay_dropped`; before, it was resent into a broker
+  DISCONNECT or kept unsent for good.
+- A PUBACK for a QoS 2 PUBLISH or a PUBREC for a QoS 1 PUBLISH ends the
+  connection as a Protocol Error (DISCONNECT 0x82 on MQTT 5.0,
+  `mqtt.tcp.ack_qos_mismatch`); before, a PUBACK completed a QoS 2
+  `Publish` as delivered.
+- A CONNACK Maximum Packet Size below 6 bytes is refused like 0: the
+  client could not send its own acknowledgements within it.
+- `KeepAlive` above 65535 s is clamped to 65535 s, the most the CONNECT
+  carries, for the ping schedule too.
+- `ConnectWithRetry` gives up at once on an error retrying cannot heal
+  (`ErrLifecycleStarted`, `ErrLifecycleStopped`, `ErrBadBrokerURL`,
+  `ErrInvalidConfig`), and with `ErrLifecycleStopped` when the
+  `Lifecycle` it drives was stopped while it waited between attempts;
+  before, it retried them until its ctx ended and could start a lifecycle
+  after `Stop` had returned.
+- `Disconnect` returns an error wrapping `ctx.Err()` when its ctx ends
+  before the connection's goroutines have exited (before, nil), and waits
+  for them without holding the lock `Connect` takes, so a `Disconnect`
+  called from a handler no longer blocks every later `Connect`.
+  `Lifecycle.Stop` returns that error.
+- `protocol`: the PUBLISH, SUBSCRIBE, UNSUBSCRIBE and CONNECT (will)
+  encoders apply the topic rules and return `ErrProtocolViolation` for a
+  wildcard or empty topic name (an empty one is allowed on MQTT 5.0 with a
+  Topic Alias), a wildcard Response Topic, or a filter with `#` before its
+  last level; length, UTF-8 and U+0000 errors keep their sentinels.
+  `SubscribePacket.Encode` refuses No Local on a `$share/` filter on MQTT
+  5.0 ([MQTT-3.8.3-4]). The root package checked all of these already.
+- `protocol.MatchTopic` matches nothing for a filter with `#` before its
+  last level (before, everything below that level).
+- `protocol.ReadFrame` returns `io.ErrUnexpectedEOF` for a stream that ends
+  inside a frame, also before the body; `io.EOF` only for one that ends
+  between frames.
+- `NewClientTLSConfigWithCA`: a CERTIFICATE block that does not parse now
+  wraps `ErrInvalidCAFile` too.
+- MQTT 3.1.1: a packet of type 15 (reserved there) is logged as
+  `mqtt.tcp.reserved_packet_type` (before, `mqtt.tcp.unexpected_auth`); the
+  connection ends as before.
+- A QoS 1/2 `Publish` registers for its acknowledgement before it stores
+  the message, so an acknowledgement that arrives early resolves it.
 
 - MQTT 3.1.1: a PUBLISH larger than the inbound limit
   (`MaximumPacketSize`, 1 MiB when zero) is read past and acknowledged

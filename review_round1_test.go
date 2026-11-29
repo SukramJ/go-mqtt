@@ -160,8 +160,8 @@ func TestPublishHoldsQuotaPermitOnAckTimeout(t *testing.T) {
 	b.DropNextPuback(1) // A's PUBACK never arrives -> A ack-times-out, stays in flight.
 	ctxA, cancelA := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelA()
-	if err := c.Publish(ctxA, "hold/a", []byte("a"), QoS1, false); !errors.Is(err, errAckTimeout) {
-		t.Fatalf("Publish A err = %v, want errAckTimeout", err)
+	if err := c.Publish(ctxA, "hold/a", []byte("a"), QoS1, false); !errors.Is(err, ErrAckTimeout) {
+		t.Fatalf("Publish A err = %v, want ErrAckTimeout", err)
 	}
 
 	// The permit must still be held by the in-flight A: quota is empty.
@@ -170,8 +170,9 @@ func TestPublishHoldsQuotaPermitOnAckTimeout(t *testing.T) {
 	}
 
 	// A second Publish cannot acquire a permit: it blocks and its own ctx
-	// fires. Crucially the broker must never observe B.
-	ctxB, cancelB := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// fires (shorter than AckTimeout, which also bounds the permit wait).
+	// Crucially the broker must never observe B.
+	ctxB, cancelB := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelB()
 	if err := c.Publish(ctxB, "hold/b", []byte("b"), QoS1, false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Publish B err = %v, want context.DeadlineExceeded (blocked on the saturated quota)", err)
@@ -218,6 +219,7 @@ func TestApplySessionSeedsQuotaMinusInflight(t *testing.T) {
 
 	// Resumed session: 2 outbound in flight -> quota = 2 - 2 = 0.
 	resumed := newClient(false)
+	resumed.established = true
 	seedInflight(resumed)
 	resumed.applySession(result)
 	if got := quotaAvail(resumed.quota); got != 0 {

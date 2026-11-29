@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"slices"
 	"sync"
 	"time"
 )
@@ -47,7 +48,9 @@ type LifecycleConfig struct {
 	// effective wait is drawn from [d-Jitter, d+Jitter) and then clamped to
 	// a floor of d/2, so a Jitter at or above the nominal delay cannot
 	// collapse it into an immediate retry (which would defeat the
-	// exponential growth entirely). Zero or negative disables jitter.
+	// exponential growth entirely). Zero or negative disables jitter —
+	// unlike the other durations, whose zero selects a default; start from
+	// [DefaultLifecycle] to get its jitter.
 	Jitter time.Duration
 	// FlapWindow is the minimum uptime an established connection must
 	// have reached for a detected connection loss to trigger an
@@ -64,6 +67,13 @@ type LifecycleConfig struct {
 	// platforms with a coarse monotonic clock.
 	FlapWindow time.Duration
 	Logger     *slog.Logger
+	// OnConnectError, when set, is called with the error of every failed
+	// reconnect attempt of the loop (not with [ErrAlreadyConnected], and
+	// not for the first connect, whose error [Lifecycle.Start] returns) —
+	// a broker that keeps refusing the credentials, for one. It runs on
+	// the reconnect loop's goroutine under [Lifecycle.OnConnect]'s
+	// contract.
+	OnConnectError func(error)
 }
 
 // DefaultLifecycle returns the MVP default timings: 1s → 30s
@@ -84,11 +94,13 @@ type Lifecycle struct {
 	cfg       LifecycleConfig
 	connector Connector
 
-	mu        sync.Mutex
-	started   bool
-	cancel    context.CancelFunc
-	onConnect []func(context.Context)
-	loopDone  chan struct{}
+	mu           sync.Mutex
+	started      bool
+	stops        uint64 // number of Stop calls, see stopCount
+	cancel       context.CancelFunc
+	onConnect    []func(context.Context)
+	onDisconnect []func(context.Context)
+	loopDone     chan struct{}
 }
 
 // NewLifecycle constructs a lifecycle around connector.
@@ -148,6 +160,18 @@ func (l *Lifecycle) OnConnect(fn func(context.Context)) {
 	l.mu.Unlock()
 }
 
+// OnDisconnect registers a callback fired when the reconnect loop sees an
+// established connection drop (a [ConnectionNotifier] connector only;
+// [TCPClient] is one), before it reconnects. It is not fired by
+// [Lifecycle.Stop]. The contract is [Lifecycle.OnConnect]'s: synchronous,
+// in registration order, on the reconnect loop's goroutine, with the
+// loop's run context; no panic recovery, keep it short, never call Stop.
+func (l *Lifecycle) OnDisconnect(fn func(context.Context)) {
+	l.mu.Lock()
+	l.onDisconnect = append(l.onDisconnect, fn)
+	l.mu.Unlock()
+}
+
 // Start boots the reconnect loop and returns once the first connect
 // has succeeded (or ctx was cancelled). Subsequent drops reconnect
 // in the background.
@@ -159,7 +183,23 @@ func (l *Lifecycle) OnConnect(fn func(context.Context)) {
 // typically the application's run context — never a short-lived
 // timeout context, or the loop silently dies with it.
 func (l *Lifecycle) Start(ctx context.Context) error {
+	return l.start(ctx, nil)
+}
+
+// startSince is Start for [ConnectWithRetry]: it refuses with
+// [ErrLifecycleStopped] when Stop ran since the caller read stops, checked
+// under the same lock that marks the lifecycle started, so a Stop cannot
+// slip in between the check and the start.
+func (l *Lifecycle) startSince(ctx context.Context, stops uint64) error {
+	return l.start(ctx, &stops)
+}
+
+func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	l.mu.Lock()
+	if stopsSeen != nil && l.stops != *stopsSeen {
+		l.mu.Unlock()
+		return ErrLifecycleStopped
+	}
 	if l.started {
 		l.mu.Unlock()
 		return ErrLifecycleStarted
@@ -227,12 +267,17 @@ func (l *Lifecycle) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop cancels the loop and disconnects the session.
+// Stop cancels the loop and disconnects the session. A [ConnectWithRetry]
+// driving this Lifecycle gives up with [ErrLifecycleStopped] instead of
+// starting it again; a later explicit [Lifecycle.Start] still restarts it.
+// Stop returns the connector's Disconnect error, which for a [TCPClient]
+// reports a ctx that ended before the connection's goroutines exited.
 func (l *Lifecycle) Stop(ctx context.Context) error {
 	l.mu.Lock()
 	cancel := l.cancel
 	done := l.loopDone
 	l.started = false
+	l.stops++
 	l.cancel = nil
 	l.loopDone = nil
 	l.mu.Unlock()
@@ -277,6 +322,7 @@ func (l *Lifecycle) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-lost:
+			l.fireDisconnect(ctx)
 			if l.cfg.FlapWindow > 0 && time.Since(lastSuccess) < l.cfg.FlapWindow {
 				// The link died within FlapWindow of coming up. An
 				// immediate retry with a reset backoff would reconnect a
@@ -325,6 +371,9 @@ func (l *Lifecycle) loop(ctx context.Context) {
 				continue
 			}
 			l.cfg.Logger.Warn("mqtt.reconnect", slog.String("err", err.Error()))
+			if l.cfg.OnConnectError != nil {
+				l.cfg.OnConnectError(err)
+			}
 			backoff *= 2
 			if backoff > l.cfg.MaxBackoff {
 				backoff = l.cfg.MaxBackoff
@@ -333,6 +382,30 @@ func (l *Lifecycle) loop(ctx context.Context) {
 		}
 		lastSuccess = time.Now()
 		backoff = l.cfg.InitialBackoff
+	}
+}
+
+// stopCount reports how often Stop was called; [ConnectWithRetry] compares
+// it across its attempts.
+func (l *Lifecycle) stopCount() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stops
+}
+
+// stopCounter is implemented by [Lifecycle].
+type stopCounter interface {
+	stopCount() uint64
+	startSince(ctx context.Context, stops uint64) error
+}
+
+// fireDisconnect runs the OnDisconnect callbacks.
+func (l *Lifecycle) fireDisconnect(ctx context.Context) {
+	l.mu.Lock()
+	cbs := slices.Clone(l.onDisconnect)
+	l.mu.Unlock()
+	for _, fn := range cbs {
+		fn(ctx)
 	}
 }
 
@@ -396,6 +469,15 @@ type RetryConfig struct {
 	Logger *slog.Logger
 }
 
+// permanentStartError reports whether a Start error cannot heal by
+// retrying: the lifecycle is already running or was stopped, or the
+// configuration is unusable. A broker refusal (a *[ReasonError] in the
+// CONNACK) is not among them; credentials can be fixed on the broker side.
+func permanentStartError(err error) bool {
+	return errors.Is(err, ErrLifecycleStarted) || errors.Is(err, ErrLifecycleStopped) ||
+		errors.Is(err, ErrBadBrokerURL) || errors.Is(err, ErrInvalidConfig)
+}
+
 // ConnectWithRetry calls s.Start until it succeeds, ctx is done, or
 // cfg.MaxAttempts is exhausted, backing off exponentially between attempts.
 //
@@ -426,9 +508,22 @@ func ConnectWithRetry(ctx context.Context, s Starter, cfg RetryConfig) error {
 		maxBackoff = initial
 	}
 
+	sc, _ := s.(stopCounter)
+	var stops uint64
+	if sc != nil {
+		stops = sc.stopCount()
+	}
 	backoff := initial
 	for attempt := 1; ; attempt++ {
-		err := s.Start(ctx)
+		// A Stop while this helper waited between attempts ends it: starting
+		// the lifecycle again would run a reconnect loop behind a Stop that
+		// already returned (permanentStartError below).
+		var err error
+		if sc != nil {
+			err = sc.startSince(ctx, stops)
+		} else {
+			err = s.Start(ctx)
+		}
 		if err == nil {
 			return nil
 		}
@@ -437,6 +532,9 @@ func ConnectWithRetry(ctx context.Context, s Starter, cfg RetryConfig) error {
 		// orderly shutdown look like a broker problem.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
+		}
+		if permanentStartError(err) {
+			return fmt.Errorf("mqtt: connect gave up after %d attempts: %w", attempt, err)
 		}
 		if cfg.MaxAttempts > 0 && attempt >= cfg.MaxAttempts {
 			return fmt.Errorf("mqtt: connect gave up after %d attempts: %w", attempt, err)

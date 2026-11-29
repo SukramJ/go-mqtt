@@ -107,7 +107,9 @@ func matchLevels(filter, topic string) bool {
 	for {
 		fl, filterRest, filterMore := strings.Cut(filter, "/")
 		if fl == "#" {
-			return true
+			// '#' matches the rest only as the last level; anywhere else
+			// the filter is invalid and matches nothing (fail closed).
+			return !filterMore
 		}
 		if topicDone {
 			return false
@@ -221,6 +223,22 @@ func validateFilterLevels(s string) error {
 		if strings.Contains(level, "+") && level != "+" {
 			return fmt.Errorf("%w: '+' must occupy a whole level", ErrProtocolViolation)
 		}
+	}
+	return nil
+}
+
+// encodeTopicRule applies a topic validator in an encoder. The rules an
+// encoder's string writer already enforces with their own sentinels —
+// length ([ErrStringTooLong]), UTF-8 well-formedness and U+0000 — are left
+// to it, so the encoders keep reporting those as before; the validator adds
+// the topic rules on top (no wildcard in a name, wildcard placement in a
+// filter, non-empty, the $share form), as [ErrProtocolViolation].
+func encodeTopicRule(validate func(string) error, s, what string) error {
+	if len(s) > maxTopicLen || !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
+		return nil
+	}
+	if err := validate(s); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
 }

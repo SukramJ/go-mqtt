@@ -5,6 +5,7 @@ package protocol
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"reflect"
 	"strings"
@@ -183,35 +184,67 @@ func FuzzReadFrame(f *testing.F) {
 	f.Add(append(append([]byte{0x00}, varintBytes(16384)...), make([]byte, 3)...)) // smallest 3-byte varint, short/truncated body
 	f.Add(append([]byte{0x00}, varintBytes(2_000_000)...))                         // exceeds the 1 MiB cap below -> ErrFrameTooLarge
 	f.Add([]byte{0x00, 0xFF, 0xFF, 0xFF, 0xFF})                                    // malformed varint: 4 continuation bytes, none terminating
+	// Well-framed but malformed bodies, so the sentinel oracle below runs
+	// on a decoder error from the seed corpus alone.
+	f.Add([]byte{0x30, 0x02, 0x00, 0x05})       // PUBLISH: topic length 5, no topic bytes
+	f.Add([]byte{0x30, 0x03, 0x00, 0x01, 0x00}) // PUBLISH: topic "\x00"
+	f.Add([]byte{0x90, 0x01, 0x00})             // SUBACK: packet identifier truncated
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		frame, err := ReadFrame(bytes.NewReader(data), 1<<20)
 		if err != nil {
+			// A short reader surfaces the reader's own error; everything
+			// else is one of the codec's two decode sentinels.
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
+				!errors.Is(err, ErrFrameTooLarge) && !errors.Is(err, ErrMalformedPacket) {
+				t.Fatalf("ReadFrame(%x) = %v: not io.EOF, io.ErrUnexpectedEOF, ErrFrameTooLarge or ErrMalformedPacket", data, err)
+			}
 			return
 		}
-		_ = frame.ValidateFlags()
+		// The sentinel oracle (errors.go): every decode-side failure wraps
+		// ErrMalformedPacket.
+		malformed := func(what string, err error) {
+			t.Helper()
+			if err != nil && !errors.Is(err, ErrMalformedPacket) {
+				t.Fatalf("%s(%x) = %v: does not wrap ErrMalformedPacket", what, data, err)
+			}
+		}
+		malformed("ValidateFlags", frame.ValidateFlags())
 
 		switch frame.PacketType() {
 		case Connack:
-			_, _ = DecodeConnack(V311, frame.Body)
-			_, _ = DecodeConnack(V50, frame.Body)
+			_, err = DecodeConnack(V311, frame.Body)
+			malformed("DecodeConnack/V311", err)
+			_, err = DecodeConnack(V50, frame.Body)
+			malformed("DecodeConnack/V50", err)
 		case Publish:
-			_, _ = DecodePublish(V311, frame.Header, frame.Body)
-			_, _ = DecodePublish(V50, frame.Header, frame.Body)
+			_, err = DecodePublish(V311, frame.Header, frame.Body)
+			malformed("DecodePublish/V311", err)
+			_, err = DecodePublish(V50, frame.Header, frame.Body)
+			malformed("DecodePublish/V50", err)
 		case Puback, Pubrec, Pubrel, Pubcomp:
-			_, _ = DecodeAck(V311, frame.PacketType(), frame.Body)
-			_, _ = DecodeAck(V50, frame.PacketType(), frame.Body)
+			_, err = DecodeAck(V311, frame.PacketType(), frame.Body)
+			malformed("DecodeAck/V311", err)
+			_, err = DecodeAck(V50, frame.PacketType(), frame.Body)
+			malformed("DecodeAck/V50", err)
 		case Suback:
-			_, _ = DecodeSuback(V311, frame.Body)
-			_, _ = DecodeSuback(V50, frame.Body)
+			_, err = DecodeSuback(V311, frame.Body)
+			malformed("DecodeSuback/V311", err)
+			_, err = DecodeSuback(V50, frame.Body)
+			malformed("DecodeSuback/V50", err)
 		case Unsuback:
-			_, _ = DecodeUnsuback(V311, frame.Body)
-			_, _ = DecodeUnsuback(V50, frame.Body)
+			_, err = DecodeUnsuback(V311, frame.Body)
+			malformed("DecodeUnsuback/V311", err)
+			_, err = DecodeUnsuback(V50, frame.Body)
+			malformed("DecodeUnsuback/V50", err)
 		case Disconnect:
-			_, _ = DecodeDisconnect(V311, frame.Body)
-			_, _ = DecodeDisconnect(V50, frame.Body)
+			_, err = DecodeDisconnect(V311, frame.Body)
+			malformed("DecodeDisconnect/V311", err)
+			_, err = DecodeDisconnect(V50, frame.Body)
+			malformed("DecodeDisconnect/V50", err)
 		case Auth:
-			_, _ = DecodeAuth(frame.Body)
+			_, err = DecodeAuth(frame.Body)
+			malformed("DecodeAuth", err)
 		default:
 			// Connect/Subscribe/Unsubscribe are client-encode-only in this
 			// package (no Decode* exists); Pingreq/Pingresp carry no body;
@@ -316,6 +349,87 @@ func FuzzPublishRoundTrip(f *testing.F) {
 		}
 		if !bytes.Equal(original, buf2.Bytes()) {
 			t.Fatalf("round trip mismatch:\n first  = %x\n second = %x", original, buf2.Bytes())
+		}
+	})
+}
+
+// FuzzPublishDecodeRoundTrip starts from arbitrary bytes instead of a
+// struct: whatever DecodePublish accepts must encode again, and from there
+// the codec must sit at a fixed point (decode -> encode -> decode ->
+// encode reproduces the same bytes and the same packet fields). The first
+// decode is not compared byte for byte with the input: a present-but-empty
+// string or binary property is dropped on re-encode (documented on
+// Properties), and the property order is the encoder's.
+func FuzzPublishDecodeRoundTrip(f *testing.F) {
+	for _, pkt := range []*PublishPacket{
+		{Version: V311, Topic: "a/b", Payload: []byte("x")},
+		{Version: V311, Topic: "a/b", QoS: 2, PacketID: 7, Dup: true, Retain: true},
+		{Version: V50, Topic: "a/b", QoS: 1, PacketID: 1, Payload: []byte("y")},
+		{Version: V50, Topic: "", Properties: &Properties{TopicAlias: new(uint16(3))}},
+		{Version: V50, Topic: "t", Properties: &Properties{
+			ContentType: "text/plain", ResponseTopic: "r", CorrelationData: []byte{1},
+			SubscriptionIdentifiers: []uint32{1, 268435455},
+			UserProperties:          []UserProperty{{Key: "k", Value: "v"}},
+		}},
+	} {
+		raw := seedBytes(f, pkt.Encode)
+		frame, err := ReadFrame(bytes.NewReader(raw), maxVarint)
+		if err != nil {
+			f.Fatalf("seed ReadFrame: %v", err)
+		}
+		// The flag nibble is built from the struct, not taken from the
+		// encoder, so a seed still carries the flags if Encode drops one.
+		header := byte(Publish)<<4 | pkt.QoS<<1
+		if pkt.Dup {
+			header |= 0x08
+		}
+		if pkt.Retain {
+			header |= 0x01
+		}
+		f.Add(pkt.Version == V50, header, frame.Body)
+	}
+
+	f.Fuzz(func(t *testing.T, v5 bool, header byte, body []byte) {
+		version := V311
+		if v5 {
+			version = V50
+		}
+		header = byte(Publish)<<4 | header&0x0F
+		p1, err := DecodePublish(version, header, body)
+		if err != nil {
+			return
+		}
+		// The decoder takes a Response Topic as the string it is; the
+		// encoder also applies the topic-name rules to it
+		// ([MQTT-3.3.2-14], MQ-P1-wire-04). Rejecting it inbound would let
+		// one publisher end every subscriber's connection, so the two stay
+		// apart and such a packet has no round trip.
+		if p1.Properties != nil && p1.Properties.ResponseTopic != "" && ValidateTopicName(p1.Properties.ResponseTopic) != nil {
+			return
+		}
+		var enc1 bytes.Buffer
+		if err := p1.Encode(&enc1); err != nil {
+			t.Fatalf("decoded PUBLISH does not encode: %v (body %x, header %#02x)", err, body, header)
+		}
+		first := append([]byte(nil), enc1.Bytes()...)
+		frame, err := ReadFrame(&enc1, maxVarint)
+		if err != nil {
+			t.Fatalf("ReadFrame of re-encoded PUBLISH: %v", err)
+		}
+		p2, err := DecodePublish(version, frame.Header, frame.Body)
+		if err != nil {
+			t.Fatalf("re-encoded PUBLISH does not decode: %v (bytes %x)", err, first)
+		}
+		if p1.Topic != p2.Topic || p1.QoS != p2.QoS || p1.Retain != p2.Retain ||
+			p1.Dup != p2.Dup || p1.PacketID != p2.PacketID || !bytes.Equal(p1.Payload, p2.Payload) {
+			t.Fatalf("packet fields changed across encode/decode:\n first  = %+v\n second = %+v", p1, p2)
+		}
+		var enc2 bytes.Buffer
+		if err := p2.Encode(&enc2); err != nil {
+			t.Fatalf("second encode: %v", err)
+		}
+		if !bytes.Equal(first, enc2.Bytes()) {
+			t.Fatalf("no fixed point after one generation:\n first  = %x\n second = %x", first, enc2.Bytes())
 		}
 	})
 }
@@ -450,6 +564,12 @@ func FuzzTopicMatch(f *testing.F) {
 			if result {
 				t.Fatalf("MatchTopic(%q, %q) = true, want false ($ first level vs wildcard-first filter)", filter, topic)
 			}
+		}
+
+		// The independent reference (spec_guards_test.go), built without
+		// splitShared or either matcher's structure.
+		if want, decided := topicRegexpOracle(filter, topic); decided && want != result {
+			t.Fatalf("MatchTopic(%q, %q) = %v, regexp oracle %v", filter, topic, result, want)
 		}
 	})
 }

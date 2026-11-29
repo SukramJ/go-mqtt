@@ -148,6 +148,10 @@ func TestNewClientTLSConfigWithCABadFiles(t *testing.T) {
 			if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %q, want it to contain %q", err, tc.want)
 			}
+			// MQ-P1-err-61: every unusable-content case wraps the sentinel.
+			if !tc.missing && !errors.Is(err, ErrInvalidCAFile) {
+				t.Errorf("err = %v, want it to wrap ErrInvalidCAFile", err)
+			}
 		})
 	}
 }

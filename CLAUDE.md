@@ -63,7 +63,7 @@ session.go               SessionStore interface + memStore, idAllocator (packet-
 lifecycle.go             Lifecycle + ConnectionNotifier — reconnect loop, event-driven via a Connector's ConnectionLost(), exponential backoff + jitter; Starter/RetryConfig/ConnectWithRetry
 tls_config.go            NewClientTLSConfig / NewClientTLSConfigWithCA — safe tls.Config construction (mandatory ServerName, optional PEM CA bundle)
 breaker.go               Breaker: circuit-breaking Publisher decorator (epoch-guarded state machine, ErrCircuitOpen fail-fast)
-test_mock_broker.go      in-package (non-_test.go) scripted multi-connection mock broker (v3.1.1 + v5), fault injection knobs
+mock_broker_test.go      in-package (_test.go) scripted multi-connection mock broker (v3.1.1 + v5), fault injection knobs
 protocol/                package protocol: dual-version (v3.1.1 + v5) MQTT wire codec
 protocol/doc.go          package-level doc comment; precise feature coverage + deliberate omissions
 protocol/version.go      Version (V311/V50) type
@@ -118,7 +118,8 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
   shared nil-able field for a reconnect to race against (see the lock
   ordering comment on `TCPClient` before touching any of `connMu` /
   `quota.mu` / `ids.mu` / `store.mu` / `waitersMu` / `link.sendMu`;
-  `connMu` is outermost and serialises Connect/Disconnect end-to-end).
+  `connMu` is outermost and serialises Connect and Disconnect's teardown;
+  Disconnect waits for the loops after releasing it).
   `writeFrame` encodes a whole packet into `link.buf` under `sendMu`
   before a single `Write`+`Flush` bounded by an `AckTimeout` write
   deadline, so a partial encode can never leave a truncated frame on
@@ -140,13 +141,17 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     break — not implemented in v1.0). `idAllocator` is a 65536-bit
     bitmap (`Acquire`/`Release`/`Reset`) shared by PUBLISH/SUBSCRIBE/
     UNSUBSCRIBE packet identifiers. On a broker-resumed session
-    (`CONNACK Session Present=1`, not `CleanStart`, non-zero Session
-    Expiry) stored state replays in `Seq` order before new traffic;
+    (`CONNACK Session Present=1` on a connect that asked to resume: not
+    `CleanStart`, not the client's first connect, non-zero Session
+    Expiry, a ClientID to resume under) stored state replays in `Seq`
+    order before new traffic, minus what the new CONNACK forbids;
     otherwise `applySession` resets the store, identifiers and quota.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
-    (v3.1.1). `acquire` is ctx-cancellable; `fail()` unblocks every
+    (v3.1.1). A Publish waits for a permit at most `AckTimeout`
+    (`acquireWithin`); a wait in which no permit came back closes the
+    connection. `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight
     for replay.
@@ -273,8 +278,8 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   PUBLISH/property round-trips and topic matching; seed corpora are
   committed under `protocol/testdata/fuzz/`.
 - **Root package** tests spin up an in-process scripted mock broker:
-  `test_mock_broker.go` (compiled into the package, not `_test.go`, so
-  it's usable from every `_test.go` file without visibility issues) is
+  `mock_broker_test.go` (a `_test.go` file, so neither it nor `testing`
+  is compiled into the library) is
   a multi-connection, dual-version (v3.1.1/v5) mock supporting, among
   other knobs: `RejectNextConnect` (non-zero CONNACK reason),
   `SetSessionPresent`/`SetConnackProperties` (resumption + negotiated

@@ -3,7 +3,13 @@
 
 package mqtt
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"sukramj.dev/go-mqtt/protocol"
+)
 
 // PublishOption attaches an MQTT 5.0 PUBLISH property to a single
 // [Publisher.Publish] call. Options have no effect on an MQTT 3.1.1 link
@@ -202,6 +208,35 @@ type ConnectResult struct {
 	// UserProperties holds any MQTT 5.0 User Property pairs (0x26) the
 	// broker returned in the CONNACK.
 	UserProperties []UserProperty
+	// WildcardSubAvailable reports whether the broker accepts topic
+	// filters with wildcards (MQTT 5.0 property 0x28); defaults to true.
+	WildcardSubAvailable bool
+	// SubscriptionIDAvailable reports whether the broker accepts
+	// Subscription Identifiers (MQTT 5.0 property 0x29); defaults to true.
+	SubscriptionIDAvailable bool
+	// SharedSubAvailable reports whether the broker accepts shared
+	// subscriptions, $share/... filters (MQTT 5.0 property 0x2A); defaults
+	// to true.
+	SharedSubAvailable bool
+}
+
+// subscribeUnsupported reports why the broker of res cannot take a
+// subscription to filter (with a Subscription Identifier when subID is
+// set), or nil when it can. A SUBSCRIBE that uses a feature the broker
+// advertised as unavailable is a Protocol Error the broker answers with a
+// DISCONNECT (0x9E, 0xA1, 0xA2; §3.2.2.3.11-13), which would take every
+// other subscription and in-flight exchange down with it.
+func subscribeUnsupported(res ConnectResult, filter string, subID uint32) error {
+	switch {
+	case !res.SharedSubAvailable && strings.HasPrefix(filter, "$share/"):
+		return fmt.Errorf("%w: broker does not support shared subscriptions", protocol.ErrProtocolViolation)
+	case !res.WildcardSubAvailable && strings.ContainsAny(filter, "+#"):
+		return fmt.Errorf("%w: broker does not support wildcard subscriptions", protocol.ErrProtocolViolation)
+	case !res.SubscriptionIDAvailable && subID != 0:
+		return fmt.Errorf("%w: broker does not support subscription identifiers", protocol.ErrProtocolViolation)
+	default:
+		return nil
+	}
 }
 
 // Will is the client's Last Will and Testament: the message the broker
