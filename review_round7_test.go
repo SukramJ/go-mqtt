@@ -301,18 +301,28 @@ func TestPublishCtxDeadlineBoundsTheWrite(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	big := bytes.Repeat([]byte{'x'}, 8<<20)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	err := c.Publish(ctx, "big", big, QoS0, false)
-	// The encode of 8 MB (slow under -race) precedes the write; the bound
-	// is well below AckTimeout, not the ctx itself.
-	if d := time.Since(start); d > 2500*time.Millisecond {
-		t.Fatalf("QoS 0 Publish with a 200ms ctx took %v (err %v, AckTimeout 5s); want the ctx deadline to bound the write",
-			d.Round(time.Millisecond), err)
+	// Socket buffers differ per OS (a Windows loopback absorbs 8 MB at
+	// once), so publish until a write blocks; that one must be cut by the
+	// ctx deadline.
+	var err error
+	for range 16 {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		start := time.Now()
+		err = c.Publish(ctx, "big", big, QoS0, false)
+		d := time.Since(start)
+		cancel()
+		// The encode of 8 MB (slow under -race) precedes the write; the
+		// bound is well below AckTimeout, not the ctx itself.
+		if d > 2500*time.Millisecond {
+			t.Fatalf("QoS 0 Publish with a 200ms ctx took %v (err %v, AckTimeout 5s); want the ctx deadline to bound the write",
+				d.Round(time.Millisecond), err)
+		}
+		if err != nil {
+			break
+		}
 	}
 	if err == nil {
-		t.Fatal("a cut write reported success")
+		t.Fatal("128 MB written to a broker that never reads, no write was cut")
 	}
 	if !lcPoll(time.Second, func() bool { return !c.IsConnected() }) {
 		t.Fatalf("a cut write (err %v) left the link up; the stream may hold a truncated frame", err)
@@ -343,6 +353,18 @@ func TestConnectHonoursCtxDuringReplay(t *testing.T) {
 	if c.inflightPermits() != 1 {
 		t.Fatal("the PUBLISH was not kept for replay")
 	}
+	// More stored state than any OS's loopback buffers absorb (a Windows
+	// loopback takes 8 MB at once), so the replay's writes block.
+	for range 7 {
+		id, _, err := c.ids.Acquire()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub := &protocol.PublishPacket{Version: protocol.V50, Topic: "big", QoS: 1, PacketID: id, Payload: big}
+		if err := c.store.Save(StoredMessage{ID: id, Kind: StoredPublish, Publish: pub}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_ = conn.Close()
 	select {
 	case <-c.ConnectionLost():
@@ -367,8 +389,8 @@ func TestConnectHonoursCtxDuringReplay(t *testing.T) {
 	if err == nil || c.IsConnected() {
 		t.Fatalf("Connect err = %v, connected %v: a session whose replay was cut must not be established", err, c.IsConnected())
 	}
-	if c.inflightPermits() != 1 {
-		t.Fatal("the stored PUBLISH did not survive the cut replay")
+	if c.inflightPermits() != 8 {
+		t.Fatal("the stored PUBLISHes did not survive the cut replay")
 	}
 }
 
