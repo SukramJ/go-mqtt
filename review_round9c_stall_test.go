@@ -51,7 +51,7 @@ func TestSlowInboundFrameIsNotAStall(t *testing.T) {
 				if err != nil {
 					return
 				}
-				switch f.PacketType() {
+				switch f.PacketType() { //nolint:exhaustive // the mock answers only what the scenario needs
 				case protocol.Publish:
 					p, err := protocol.DecodePublish(protocol.V50, f.Header, f.Body)
 					if err == nil && p.QoS == 1 {
@@ -138,7 +138,7 @@ func TestSlowInboundFrameDoesNotLoopReconnects(t *testing.T) {
 						if err != nil {
 							return
 						}
-						switch f.PacketType() {
+						switch f.PacketType() { //nolint:exhaustive // the mock answers only what the scenario needs
 						case protocol.Publish:
 							p, err := protocol.DecodePublish(protocol.V50, f.Header, f.Body)
 							if err == nil && p.QoS == 1 {
@@ -238,7 +238,7 @@ func TestSmallFrameThenSlowFrameIsNotAStall(t *testing.T) {
 				if err != nil {
 					return
 				}
-				switch f.PacketType() {
+				switch f.PacketType() { //nolint:exhaustive // the mock answers only what the scenario needs
 				case protocol.Publish:
 					p, err := protocol.DecodePublish(protocol.V50, f.Header, f.Body)
 					if err == nil && p.QoS == 1 {
