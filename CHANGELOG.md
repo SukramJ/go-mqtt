@@ -143,7 +143,9 @@ under "Changed" give the new behaviour.
   quota. This is judged on the quota, not on one wait, so it also happens
   for callers whose context deadline is shorter than `AckTimeout`. A wait
   during which the client's own read loop was held up (a slow handler, a
-  large packet still arriving) only returns `ErrAckTimeout`.
+  large packet still arriving) only returns `ErrAckTimeout`, and so does a
+  wait against a broker that keeps a packet half-sent or never lets the
+  read buffer run empty.
 - A connect while an earlier connection's read loop is still inside a
   message handler logs `mqtt.tcp.previous_loops_running`; such a handler
   can overlap the new connection's deliveries (documented on
@@ -371,7 +373,10 @@ under "Changed" give the new behaviour.
   started state of the new one, and when its connect succeeded, it started
   a second reconnect loop and returned nil although `Stop` had run. With
   no newer `Start` live, the earlier `Start` still disconnects the session
-  it connected.
+  it connected. With a `Connector` other than `TCPClient`, an earlier
+  `Start` that stood back for a newer one whose connect then fails leaves
+  its session connected without a reconnect loop; `TCPClient` serialises
+  `Connect` and `Disconnect`, so there it cannot happen.
 
 ## [1.8.0] - 2026-11-26
 

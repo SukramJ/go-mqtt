@@ -277,14 +277,20 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 			// (MQ-P4-sess-204). It runs on a stopping link too: the
 			// generation check above, not the link, says whose permit it is
 			// (a Publish that acquired after a reconnect's reseed holds the
-			// new session's permit).
-			l.settleMu.Lock()
+			// new session's permit). The guard is that of the link whose
+			// session owns quotaGen: after a reconnect it is the new link's
+			// read loop that acts on this identifier (MQ-P4-sess-302).
+			g := l
+			if cur := c.link.Load(); cur != nil && cur.quotaGen == quotaGen {
+				g = cur
+			}
+			g.settleMu.Lock()
 			if c.quota.generation() == quotaGen && c.storeContains(id, StoredPublish) {
 				_ = c.store.Delete(id, StoredPublish)
 				c.ids.ReleaseAt(id, idGen)
 				c.quota.releaseAt(quotaGen)
 			}
-			l.settleMu.Unlock()
+			g.settleMu.Unlock()
 		}
 		// Otherwise a teardown + reconnect completed while this goroutine
 		// was parked in the failing write: applySession has re-accounted the

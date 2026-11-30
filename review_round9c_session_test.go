@@ -236,3 +236,35 @@ func TestPubrecDuringFailedWriteCleanupLeavesNoPhantomPubrel(t *testing.T) {
 			"whose identifier and permit were already freed")
 	}
 }
+
+// TestFailedWriteCleanupTakesTheOwningLinksGuard (MQ-P4-sess-302): a
+// Publish on a link torn down after its permit came from the reconnect's
+// reseed cleans up under the guard of the link that owns that session, so it
+// waits for that link's read loop.
+func TestFailedWriteCleanupTakesTheOwningLinksGuard(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9c-302"))
+	mustConnect(t, c)
+	old := c.link.Load()
+	c.teardownLink(old, false)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	cur := c.link.Load()
+	cur.settleMu.Lock() // the new link's read loop inside underLink (handlePubrec)
+	done := make(chan error, 1)
+	go func() {
+		pkt := &protocol.PublishPacket{Version: protocol.V50, Topic: "t", QoS: 2}
+		done <- c.publishAcked(context.Background(), old, pkt)
+	}()
+	select {
+	case err := <-done:
+		cur.settleMu.Unlock()
+		t.Fatalf("MQ-P4-sess-302: the failed-write cleanup (err %v) ran while the owning link's guard was held; "+
+			"want it serialised with that guard", err)
+	case <-time.After(300 * time.Millisecond):
+		cur.settleMu.Unlock()
+	}
+	if err := <-done; !errors.Is(err, ErrConnectionLost) {
+		t.Fatalf("publish on the torn-down link: %v, want ErrConnectionLost", err)
+	}
+}

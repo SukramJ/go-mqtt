@@ -127,8 +127,10 @@ type TCPConfig struct {
 	// permit wait that ends (on AckTimeout or on its ctx) closes the
 	// connection so the reconnect starts with a fresh quota
 	// (mqtt.tcp.send_quota_stalled).
-	// A broker that sends nothing in that time, or that acknowledges some
-	// messages and withholds others, is not judged this way: the withheld
+	// A broker that sends nothing in that time, that keeps a packet
+	// half-sent, that never lets the read buffer run empty, or that
+	// acknowledges some messages and withholds others, is not judged this
+	// way (MQ-P4-bound-301, decision 53): the withheld
 	// messages keep their permits until the connection ends, and Publish
 	// returns ErrAckTimeout.
 	AckTimeout time.Duration
