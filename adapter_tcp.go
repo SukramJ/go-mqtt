@@ -432,7 +432,8 @@ type link struct {
 // settleMu, then waitersMu, then quota.mu, and the socket is closed last.
 // The publish path takes quota.mu, ids.mu, waitersMu, store.mu and sendMu
 // in that order, each released before the next. subsMu is released before
-// handlers run; liveMu is taken under connMu or alone.
+// handlers run, and taken under waitersMu only by a successful SUBACK's
+// confirmation (waiter.onSuccess); liveMu is taken under connMu or alone.
 type TCPClient struct {
 	cfg     TCPConfig
 	logger  *slog.Logger
@@ -1514,6 +1515,13 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 	w, ok := c.waiters[id]
 	if ok && w.want == got {
 		delete(c.waiters, id)
+		if !w.abandoned && w.onSuccess != nil && res.err == nil && !res.code.IsError() {
+			// Before the waiter leaves the table, under waitersMu: a
+			// teardown fails the waiters under the same lock, so a reconnect
+			// sees either the waiter failed or its hook run, never the gap
+			// between (MQ-P4-sess-202). Lock order waitersMu → subsMu.
+			w.onSuccess()
+		}
 	}
 	c.waitersMu.Unlock()
 	if !ok {
@@ -1532,9 +1540,6 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 			slog.Uint64("packet_id", uint64(id)),
 			slog.String("got", got.String()), slog.String("want", w.want.String()))
 		return true
-	}
-	if w.onSuccess != nil && res.err == nil && !res.code.IsError() {
-		w.onSuccess()
 	}
 	select {
 	case w.ch <- res:

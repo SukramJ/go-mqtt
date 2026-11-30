@@ -667,14 +667,23 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 		// queue and its PUBREL is permit-less (MQ-P4-sess-102). The rewrite
 		// runs under the link guard, so a teardown cannot let it land in the
 		// next session's store (MQ-P2-sess-167).
+		rewritten := false
 		if !c.underLink(l, func() {
+			// Re-checked under the guard: a Publish whose write failed
+			// before the PUBLISH reached the broker may have dropped the
+			// entry and freed its identifier and permit since the check
+			// above (MQ-P4-sess-204).
+			if !c.storeContains(id, StoredPublish) {
+				return
+			}
 			if l.unqueueReplay(id, StoredPublish) {
 				c.quota.unqueue(l.quotaGen)
 				l.permitless[id] = struct{}{}
 			}
 			_ = c.store.Save(StoredMessage{ID: id, Kind: StoredPubrel})
 			_ = c.store.Delete(id, StoredPublish)
-		}) {
+			rewritten = true
+		}) || !rewritten {
 			return
 		}
 		c.sendAck(l, protocol.Pubrel, id)

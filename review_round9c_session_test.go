@@ -7,6 +7,7 @@ package mqtt
 // (MQ-P4-sess-101, -sess-102, MQ-P2-sess-167); helpers carry r9c.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -173,5 +174,65 @@ func TestUnderLinkSkipsAStoppedLink(t *testing.T) {
 	ran = false
 	if c.underLink(l, func() { ran = true }) || ran {
 		t.Fatal("MQ-P4-sess-103: an update ran for a link that is stopping")
+	}
+}
+
+// r9cDeleteGateStore holds the first Delete of a StoredPublish until gate
+// closes, after signalling entered.
+type r9cDeleteGateStore struct {
+	SessionStore
+	entered chan struct{}
+	gate    chan struct{}
+	once    sync.Once
+}
+
+func (g *r9cDeleteGateStore) Delete(id uint16, kind StoredKind) error {
+	if kind == StoredPublish {
+		g.once.Do(func() {
+			close(g.entered)
+			<-g.gate
+		})
+	}
+	return g.SessionStore.Delete(id, kind)
+}
+
+// TestPubrecDuringFailedWriteCleanupLeavesNoPhantomPubrel (MQ-P4-sess-204):
+// a success PUBREC for a PUBLISH whose write failed before it reached the
+// broker (above the Maximum Packet Size) does not leave a StoredPubrel
+// behind once the Publish has dropped the entry and freed its identifier.
+func TestPubrecDuringFailedWriteCleanupLeavesNoPhantomPubrel(t *testing.T) {
+	b := newMockBroker(t)
+	limit := uint32(64)
+	b.SetConnackProperties(&protocol.Properties{MaximumPacketSize: &limit})
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9c-204"))
+	gs := &r9cDeleteGateStore{SessionStore: c.store, entered: make(chan struct{}), gate: make(chan struct{})}
+	c.store = gs
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+
+	done := make(chan error, 1)
+	b.DropNextPubcomp(1) // a phantom PUBREL must stay visible, not be completed away
+	go func() { done <- c.Publish(context.Background(), "s/q2", make([]byte, 128), QoS2, false) }()
+	select {
+	case <-gs.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the oversized Publish never reached its cleanup")
+	}
+	var raw bytes.Buffer
+	if err := (&protocol.AckPacket{Version: protocol.V50, Type: protocol.Pubrec, PacketID: 1}).Encode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.InjectRawFrame(raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // the read loop reaches the PUBREC (it waits on the guard)
+	close(gs.gate)
+	if err := <-done; !errors.Is(err, ErrPacketTooLarge) {
+		t.Fatalf("Publish: %v, want ErrPacketTooLarge", err)
+	}
+	r8iMarker(t, b, c) // the PUBREC has been handled
+	if c.storeContains(1, StoredPubrel) {
+		t.Fatal("MQ-P4-sess-204: a PUBREC for a PUBLISH that never reached the broker left a StoredPubrel " +
+			"whose identifier and permit were already freed")
 	}
 }
