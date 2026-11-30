@@ -271,19 +271,20 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 			// failure mode is bounded and benign: at most one lost permit
 			// per occurrence, never an over-credit past Receive Maximum.
 			//
-			// The cleanup runs under the link guard and re-checks the entry
+			// The cleanup runs under l.settleMu and re-checks the entry
 			// there, so a read loop acting on an acknowledgement for this
 			// identifier (handlePubrec's rewrite) cannot interleave with it
-			// (MQ-P4-sess-204). On a link the failed write tore down it does
-			// not run: the next connect's applySession owns the entry.
-			c.underLink(l, func() {
-				if c.quota.generation() != quotaGen || !c.storeContains(id, StoredPublish) {
-					return
-				}
+			// (MQ-P4-sess-204). It runs on a stopping link too: the
+			// generation check above, not the link, says whose permit it is
+			// (a Publish that acquired after a reconnect's reseed holds the
+			// new session's permit).
+			l.settleMu.Lock()
+			if c.quota.generation() == quotaGen && c.storeContains(id, StoredPublish) {
 				_ = c.store.Delete(id, StoredPublish)
 				c.ids.ReleaseAt(id, idGen)
 				c.quota.releaseAt(quotaGen)
-			})
+			}
+			l.settleMu.Unlock()
 		}
 		// Otherwise a teardown + reconnect completed while this goroutine
 		// was parked in the failing write: applySession has re-accounted the
