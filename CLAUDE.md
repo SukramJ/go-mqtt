@@ -163,8 +163,9 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     (`acquireWithin`); when no permit has been granted or come back for a
     whole `AckTimeout` (the quota's own clock, so a caller with a shorter
     ctx deadline sees it too), a wait that ends closes the connection, but
-    only when the read loop read data since and no handler is running (a blocked read loop is not the broker's
-    fault). `acquire` is ctx-cancellable; `fail()` unblocks every
+    only when the read loop completed a packet since and now waits for the
+    next one with nothing unread (`link.idleSince`; a read loop inside a
+    packet, a handler or an ack write is not the broker's fault). `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight
     for replay; `avail` never grows past the ceiling.

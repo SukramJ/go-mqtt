@@ -121,10 +121,12 @@ type TCPConfig struct {
 	// AckTimeout bounds each Publish/Subscribe/Unsubscribe acknowledgement
 	// wait, and the wait of a QoS 1/2 Publish for a send permit (default
 	// 20s; zero or negative selects the default). When no permit at all has
-	// been granted or has come back for a whole AckTimeout, data from the
-	// broker was read since and no message handler is running, a permit wait
-	// that ends (on AckTimeout or on its ctx) closes the connection so the
-	// reconnect starts with a fresh quota (mqtt.tcp.send_quota_stalled).
+	// been granted or has come back for a whole AckTimeout, the client read
+	// a whole packet from the broker since and has nothing unread (it is not
+	// inside a packet, a message handler or an acknowledgement write), a
+	// permit wait that ends (on AckTimeout or on its ctx) closes the
+	// connection so the reconnect starts with a fresh quota
+	// (mqtt.tcp.send_quota_stalled).
 	// A broker that sends nothing in that time, or that acknowledges some
 	// messages and withholds others, is not judged this way: the withheld
 	// messages keep their permits until the connection ends, and Publish
@@ -383,7 +385,15 @@ type link struct {
 	// handler, zero while none runs (see dispatchOn).
 	handlerSince atomic.Int64
 
-	// read records the bytes read from conn and when (see progressReader).
+	// idleRead is the read byte count plus one at which the read loop
+	// began waiting for a frame with nothing buffered, zero while it is
+	// inside a frame or acting on one; frameAt is the monotonic time (see
+	// [monoNow]) it last completed a frame. The send-quota stall rule reads
+	// both (see [link.idleSince]).
+	idleRead atomic.Uint64
+	frameAt  atomic.Int64
+
+	// read records the bytes read from conn (see progressReader).
 	// Bytes arriving are liveness for the PINGRESP watchdog and the sign
 	// that the read loop is reading for the send-quota stall rule.
 	read *readMeter

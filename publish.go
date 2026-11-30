@@ -169,12 +169,13 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 	if err != nil {
 		// A permit comes back only through the read loop. The broker is
 		// judged to withhold acknowledgements only when the read loop has
-		// read since the quota's last progress (bytes arrived) and is not
-		// inside a handler now; otherwise acknowledgements may sit unread
-		// behind the client's own blocked read loop (a handler, an ack
-		// write queued behind a large outbound write), and closing would
-		// blame the broker for it.
-		stalled := stall.stalled && l.readSince(stall.since) && l.handlerSince.Load() == 0
+		// completed a frame since the quota's last progress (the broker is
+		// sending) and now waits for the next one with nothing unread;
+		// otherwise acknowledgements may sit unread behind the client's own
+		// busy read loop (a handler, an ack write queued behind a large
+		// outbound write, a large frame still arriving), and closing would
+		// blame the broker for it (decision 50).
+		stalled := stall.stalled && l.idleSince(stall.since)
 		if stalled {
 			c.logger.Warn("mqtt.tcp.send_quota_stalled",
 				slog.Duration("ack_timeout", c.cfg.AckTimeout))

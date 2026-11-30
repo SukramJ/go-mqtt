@@ -43,7 +43,14 @@ const (
 func (c *TCPClient) readLoop(l *link) {
 	defer l.wg.Done()
 	for {
+		if l.r.Buffered() == 0 {
+			l.idleRead.Store(l.readProgress() + 1)
+		}
 		frame, err := protocol.ReadFrame(l.r, l.inboundMax)
+		l.idleRead.Store(0)
+		if err == nil {
+			l.frameAt.Store(monoNow())
+		}
 		if err != nil {
 			if !isStopping(l) && c.readFrameError(l, err) {
 				continue
@@ -973,12 +980,9 @@ func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 	h(msg)
 }
 
-// readMeter records what a link's connection has yielded: the bytes read
-// and the monotonic time (see [monoNow]) of the last read that returned
-// any.
+// readMeter records the bytes a link's connection has yielded.
 type readMeter struct {
-	n  atomic.Uint64
-	at atomic.Int64
+	n atomic.Uint64
 }
 
 // progressReader counts the bytes read through it into m.
@@ -991,7 +995,6 @@ func (p progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
 		p.m.n.Add(uint64(n))
-		p.m.at.Store(monoNow())
 	}
 	return n, err
 }
@@ -1013,10 +1016,16 @@ func (l *link) readProgress() uint64 {
 	return l.read.n.Load()
 }
 
-// readSince reports whether the link's connection yielded bytes after the
-// monotonic time since (see [monoNow]).
-func (l *link) readSince(since int64) bool {
-	return l.read.at.Load() > since
+// idleSince reports whether the read loop is waiting for the next frame
+// with nothing buffered and nothing read since it began waiting, after it
+// completed a frame later than the monotonic time since (see [monoNow]):
+// the broker has been sending, and nothing it sent is still unread. Only
+// then can a missing acknowledgement be the broker's doing; a read loop
+// inside a frame, a handler or an acknowledgement write may be holding the
+// acknowledgements back itself (MQ-P4-bound-201).
+func (l *link) idleSince(since int64) bool {
+	idle := l.idleRead.Load()
+	return idle != 0 && l.readProgress()+1 == idle && l.frameAt.Load() > since
 }
 
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at
