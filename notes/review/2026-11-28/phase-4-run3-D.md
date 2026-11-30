@@ -176,3 +176,77 @@ No new high, no new medium.
 | MQ-P4-api-249 | fixed (scheme first, deprecation); side effect → api-303 |
 | MQ-P4-api-242, MQ-P4-api-243 | doc fixes present and correct |
 | MQ-P2-err-105 | holds (mutation M7 red) |
+
+---
+
+## Appendix: held material (published with the phase-4 pull request)
+
+### Phase 4, run 3, unit D — held findings
+
+HEAD `7735c67`. Probe dir:
+`/tmp/claude-1000/-home-markus-Dokumente-GitHub/636e2453-d215-45e0-8bda-6f5a3edfb1c4/scratchpad/p4/run3-D-probe/`
+(`zz_probe_d3_test.go`); the pre-wave comparison is in `.../p4/run3-D-probe-pre/` (archive of `5cd21c2` + the same probe).
+
+## MQ-P4-bound-301 (note, held) — a withholding broker that keeps a packet half-sent is never judged
+
+- **Where:** `pump.go:46-53` (`idleRead` set only at a frame boundary on an empty buffer, cleared after
+  `ReadFrame` returns), `pump.go:1035-1037` (`idleSince`: `readProgress()+1 == idle` is false as soon as
+  a byte of a new frame arrives), `publish.go:180`; watchdog `pump.go:1123-1126` (any byte read since the
+  last tick resets `outstandingPings`); doc `adapter_tcp.go:121-136`, `CHANGELOG.md:135-146`.
+- **Claim:** The bound-201 rule judges a stall only while the read loop sits idle between frames. A broker
+  that withholds the acknowledgements and keeps one inbound frame permanently half-sent — one byte per
+  ping interval is enough, and a frame may be up to `MaximumPacketSize` (1 MiB default) long — is never
+  judged: the loop stays inside `ReadFrame`, the byte clause is false at every verdict. The PINGRESP
+  watchdog does not catch it either: it counts any byte as liveness (pre-existing, by design since
+  bound-105). Before the wave (`readSince` at `5cd21c2`) the same broker was closed by the stall rule,
+  because bytes were read since the last progress. A peer that stops mid-frame (no bytes) is still caught
+  by the watchdog; this is only the dribbling case.
+- **Variant (inferred, safe direction):** on MQTT 3.1.1 an oversized PUBLISH skipped by
+  `skipOversizedPublish` (`pump.go:127`) is a complete packet but does not stamp `frameAt`
+  (`pump.go:51-53` stamps only on `err == nil`), so a withholding 3.1.1 broker that sends only oversized
+  PUBLISHes and no PINGRESP is not judged either.
+- **Measured:** `TestZZD3DribblingWithholderEvadesStall` (RM 1, AckTimeout 300 ms, ping interval 100 ms,
+  PUBACK withheld, an 8 kB PUBLISH dribbled at 1 byte / 30 ms, short-deadline publishes for 3 s):
+  **red at `7735c67`** ("never closed … the stall rule and the watchdog both stay quiet"); **green at
+  `5cd21c2`** (`WARN mqtt.tcp.send_quota_stalled` after ~0.3 s, link closed).
+- **Severity: note.** Only a hostile broker dribbles; it gains nothing it lacks anyway (it can keep any
+  connection useless or close it; Publish still returns `ErrAckTimeout`/the ctx error, nothing hangs,
+  nothing is lost; a reconnect would reach the same broker). A buggy broker that loses acknowledgements
+  still answers PINGREQ with whole frames and is judged. The trade-off is the one decision 50 chose
+  (frames, not bytes, so a slow healthy link is not cut — bound-201's livelock).
+- **Proposed fix (smallest):** accept, and say it: the `AckTimeout` doc (`adapter_tcp.go:130-136`) and
+  the `CHANGELOG.md` line gain "or that keeps a packet half-sent". A behavioural fix (judge a frame that has
+  been arriving for longer than k×AckTimeout) would reopen bound-201 for slow links; not recommended.
+- **Guard:** none for accept; the probe documents the boundary. **Break:** no. **Needs coordinator:** yes
+  (flow-control wording, decision 50).
+
+## MQ-P4-sess-302 (note, held) — the sess-204 cleanup takes the stale link's guard, not the session's
+
+- **Where:** `publish.go:267-287` (cleanup under `l.settleMu`, `l` the link this Publish loaded),
+  `pump.go:671-686` (`handlePubrec`'s rewrite under `underLink` of the link whose read loop runs),
+  `pump.go:634-642`.
+- **Claim:** The comment at `publish.go:273-279` says the cleanup "runs on a stopping link too: … a
+  Publish that acquired after a reconnect's reseed holds the new session's permit" — the MQ-P2-err-105
+  case (`review_round7_errors_test.go:22-46`). In exactly that case the store entry, identifier and permit
+  belong to the new session, whose read loop serialises on the **new** link's `settleMu`. The cleanup
+  locks the **old** link's, so the sess-204 interleaving (check entry → read loop rewrites to PUBREL and
+  deletes → cleanup frees identifier and permit with a `StoredPubrel` left behind) stays open on this
+  path. Same trigger as sess-204: a broker that acknowledges (PUBREC) an identifier it never received
+  inside a few-instruction window, on a Publish whose write hit a link torn down after its permit was
+  granted by the new session's reseed.
+- **Measured:** `TestZZD3CrossLinkCleanupIsNotSerialised`: teardown, reconnect, hold the new link's
+  `settleMu` (the read loop inside `underLink`), call `publishAcked` on the old link → it returns at once
+  (`ErrConnectionLost`, cleanup done) while the new session's guard is held: red. The interleaving itself
+  is inferred (no hook between the two `storeContains` reads).
+- **Severity: note** (as sess-204: needs a hostile broker and a scheduling window; effects — a false
+  "delivered", one permit over the broker's own limit — are ones a hostile broker has anyway).
+- **Proposed fix (smallest):** lock the guard of the link that owns `quotaGen`:
+  `g := l; if cur := c.link.Load(); cur != nil && cur.quotaGen == quotaGen { g = cur }`, then
+  `g.settleMu`; the in-lock re-check stays. Residual: between `applySession` (gen bump,
+  `adapter_tcp.go:771`) and `c.link.Store(l)` (`:821`) the pointer is nil and the cleanup falls back to
+  the old guard; the new read loop starts only after the store (`:832`), so it can overlap only a cleanup
+  already under way — a strictly smaller window. A client-level settle mutex for the store rewrite closes
+  it fully at more cost.
+- **Guard:** the probe, inverted (cleanup must wait for the held guard), with
+  `TestPublishOnATornDownLinkReportsConnectionLost` and `TestPubrecDuringFailedWriteCleanupLeavesNoPhantomPubrel`
+  green. **Break:** no. **Needs coordinator:** yes (session code).

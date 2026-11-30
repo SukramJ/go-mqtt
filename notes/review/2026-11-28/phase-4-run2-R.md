@@ -177,3 +177,37 @@ No high, no medium. No regression of a run-1 fix found.
 | MQ-P4-test-105 (note) | **Done:** `closeSocket` nil branch removed, `readProgress` reads the always-present `readMeter`. |
 | MQ-P4-sess-141 (low, unit C) | Fix sound in shape; residual window → MQ-P4-sess-202 (note). |
 | MQ-P4-bound-180 (held) | Fix present (`stallVerdict` on the quota clock); not re-described here. Its widening of who sees the verdict does not create bound-201, which is red at `0d6a5b9` too. |
+
+---
+
+## Appendix: held material (published with the phase-4 pull request)
+
+### Phase 4, run 2 — unit R — held
+
+## MQ-P4-sess-204 (note) — the PUBREC rewrite does not re-check the stored PUBLISH under the guard
+
+- **Where:** `pump.go:642-686` (`handlePubrec`: `storeContains(id, StoredPublish)` at `:644` outside
+  `l.settleMu`; inside `underLink` at `:663-672` the `Save(StoredPubrel)` / `Delete(StoredPublish)`
+  run unconditionally); `publish.go:221-275` (`publishAcked`: on a write error that does not tear the
+  link down — `*PacketTooLargeError`, `adapter_tcp.go:1309-1312` — the goroutine deletes the
+  `StoredPublish`, frees the identifier and the permit, `publish.go:270-272`, without `settleMu`).
+- **Claim:** A broker that sends a success PUBREC for an identifier the client stored but never
+  sent (the oversized PUBLISH between `Save` at `publish.go:218` and the delete) can, when the
+  publish goroutine's delete lands between the read loop's check and its guarded rewrite, leave a
+  phantom `(id, StoredPubrel)` whose identifier and permit were already released. The client sends
+  a PUBREL; a later Publish may take the same identifier (the store keys by `(id, kind)`, so both
+  entries coexist); the broker's PUBCOMP then settles the phantom, resolves the *new* QoS 1/2
+  Publish's waiter as delivered, frees its identifier while its `StoredPublish` remains, and credits
+  a permit the phantom never held (one over the Receive Maximum).
+- **Reach:** needs a hostile broker that guesses an identifier it never received, and a
+  scheduling window of a few instructions; the outcomes (a false "delivered", one extra permit) are
+  ones a hostile broker already has by acknowledging anything it likes (decision 6), and the
+  over-commit only breaks the broker's own limit. Inferred, not measured. Note.
+- **Proposed fix:** inside the `underLink` closure, `if !c.storeContains(id, StoredPublish) { return }`
+  before the rewrite (and skip the PUBREL then), i.e. re-check under `settleMu`; and take the
+  write-error cleanup in `publishAcked` under the same guard (`c.underLink(l, …)` with the
+  generation check inside), which also narrows the accepted residual race described at
+  `publish.go:258-270`.
+- **Guard:** a gated store holding `Delete(StoredPublish)` of the PacketTooLarge path while an
+  injected PUBREC for that id is read; want no `StoredPubrel` left behind.
+- **Break:** no. **Needs coordinator:** no (session code).
