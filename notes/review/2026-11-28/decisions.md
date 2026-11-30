@@ -170,3 +170,13 @@ new confirmed high or medium).
 | 50 | MQ-P4-bound-201 | **The verifier's shape**: a stall is judged only while the read loop waits between frames with nothing buffered and has completed a frame since the quota's last progress, compared on the byte counter; decision 38 amended; coordinator |
 | 51 | Run 3 | **Narrow**: one reviewer and a verifier over the run-2 fix delta (flow-control code changes) |
 | 52 | MQ-P4-conc-241 | **Comment corrected**; `Start` on a connected client keeps failing |
+
+One wizard after the run-3 verification (`phase-4-run3-verify.md`); the
+owner took the recommendation in all three. Run 3 yields no new high or
+medium; phase 4 is done.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 53 | MQ-P4-bound-301, MQ-P4-bound-380 | **Accepted and documented**: the `AckTimeout` doc and `CHANGELOG.md` name the limit (a broker that keeps a packet half-sent, or never leaves the read buffer empty, is not judged); the alternatives bring back MQ-P4-bound-201 or MQ-P1-bound-105; no run 4 |
+| 54 | MQ-P4-sess-302 | **Shape A**: the failed-write cleanup takes the guard of the current link when it owns the quota generation; coordinator |
+| 55 | MQ-P4-conc-304 | **`CHANGELOG.md` wording only**; phase 4 closes |
