@@ -648,6 +648,9 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// Credentials go in Username and Password; userinfo in the URL would be
 	// dropped without a word, and the CONNECT sent without them. An empty
 	// host would dial the local system. Neither error carries the URL.
+	if !supportedScheme(u.Scheme) {
+		return fmt.Errorf("mqtt/tcp: %w: unsupported scheme %q", ErrBadBrokerURL, u.Scheme)
+	}
 	if u.User != nil {
 		return fmt.Errorf("mqtt/tcp: %w: userinfo is not used, set Username and Password", ErrBadBrokerURL)
 	}
@@ -1922,6 +1925,15 @@ func reasonStringOf(p *protocol.Properties) string {
 
 // dial opens the TCP (optionally TLS) connection for u, defaulting the port
 // to 1883 (plain) or 8883 (TLS) when the URL omits it.
+// supportedScheme reports whether dial knows the BrokerURL scheme.
+func supportedScheme(s string) bool {
+	switch s {
+	case "tls", "ssl", "mqtts", "tcp", "mqtt", "":
+		return true
+	}
+	return false
+}
+
 func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 	host := u.Host
 	tlsScheme := false

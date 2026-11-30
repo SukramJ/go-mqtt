@@ -63,7 +63,9 @@ type BreakerConfig struct {
 	// SlowPublish, when positive, makes a publish that ends with the
 	// caller's context deadline ([context.DeadlineExceeded]) after it ran
 	// for at least SlowPublish a countable failure, measured by the Breaker
-	// from admission. Zero or negative (the default) keeps a deadline
+	// from admission — the time includes the client's wait for a send
+	// permit and for the connection's write lock, so a burst against a
+	// healthy broker can reach it too. Zero or negative (the default) keeps a deadline
 	// neutral. Set it for callers whose publish deadline is shorter than
 	// the client's AckTimeout: their publishes against a broker that stops
 	// acknowledging end on the deadline, never with [ErrAckTimeout], and

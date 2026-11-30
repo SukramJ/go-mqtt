@@ -48,6 +48,10 @@ var (
 
 	// ErrConnectionRefused is wrapped by every error [V3ConnackError]
 	// returns for a refusing MQTT 3.1.1 CONNACK.
+	//
+	// Deprecated: it belongs to [V3ConnackError]; the client reports a
+	// refusing CONNACK as a *mqtt.ReasonError. It will be removed in the
+	// next major version.
 	ErrConnectionRefused = errors.New("mqtt: connection refused")
 )
 

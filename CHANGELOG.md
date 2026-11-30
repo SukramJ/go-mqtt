@@ -345,8 +345,8 @@ under "Changed" give the new behaviour.
 - `SessionStore`, `StoredMessage`, `StoredKind` and its constants: no
   configuration accepts a store; they will be removed in the next major
   version.
-- `protocol.V3ConnackError`: the client reports a refusing CONNACK as
-  `*ReasonError` on both versions.
+- `protocol.V3ConnackError` and `protocol.ErrConnectionRefused`: the
+  client reports a refusing CONNACK as `*ReasonError` on both versions.
 
 ### Fixed
 

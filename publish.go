@@ -112,8 +112,10 @@ func (c *TCPClient) publishArgs(topic string, qos QoS, opts []PublishOption) (pu
 // PublishSize reports the size in bytes of the PUBLISH packet [TCPClient.Publish]
 // would put on the wire for these arguments on this client's protocol
 // version, fixed header included (and, for QoS 1 and 2, the packet
-// identifier). It returns the error Publish would return for invalid
-// arguments. Publish fails with an error matching [ErrPacketTooLarge]
+// identifier). It returns the error Publish would return for an invalid
+// topic, QoS or option; it does not check the broker's limits (Maximum
+// QoS, Retain Available), which need a connection. Publish fails with an
+// error matching [ErrPacketTooLarge]
 // (a *[PacketTooLargeError]) exactly when the broker advertised a Maximum
 // Packet Size ([ConnectResult].MaximumPacketSize, non-zero) below the
 // returned size. The retain flag does not change the size. It needs no
