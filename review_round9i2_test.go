@@ -307,3 +307,16 @@ func TestV5SubscribeOptionsDoNotWarnOn50(t *testing.T) {
 		t.Fatalf("MQ-P4-test-247: mqtt.tcp.subscribe_options_ignored logged %d times on 5.0, want none", n)
 	}
 }
+
+// TestSchemelessBrokerURLIsBad (MQ-P4-api-249): a BrokerURL whose scheme was
+// forgotten ("broker:1883" parses as scheme "broker" with no host) fails
+// Connect with ErrBadBrokerURL, without a dial. The error text is not
+// pinned here.
+func TestSchemelessBrokerURLIsBad(t *testing.T) {
+	c := NewTCPClient(TCPConfig{BrokerURL: "broker:1883", ClientID: "r9j-a249"})
+	err := c.Connect(context.Background())
+	if !errors.Is(err, ErrBadBrokerURL) {
+		t.Fatalf("MQ-P4-api-249: Connect with BrokerURL \"broker:1883\": %v, want ErrBadBrokerURL", err)
+	}
+	t.Logf("error text: %v", err)
+}
