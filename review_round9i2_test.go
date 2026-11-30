@@ -174,3 +174,20 @@ func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
 		}
 	})
 }
+
+// TestStartOnAConnectedClientIsNotAdopted (MQ-P4-conc-241, decision 52):
+// the behaviour the drain comment in start states. Start on a TCPClient the
+// caller already connected fails with ErrAlreadyConnected and runs no loop.
+func TestStartOnAConnectedClientIsNotAdopted(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9j-c241"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	lc := NewLifecycle(LifecycleConfig{}, c)
+	if err := lc.Start(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
+		t.Fatalf("MQ-P4-conc-241: Start on a connected client: %v, want ErrAlreadyConnected (no adoption)", err)
+	}
+	if err := lc.Start(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
+		t.Fatalf("second Start: %v, want ErrAlreadyConnected (the failed Start left the lifecycle unstarted)", err)
+	}
+}

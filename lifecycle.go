@@ -219,13 +219,15 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 
 	// Drain a connection-lost token buffered before this lifecycle ever
 	// connected. A [ConnectionNotifier]'s channel is buffered and survives
-	// the session that filled it: a [TCPClient] this Lifecycle is adopting
-	// after a caller-managed connect, or one a previous Lifecycle drove,
-	// hands over an already-signalled channel. loop()'s first select would
+	// the session that filled it: a [TCPClient] whose earlier session (a
+	// caller-managed one, or one a previous Lifecycle drove) ended hands
+	// over an already-signalled channel. loop()'s first select would
 	// then fire the lost branch immediately and reconnect an entirely
 	// healthy session — which returns ErrAlreadyConnected, and that answer
 	// parks the backoff at MaxBackoff, so the next genuine drop waits out
-	// the full ceiling before anything happens.
+	// the full ceiling before anything happens. (A client still connected
+	// when Start runs is not adopted: the first connect below fails with
+	// ErrAlreadyConnected and Start returns that error.)
 	//
 	// The drain sits exactly here — after runCtx exists, immediately before
 	// the first connectOnce — because that instant is what makes "stale"
