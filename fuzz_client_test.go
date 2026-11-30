@@ -400,7 +400,7 @@ func fuzzClientSeeds(f *testing.F) [][]byte {
 		}
 		ack := func(typ protocol.PacketType, id uint16, code protocol.ReasonCode) []byte {
 			a := &protocol.AckPacket{Version: v, Type: typ, PacketID: id, ReasonCode: code}
-			return fuzzFrame(f, a.EncodeAck)
+			return fuzzFrame(f, a.Encode)
 		}
 		qos2In := append(pub("a/b", 2, 42, nil), ack(protocol.Pubrel, 42, protocol.Success)...)
 		qos2Out := append(ack(protocol.Pubrec, fuzzIDPub2, protocol.Success), ack(protocol.Pubcomp, fuzzIDPub2, protocol.Success)...)

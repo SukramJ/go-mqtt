@@ -336,7 +336,7 @@ func TestMockBrokerInboundPublishQoS2DropRecAndComp(t *testing.T) {
 	}
 	pubrel := func(id uint16) {
 		rel := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Pubrel, PacketID: id}
-		if err := rel.EncodeAck(c.conn); err != nil {
+		if err := rel.Encode(c.conn); err != nil {
 			t.Fatalf("encode PUBREL: %v", err)
 		}
 	}
@@ -384,7 +384,7 @@ func TestMockBrokerInjectPublishQoS1(t *testing.T) {
 		t.Fatalf("injected PUBLISH = %+v", pub)
 	}
 	ack := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Puback, PacketID: pub.PacketID}
-	if err := ack.EncodeAck(c.conn); err != nil {
+	if err := ack.Encode(c.conn); err != nil {
 		t.Fatalf("encode PUBACK: %v", err)
 	}
 
@@ -413,7 +413,7 @@ func TestMockBrokerInjectPublishQoS2(t *testing.T) {
 	}
 
 	rec := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Pubrec, PacketID: pub.PacketID}
-	if err := rec.EncodeAck(c.conn); err != nil {
+	if err := rec.Encode(c.conn); err != nil {
 		t.Fatalf("encode PUBREC: %v", err)
 	}
 
@@ -423,7 +423,7 @@ func TestMockBrokerInjectPublishQoS2(t *testing.T) {
 	}
 
 	comp := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Pubcomp, PacketID: pub.PacketID}
-	if err := comp.EncodeAck(c.conn); err != nil {
+	if err := comp.Encode(c.conn); err != nil {
 		t.Fatalf("encode PUBCOMP: %v", err)
 	}
 
@@ -681,7 +681,7 @@ func TestMockBrokerPubcompReason(t *testing.T) {
 	}
 	for i, want := range []protocol.ReasonCode{protocol.PacketIdentifierNotFound, protocol.Success} {
 		rel := &protocol.AckPacket{Version: protocol.V50, Type: protocol.Pubrel, PacketID: 3}
-		if err := rel.EncodeAck(c.conn); err != nil {
+		if err := rel.Encode(c.conn); err != nil {
 			t.Fatalf("encode PUBREL: %v", err)
 		}
 		f := c.readFrame()

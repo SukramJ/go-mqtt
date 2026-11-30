@@ -157,7 +157,7 @@ func TestDecodeTruncationExhaustive(t *testing.T) {
 				t.Fatalf("no ack target for %s", typ)
 			}
 
-			_, body3 := bodyOf(t, (&AckPacket{Version: V311, Type: typ, PacketID: 9}).EncodeAck)
+			_, body3 := bodyOf(t, (&AckPacket{Version: V311, Type: typ, PacketID: 9}).Encode)
 			assertTruncation(t, "v3", body3, noShortForm, func(b []byte) error {
 				_, err := DecodeAck(V311, typ, b)
 				return err
@@ -166,7 +166,7 @@ func TestDecodeTruncationExhaustive(t *testing.T) {
 			_, body5 := bodyOf(t, (&AckPacket{
 				Version: V50, Type: typ, PacketID: 9, ReasonCode: QuotaExceeded,
 				Properties: mergedProps(target),
-			}).EncodeAck)
+			}).Encode)
 			// MQTT 5 acks support the 2-byte (no reason, no props) and
 			// 3-byte (reason, no props) short forms; both are legitimate.
 			assertTruncation(t, "v5", body5, func(i int) bool { return i == 2 || i == 3 }, func(b []byte) error {

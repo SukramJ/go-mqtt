@@ -47,7 +47,8 @@ var (
 	ErrPacketIDExhausted = errors.New("mqtt: packet identifiers exhausted")
 
 	// ErrBadBrokerURL is returned (wrapped) by Connect when
-	// [TCPConfig.BrokerURL] does not parse or names an unsupported scheme.
+	// [TCPConfig.BrokerURL] does not parse, names an unsupported scheme, has
+	// no host or carries userinfo.
 	// When the URL carries userinfo, the error leaves the URL and the
 	// parser's message out, so a password in it never reaches a log.
 	ErrBadBrokerURL = errors.New("mqtt: bad broker url")
@@ -70,6 +71,26 @@ var (
 	// before the first connection attempt completed.
 	ErrLifecycleStopped = errors.New("mqtt.lifecycle: stopped during start")
 )
+
+// PacketTooLargeError is the error an outbound packet above the broker's
+// Maximum Packet Size returns ([MQTT-3.2.2-15]); nothing is written. It
+// matches [ErrPacketTooLarge] under [errors.Is], and its text is that
+// sentinel's.
+type PacketTooLargeError struct {
+	// Size is the encoded size of the refused packet in bytes.
+	Size int
+	// Limit is the broker's Maximum Packet Size.
+	Limit uint32
+}
+
+func (e *PacketTooLargeError) Error() string {
+	return ErrPacketTooLarge.Error()
+}
+
+// Is reports whether target is [ErrPacketTooLarge].
+func (e *PacketTooLargeError) Is(target error) bool {
+	return target == ErrPacketTooLarge
+}
 
 // ReasonError reports a broker's refusal of a packet the client sent, with
 // the MQTT 5.0 reason code (§2.4). Connect returns it for a refusing

@@ -297,7 +297,7 @@ func TestCountableFailureClassification(t *testing.T) {
 		{"string too long", fmt.Errorf("encode: %w", protocol.ErrStringTooLong), false},
 	}
 	for _, tc := range cases {
-		if got := countableFailure(bg, tc.err); got != tc.want {
+		if got := countableFailure(bg, tc.err, false); got != tc.want {
 			t.Errorf("countableFailure(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -797,7 +797,7 @@ func injectAckVersion(t *testing.T, b *mockBroker, v protocol.Version, typ proto
 	t.Helper()
 	var buf bytes.Buffer
 	ack := &protocol.AckPacket{Version: v, Type: typ, PacketID: id}
-	if err := ack.EncodeAck(&buf); err != nil {
+	if err := ack.Encode(&buf); err != nil {
 		t.Fatalf("encode %s: %v", typ, err)
 	}
 	if err := b.InjectRawFrame(buf.Bytes()); err != nil {

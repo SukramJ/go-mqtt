@@ -137,12 +137,12 @@ func FuzzReadFrame(f *testing.F) {
 	// Acks: PUBACK/PUBREC/PUBREL/PUBCOMP, v3 plus every v5 short/full form.
 	for _, typ := range []PacketType{Puback, Pubrec, Pubrel, Pubcomp} {
 		target, _ := ackTarget(typ)
-		f.Add(seedBytes(f, (&AckPacket{Version: V311, Type: typ, PacketID: 5}).EncodeAck))
-		f.Add(seedBytes(f, (&AckPacket{Version: V50, Type: typ, PacketID: 5}).EncodeAck))
-		f.Add(seedBytes(f, (&AckPacket{Version: V50, Type: typ, PacketID: 5, ReasonCode: QuotaExceeded}).EncodeAck))
+		f.Add(seedBytes(f, (&AckPacket{Version: V311, Type: typ, PacketID: 5}).Encode))
+		f.Add(seedBytes(f, (&AckPacket{Version: V50, Type: typ, PacketID: 5}).Encode))
+		f.Add(seedBytes(f, (&AckPacket{Version: V50, Type: typ, PacketID: 5, ReasonCode: QuotaExceeded}).Encode))
 		f.Add(seedBytes(f, (&AckPacket{
 			Version: V50, Type: typ, PacketID: 5, ReasonCode: QuotaExceeded, Properties: mergedProps(target),
-		}).EncodeAck))
+		}).Encode))
 	}
 
 	// SUBSCRIBE (client-encode only) / SUBACK (decode-only; hand-built).

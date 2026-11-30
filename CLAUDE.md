@@ -150,18 +150,22 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     Expiry, a ClientID to resume under) stored state replays in `Seq`
     order before new traffic, minus what the new CONNACK forbids;
     otherwise `applySession` resets the store, identifiers and quota.
-    When more is in flight than the new Receive Maximum, only that many
-    go out at once; the rest wait in `link.replayQueue` and the read
-    loop sends each as a permit comes back (`replayNext`), before any
-    new Publish can take one.
+    Stored PUBRELs go out at once and hold no permit on the new
+    connection (`link.permitless`, [MQTT-3.3.4-8]). When more PUBLISHes
+    are stored than the new Receive Maximum, only that many go out at
+    once; the rest wait in `link.replayQueue` and the read loop sends
+    each as a permit comes back (`replayNext`), before any new Publish
+    can take one.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
     negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
     (v3.1.1). A Publish waits for a permit at most `AckTimeout`
-    (`acquireWithin`); a wait in which no permit came back closes the
-    connection, but only when the read loop read data during the wait and
-    no handler is running (a blocked read loop is not the broker's
-    fault). `acquire` is ctx-cancellable; `fail()` unblocks every
+    (`acquireWithin`); when no permit has been granted or come back for a
+    whole `AckTimeout` (the quota's own clock, so a caller with a shorter
+    ctx deadline sees it too), a wait that ends closes the connection, but
+    only when the read loop completed a packet since and now waits for the
+    next one with nothing unread (`link.idleSince`; a read loop inside a
+    packet, a handler or an ack write is not the broker's fault). `acquire` is ctx-cancellable; `fail()` unblocks every
     waiter with `ErrConnectionLost` on a drop; `reset(n)` reseeds the
     ceiling on (re)connect, accounting for messages already in flight
     for replay; `avail` never grows past the ceiling.
@@ -308,7 +312,7 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   `InjectTCPReset` (simulated abrupt TCP close), and
   `DropPings`/`DropNextPings` (half-open socket simulation exercising
   the PINGRESP watchdog). `review_round*_test.go` (root and
-  `protocol/`, currently rounds 1-8) are regression tests for confirmed
+  `protocol/`, currently rounds 1-9) are regression tests for confirmed
   adversarial-review findings — read them before touching the code
   paths they cover.
 - **E2E** (`e2e/`, no build tag — always compiled and vetted/linted,

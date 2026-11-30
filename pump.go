@@ -43,7 +43,14 @@ const (
 func (c *TCPClient) readLoop(l *link) {
 	defer l.wg.Done()
 	for {
+		if l.r.Buffered() == 0 {
+			l.idleRead.Store(l.readProgress() + 1)
+		}
 		frame, err := protocol.ReadFrame(l.r, l.inboundMax)
+		l.idleRead.Store(0)
+		if err == nil {
+			l.frameAt.Store(monoNow())
+		}
 		if err != nil {
 			if !isStopping(l) && c.readFrameError(l, err) {
 				continue
@@ -184,8 +191,12 @@ func (c *TCPClient) skipOversizedPublish(l *link, e *protocol.FrameTooLargeError
 	case 1:
 		c.sendAck(l, protocol.Puback, id)
 	case 2:
-		if !c.storeContains(id, StoredInboundID) {
-			_ = c.store.Save(StoredMessage{ID: id, Kind: StoredInboundID})
+		if !c.underLink(l, func() {
+			if !c.storeContains(id, StoredInboundID) {
+				_ = c.store.Save(StoredMessage{ID: id, Kind: StoredInboundID})
+			}
+		}) {
+			return false
 		}
 		c.sendAck(l, protocol.Pubrec, id)
 	}
@@ -257,10 +268,10 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	if errors.As(err, &content) && pub != nil {
 		return c.refusePublish(l, pub, content)
 	}
-	if err != nil && errors.Is(err, protocol.ErrProtocolViolation) && errors.Is(err, protocol.ErrMalformedPacket) {
+	if err != nil && errors.Is(err, protocol.ErrTopicAliasInvalid) {
 		// A Topic Alias of 0 is a Protocol Error with its own reason code
 		// (§3.3.4, Topic Alias rule 1): DISCONNECT 0x94, not 0x81. The
-		// decoder marks it with both sentinels (see protocol.DecodePublish).
+		// decoder marks it with protocol.ErrTopicAliasInvalid.
 		c.logger.Warn("mqtt.tcp.topic_alias_invalid", slog.Uint64("alias", 0))
 		c.protocolError(l, protocol.TopicAliasInvalid)
 		return false
@@ -418,7 +429,11 @@ func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool
 		// a blocking handler.
 		return false
 	}
-	_ = c.store.Save(StoredMessage{ID: pub.PacketID, Kind: StoredInboundID})
+	if !c.underLink(l, func() {
+		_ = c.store.Save(StoredMessage{ID: pub.PacketID, Kind: StoredInboundID})
+	}) {
+		return false
+	}
 	l.inboundQoS2[pub.PacketID] = struct{}{}
 	c.sendAck(l, protocol.Pubrec, pub.PacketID)
 	return true
@@ -469,7 +484,11 @@ func (c *TCPClient) handleInboundPubrel(l *link, frame protocol.Frame) bool {
 		c.sendAckReason(l, protocol.Pubcomp, ack.PacketID, protocol.PacketIdentifierNotFound)
 		return true
 	}
-	_ = c.store.Delete(ack.PacketID, StoredInboundID)
+	if !c.underLink(l, func() {
+		_ = c.store.Delete(ack.PacketID, StoredInboundID)
+	}) {
+		return false
+	}
 	delete(l.inboundQoS2, ack.PacketID)
 	c.sendAck(l, protocol.Pubcomp, ack.PacketID)
 	return true
@@ -586,7 +605,10 @@ func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackR
 	signalled = c.signalWaiter(id, ackClassPublish, res)
 	c.ids.ReleaseAt(id, l.idGen)
 	handoff := false
-	if l.unqueueReplay(id, kind) {
+	if _, ok := l.permitless[id]; ok && kind == StoredPubrel {
+		// A PUBREL that holds no permit on this link (see link.permitless).
+		delete(l.permitless, id)
+	} else if l.unqueueReplay(id, kind) {
 		// Completed while still waiting to be re-sent on this link: it held
 		// no permit here, so it frees none.
 		c.quota.unqueue(l.quotaGen)
@@ -600,6 +622,23 @@ func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackR
 		c.replayNext(l)
 	}
 	return true, signalled, true
+}
+
+// underLink runs a session-store update for l under l.settleMu, only while
+// l is not stopping, and reports whether it ran. teardownLink closes
+// l.stop under the same lock, so the update either lands before the
+// teardown or not at all — never in the store of the session a reconnect
+// establishes after it (MQ-P2-sess-167, MQ-P4-sess-103). Writes to the
+// socket stay outside: a failed write tears the link down, which takes
+// that lock.
+func (c *TCPClient) underLink(l *link, update func()) bool {
+	l.settleMu.Lock()
+	defer l.settleMu.Unlock()
+	if isStopping(l) {
+		return false
+	}
+	update()
+	return true
 }
 
 // handlePubrec advances a QoS 2 exchange past the PUBREC leg. A success
@@ -623,9 +662,30 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 		}
 		// Success: the PUBLISH is superseded by its PUBREL leg. The permit is
 		// NOT released here — it carries over to the StoredPubrel and is freed
-		// only when the terminal PUBCOMP arrives (completeOutbound).
-		_ = c.store.Save(StoredMessage{ID: id, Kind: StoredPubrel})
-		_ = c.store.Delete(id, StoredPublish)
+		// only when the terminal PUBCOMP arrives (completeOutbound). A
+		// PUBLISH still waiting in the replay queue held none: it leaves the
+		// queue and its PUBREL is permit-less (MQ-P4-sess-102). The rewrite
+		// runs under the link guard, so a teardown cannot let it land in the
+		// next session's store (MQ-P2-sess-167).
+		rewritten := false
+		if !c.underLink(l, func() {
+			// Re-checked under the guard: a Publish whose write failed
+			// before the PUBLISH reached the broker may have dropped the
+			// entry and freed its identifier and permit since the check
+			// above (MQ-P4-sess-204).
+			if !c.storeContains(id, StoredPublish) {
+				return
+			}
+			if l.unqueueReplay(id, StoredPublish) {
+				c.quota.unqueue(l.quotaGen)
+				l.permitless[id] = struct{}{}
+			}
+			_ = c.store.Save(StoredMessage{ID: id, Kind: StoredPubrel})
+			_ = c.store.Delete(id, StoredPublish)
+			rewritten = true
+		}) || !rewritten {
+			return
+		}
 		c.sendAck(l, protocol.Pubrel, id)
 		return
 	}
@@ -747,7 +807,7 @@ func (c *TCPClient) sendAck(l *link, t protocol.PacketType, id uint16) {
 // same call emits the plain two-byte acknowledgement body.
 func (c *TCPClient) sendAckReason(l *link, t protocol.PacketType, id uint16, reason protocol.ReasonCode) {
 	ack := &protocol.AckPacket{Version: c.version, Type: t, PacketID: id, ReasonCode: reason}
-	if err := c.writeFrame(l, ack.EncodeAck); err != nil && !isStopping(l) {
+	if err := c.writeFrame(l, ack.Encode); err != nil && !isStopping(l) {
 		c.logger.Warn("mqtt.tcp.send_ack",
 			slog.String("type", t.String()), slog.String("err", err.Error()))
 	}
@@ -929,16 +989,21 @@ func (c *TCPClient) callHandler(h MessageHandler, msg *Message) {
 	h(msg)
 }
 
-// progressReader counts the bytes read through it into n.
+// readMeter records the bytes a link's connection has yielded.
+type readMeter struct {
+	n atomic.Uint64
+}
+
+// progressReader counts the bytes read through it into m.
 type progressReader struct {
 	r io.Reader
-	n *atomic.Uint64
+	m *readMeter
 }
 
 func (p progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
-		p.n.Add(uint64(n))
+		p.m.n.Add(uint64(n))
 	}
 	return n, err
 }
@@ -955,13 +1020,21 @@ func (l *link) unqueueReplay(id uint16, kind StoredKind) bool {
 	return false
 }
 
-// readProgress reports the bytes read from the link's connection so far
-// (zero on a link without a counter).
+// readProgress reports the bytes read from the link's connection so far.
 func (l *link) readProgress() uint64 {
-	if l.readBytes == nil {
-		return 0
-	}
-	return l.readBytes.Load()
+	return l.read.n.Load()
+}
+
+// idleSince reports whether the read loop is waiting for the next frame
+// with nothing buffered and nothing read since it began waiting, after it
+// completed a frame later than the monotonic time since (see [monoNow]):
+// the broker has been sending, and nothing it sent is still unread. Only
+// then can a missing acknowledgement be the broker's doing; a read loop
+// inside a frame, a handler or an acknowledgement write may be holding the
+// acknowledgements back itself (MQ-P4-bound-201).
+func (l *link) idleSince(since int64) bool {
+	idle := l.idleRead.Load()
+	return idle != 0 && l.readProgress()+1 == idle && l.frameAt.Load() > since
 }
 
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at

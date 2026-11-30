@@ -145,7 +145,7 @@ func r5Publish(t *testing.T, p *protocol.PublishPacket) []byte {
 func r5Ack(t *testing.T, v protocol.Version, typ protocol.PacketType, id uint16) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	if err := (&protocol.AckPacket{Version: v, Type: typ, PacketID: id}).EncodeAck(&b); err != nil {
+	if err := (&protocol.AckPacket{Version: v, Type: typ, PacketID: id}).Encode(&b); err != nil {
 		t.Fatalf("encode %s: %v", typ, err)
 	}
 	return b.Bytes()

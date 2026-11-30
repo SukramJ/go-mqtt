@@ -7,6 +7,26 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `(*TCPClient).PublishSize`: the size in bytes of the PUBLISH packet
+  `Publish` would send for the same arguments, and `PacketTooLargeError`,
+  the error `Publish` now returns for a packet above the broker's Maximum
+  Packet Size (it matches `ErrPacketTooLarge`, with the same text, and
+  carries the size and the limit).
+- `(*TCPClient).ProtocolVersion`: the MQTT version the client speaks.
+- `ConnectResult.SessionExpirySeconds`: the MQTT 5.0 Session Expiry
+  Interval the session runs under — the broker's CONNACK value when it
+  sent one, otherwise the requested one.
+- `protocol.ErrTopicAliasInvalid`, wrapped (with the two sentinels it
+  wrapped before) by the error `DecodePublish` returns for a Topic Alias
+  of 0.
+- `protocol.(*AckPacket).Encode`, the name the other packet types' encoders
+  have.
+- `BreakerConfig.SlowPublish`: when set, a publish that ends with the
+  caller's context deadline after running at least that long counts
+  toward opening the circuit. Without it a deadline stays neutral, as
+  before; the `Breaker` doc now says so, and that a caller whose deadline
+  is shorter than `AckTimeout` only reaches the circuit this way. A
+  cancelled context stays neutral.
 - `protocol.PublishContentError`: on MQTT 5.0, `DecodePublish` returns it
   together with the decoded packet when the structure is intact but a
   rule the publisher controls fails (a topic or string property that is
@@ -92,6 +112,15 @@ under "Changed" give the new behaviour.
 
 ### Changed
 
+- `Connect` refuses a `BrokerURL` with userinfo (`user:password@`) or
+  without a host with `ErrBadBrokerURL`; the error does not carry the URL.
+  Userinfo was dropped without a word and the CONNECT sent without the
+  credentials; an empty host dialled the local system. Credentials go in
+  `Username` and `Password`.
+- On an MQTT 3.1.1 link, the first `Subscribe` of a client with
+  `WithNoLocal`, `WithRetainAsPublished` or a Retain Handling other than
+  `SendRetained` logs `mqtt.tcp.subscribe_options_ignored`: the options
+  have no effect there.
 - An MQTT 5.0 PUBLISH whose content breaks such a rule no longer closes
   the connection with 0x81: the client refuses that one message (no
   handler call; PUBACK or PUBREC 0x80, a QoS 2 exchange ends there),
@@ -105,12 +134,18 @@ under "Changed" give the new behaviour.
   dropped, now with `mqtt.tcp.unknown_subscription_id_dropped`.
 - A QoS 1/2 `Publish` waits for a send permit (the broker's Receive
   Maximum, or `MaxInflight` on MQTT 3.1.1) at most `AckTimeout` and then
-  returns `ErrAckTimeout`. When no permit came back during the whole wait
-  although data from the broker was read meanwhile, and no message handler
-  is running, the client closes the connection (MQTT 5.0: DISCONNECT 0x80)
-  and logs `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a
-  fresh quota. A wait during which the client's own read loop was held up
-  (a slow handler) only returns `ErrAckTimeout`.
+  returns `ErrAckTimeout`. When no permit has been granted or has come back
+  for a whole `AckTimeout` although the client read a whole packet from the
+  broker meanwhile and has nothing unread (it is not inside a packet, a
+  message handler or an acknowledgement write), the client closes the
+  connection (MQTT 5.0: DISCONNECT 0x80) and logs
+  `mqtt.tcp.send_quota_stalled`, so the reconnect starts with a fresh
+  quota. This is judged on the quota, not on one wait, so it also happens
+  for callers whose context deadline is shorter than `AckTimeout`. A wait
+  during which the client's own read loop was held up (a slow handler, a
+  large packet still arriving) only returns `ErrAckTimeout`, and so does a
+  wait against a broker that keeps a packet half-sent or never lets the
+  read buffer run empty.
 - A connect while an earlier connection's read loop is still inside a
   message handler logs `mqtt.tcp.previous_loops_running`; such a handler
   can overlap the new connection's deliveries (documented on
@@ -305,6 +340,43 @@ under "Changed" give the new behaviour.
   broker that speaks only 3.1.1) returns a `*ReasonError` with code 0x84
   Unsupported Protocol Version instead of a malformed-packet error, so
   the error names the remedy, `ProtocolV311`.
+
+### Deprecated
+
+- `protocol.(*AckPacket).EncodeAck`: use `Encode`.
+- `SessionStore`, `StoredMessage`, `StoredKind` and its constants: no
+  configuration accepts a store; they will be removed in the next major
+  version.
+- `protocol.V3ConnackError` and `protocol.ErrConnectionRefused`: the
+  client reports a refusing CONNACK as `*ReasonError` on both versions.
+
+### Fixed
+
+- A resumed session re-sends every stored PUBREL at once; only stored
+  PUBLISHes wait when the new Receive Maximum is lower than what is in
+  flight. A PUBREL may not wait for the quota ([MQTT-3.3.4-8]), and one
+  re-sent for a PUBLISH of an earlier connection holds no permit on the
+  new one. A PUBREC for a PUBLISH still waiting to be re-sent no longer
+  lets more PUBLISHes than the Receive Maximum go out.
+- A reconnect that lands between a successful SUBACK and the return of
+  its `Subscribe` no longer leaves that filter out of the new session: the
+  registration is confirmed before `Subscribe` is woken.
+- The session-state updates of an inbound QoS 2 exchange and of an
+  outbound PUBREC run under the connection's teardown guard, so a read
+  loop that outlives its connection cannot write them into the session of
+  the next connection.
+- A `Lifecycle.Start` after `Stop` that overlaps an earlier `Start` still
+  in its first connect now owns the lifecycle: once its connect succeeds
+  it returns nil and keeps its session and reconnect loop. The earlier
+  `Start` returns `ErrLifecycleStopped` and touches neither; before, when
+  its connect failed on the context `Stop` cancelled, it cleared the
+  started state of the new one, and when its connect succeeded, it started
+  a second reconnect loop and returned nil although `Stop` had run. With
+  no newer `Start` live, the earlier `Start` still disconnects the session
+  it connected. With a `Connector` other than `TCPClient`, an earlier
+  `Start` that stood back for a newer one whose connect then fails leaves
+  its session connected without a reconnect loop; `TCPClient` serialises
+  `Connect` and `Disconnect`, so there it cannot happen.
 
 ## [1.8.0] - 2026-11-26
 

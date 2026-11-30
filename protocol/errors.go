@@ -24,10 +24,16 @@ var (
 	// ErrProtocolViolation indicates a semantically illegal packet — one
 	// that is structurally decodable but forbidden by the spec (e.g. a
 	// v3.1.1 CONNECT carrying a password without a username). A decoded
-	// Topic Alias of 0 wraps it together with [ErrMalformedPacket], the
-	// only decode error that wraps both (§3.3.4 makes it a Protocol Error
-	// with its own reason code, 0x94).
+	// Topic Alias of 0 wraps it together with [ErrMalformedPacket] and
+	// [ErrTopicAliasInvalid].
 	ErrProtocolViolation = errors.New("mqtt: protocol violation")
+
+	// ErrTopicAliasInvalid is wrapped by the error DecodePublish returns for
+	// a Topic Alias of 0, together with [ErrMalformedPacket] and
+	// [ErrProtocolViolation]: §3.3.4 makes it a Protocol Error with its own
+	// reason code, 0x94 (Topic Alias invalid), which a receiver answers with
+	// DISCONNECT.
+	ErrTopicAliasInvalid = errors.New("mqtt: topic alias invalid")
 
 	// ErrStringTooLong indicates an attempt to encode a UTF-8 string or
 	// binary field longer than 65535 bytes, which the two-byte length
@@ -42,6 +48,10 @@ var (
 
 	// ErrConnectionRefused is wrapped by every error [V3ConnackError]
 	// returns for a refusing MQTT 3.1.1 CONNACK.
+	//
+	// Deprecated: it belongs to [V3ConnackError]; the client reports a
+	// refusing CONNACK as a *mqtt.ReasonError. It will be removed in the
+	// next major version.
 	ErrConnectionRefused = errors.New("mqtt: connection refused")
 )
 

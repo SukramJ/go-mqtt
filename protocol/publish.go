@@ -229,7 +229,15 @@ func ackTarget(t PacketType) (propTarget, bool) {
 	}
 }
 
-// EncodeAck writes the acknowledgement packet to w. Type must be one of
+// EncodeAck writes the acknowledgement packet to w, as [AckPacket.Encode].
+//
+// Deprecated: use [AckPacket.Encode], the name every other packet type's
+// encoder has.
+func (p *AckPacket) EncodeAck(w io.Writer) error {
+	return p.Encode(w)
+}
+
+// Encode writes the acknowledgement packet to w. Type must be one of
 // PUBACK/PUBREC/PUBREL/PUBCOMP; any other yields [ErrProtocolViolation], as
 // do an unsupported [Version] and a zero packet identifier
 // ([MQTT-2.2.1-5] / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the
@@ -238,7 +246,7 @@ func ackTarget(t PacketType) (propTarget, bool) {
 // code is 0x00 (Success) and there are no properties (the spec short form);
 // a non-zero reason with no properties writes a three-byte body; properties
 // force the full form. PUBREL is written with fixed-header flags 0x02.
-func (p *AckPacket) EncodeAck(w io.Writer) error {
+func (p *AckPacket) Encode(w io.Writer) error {
 	if !p.Version.Valid() {
 		return fmt.Errorf("%w: unsupported protocol version %d", ErrProtocolViolation, byte(p.Version))
 	}

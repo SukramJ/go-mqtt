@@ -217,13 +217,16 @@ func TestApplySessionSeedsQuotaMinusInflight(t *testing.T) {
 	}
 	result := ConnectResult{SessionPresent: true, ReceiveMaximum: 2, MaximumQoS: QoS2, RetainAvailable: true}
 
-	// Resumed session: 2 outbound in flight -> quota = 2 - 2 = 0.
+	// Resumed session: 1 PUBLISH in flight -> quota = 2 - 1 = 1. The stored
+	// PUBREL holds no permit on the new connection: its PUBLISH was sent on
+	// an earlier one, and the quota counts the PUBLISHes sent on this one
+	// (§4.9; MQ-P4-sess-101).
 	resumed := newClient(false)
 	resumed.established = true
 	seedInflight(resumed)
 	resumed.applySession(result)
-	if got := quotaAvail(resumed.quota); got != 0 {
-		t.Fatalf("resumed quota avail = %d, want 0 (RcvMax 2 - 2 in flight)", got)
+	if got := quotaAvail(resumed.quota); got != 1 {
+		t.Fatalf("resumed quota avail = %d, want 1 (RcvMax 2 - 1 PUBLISH in flight)", got)
 	}
 
 	// Clean start discards the store first -> quota = full ceiling.

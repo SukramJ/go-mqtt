@@ -102,6 +102,10 @@ type Lifecycle struct {
 	onConnect    []func(context.Context)
 	onDisconnect []func(context.Context)
 	loopDone     chan struct{}
+	// runs counts the starts; a start owns started and loopDone only while
+	// runs is still the value it stamped. A Start that Stop overtook can
+	// unwind after a newer Start began, and must leave that one's state.
+	runs uint64
 }
 
 // NewLifecycle constructs a lifecycle around connector.
@@ -209,17 +213,21 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	l.cancel = cancel
 	l.started = true
+	l.runs++
+	mine := l.runs
 	l.mu.Unlock()
 
 	// Drain a connection-lost token buffered before this lifecycle ever
 	// connected. A [ConnectionNotifier]'s channel is buffered and survives
-	// the session that filled it: a [TCPClient] this Lifecycle is adopting
-	// after a caller-managed connect, or one a previous Lifecycle drove,
-	// hands over an already-signalled channel. loop()'s first select would
+	// the session that filled it: a [TCPClient] whose earlier session (a
+	// caller-managed one, or one a previous Lifecycle drove) ended hands
+	// over an already-signalled channel. loop()'s first select would
 	// then fire the lost branch immediately and reconnect an entirely
 	// healthy session — which returns ErrAlreadyConnected, and that answer
 	// parks the backoff at MaxBackoff, so the next genuine drop waits out
-	// the full ceiling before anything happens.
+	// the full ceiling before anything happens. (A client still connected
+	// when Start runs is not adopted: the first connect below fails with
+	// ErrAlreadyConnected and Start returns that error.)
 	//
 	// The drain sits exactly here — after runCtx exists, immediately before
 	// the first connectOnce — because that instant is what makes "stale"
@@ -242,20 +250,32 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	if err := l.connectOnce(runCtx); err != nil {
 		cancel()
 		l.mu.Lock()
-		l.started = false
+		// Only while no newer Start has begun: after a Stop, a restart may
+		// already be connecting, and started is then its flag (MQ-P4-conc-144).
+		if l.runs == mine {
+			l.started = false
+		}
 		l.mu.Unlock()
 		return err
 	}
 	done := make(chan struct{})
 	l.mu.Lock()
+	if l.started && l.runs != mine {
+		// Stop ran while the first connect was in flight and a newer Start
+		// has begun since: started, the connector's session and loopDone
+		// are that Start's. This one only bows out — a Disconnect here
+		// would tear down the restart's live session (MQ-P4-conc-240).
+		l.mu.Unlock()
+		return ErrLifecycleStopped
+	}
 	if !l.started {
-		// Stop ran while the first connect was in flight: it saw no loopDone
-		// to wait for and its Disconnect hit a not-yet-connected session.
-		// Tear the just-established session down instead of leaving it
-		// connected with no reconnect loop behind a Stop that reported
-		// success. (Only Stop clears started — a mere runCtx cancellation
-		// must not disconnect an established session, per the Start
-		// contract.)
+		// Stop ran while the first connect was in flight and no Start is
+		// live: Stop saw no loopDone to wait for and its Disconnect may
+		// have hit a not-yet-connected session. Tear the just-established
+		// session down instead of leaving it connected with no reconnect
+		// loop behind a Stop that reported success. (Only Stop clears
+		// started — a mere runCtx cancellation must not disconnect an
+		// established session, per the Start contract.)
 		l.mu.Unlock()
 		_ = l.connector.Disconnect(ctx)
 		return ErrLifecycleStopped

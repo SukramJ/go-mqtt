@@ -53,7 +53,7 @@ func injectAck(t *testing.T, b *mockBroker, typ protocol.PacketType, id uint16) 
 	t.Helper()
 	var buf bytes.Buffer
 	ack := &protocol.AckPacket{Version: protocol.V50, Type: typ, PacketID: id}
-	if err := ack.EncodeAck(&buf); err != nil {
+	if err := ack.Encode(&buf); err != nil {
 		t.Fatalf("encode %s: %v", typ, err)
 	}
 	if err := b.InjectRawFrame(buf.Bytes()); err != nil {

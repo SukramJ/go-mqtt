@@ -91,7 +91,9 @@ const (
 // SubscribeOption sets an MQTT 5.0 subscription option on a single
 // [Subscriber.Subscribe] call. Options other than [WithSubscriptionID]
 // have no effect on an MQTT 3.1.1 link (that dialect carries only QoS in
-// the options byte); [WithSubscriptionID] is refused there.
+// the options byte); the first such Subscribe of a client logs
+// mqtt.tcp.subscribe_options_ignored. [WithSubscriptionID] is refused
+// there. [TCPClient.ProtocolVersion] tells which version a client speaks.
 type SubscribeOption func(*subscribeOptions)
 
 // subscribeOptions accumulates the MQTT 5.0 subscription options selected
@@ -209,6 +211,12 @@ type ConnectResult struct {
 	// MaximumPacketSize is the largest packet the broker will accept
 	// (MQTT 5.0 property 0x27); zero when the broker set no limit.
 	MaximumPacketSize uint32
+	// SessionExpirySeconds is the MQTT 5.0 Session Expiry Interval the
+	// session runs under (§3.2.2.3.2): the broker's CONNACK value (property
+	// 0x11) when it sent one, otherwise the value the CONNECT requested
+	// ([TCPConfig].SessionExpirySeconds). Zero on MQTT 3.1.1, which has no
+	// expiry interval.
+	SessionExpirySeconds uint32
 	// TopicAliasMaximum is the highest topic alias the broker accepts on
 	// outbound publishes (MQTT 5.0 property 0x22); zero disables aliases.
 	TopicAliasMaximum uint16

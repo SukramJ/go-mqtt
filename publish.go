@@ -36,31 +36,13 @@ import (
 // returns: a QoS>0 message the client must keep for session replay is
 // stored as a private copy. See [Publisher.Publish].
 func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, qos QoS, retain bool, opts ...PublishOption) error {
-	if err := protocol.ValidateTopicName(topic); err != nil {
+	po, err := c.publishArgs(topic, qos, opts)
+	if err != nil {
 		return err
-	}
-	if qos > QoS2 {
-		return fmt.Errorf("%w: unsupported QoS %d", protocol.ErrProtocolViolation, qos)
 	}
 	// A ctx that is already done puts nothing on the wire.
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-
-	var po publishOptions
-	for _, o := range opts {
-		o(&po)
-	}
-	// The Response Topic is a topic name a responder publishes its reply to,
-	// so [MQTT-3.3.2-14] forbids wildcard characters in it. A wildcarded
-	// Response Topic is a §3.3.2.3.5 Protocol Error a conformant broker answers
-	// with a DISCONNECT that tears down the whole connection (and every
-	// in-flight QoS exchange with it); reject it locally like the Maximum QoS /
-	// Retain Available limits below. It is only carried on an MQTT 5.0 link.
-	if c.version == protocol.V50 && po.responseTopic != "" {
-		if err := protocol.ValidateTopicName(po.responseTopic); err != nil {
-			return fmt.Errorf("invalid response topic: %w", err)
-		}
 	}
 
 	l := c.link.Load()
@@ -99,27 +81,103 @@ func (c *TCPClient) Publish(ctx context.Context, topic string, payload []byte, q
 	return c.publishAcked(ctx, l, pkt)
 }
 
+// publishArgs validates the arguments Publish and PublishSize share and
+// applies the options.
+func (c *TCPClient) publishArgs(topic string, qos QoS, opts []PublishOption) (publishOptions, error) {
+	var po publishOptions
+	if err := protocol.ValidateTopicName(topic); err != nil {
+		return po, err
+	}
+	if qos > QoS2 {
+		return po, fmt.Errorf("%w: unsupported QoS %d", protocol.ErrProtocolViolation, qos)
+	}
+	for _, o := range opts {
+		o(&po)
+	}
+	// The Response Topic is a topic name a responder publishes its reply to,
+	// so [MQTT-3.3.2-14] forbids wildcard characters in it. A wildcarded
+	// Response Topic is a §3.3.2.3.5 Protocol Error a conformant broker answers
+	// with a DISCONNECT that tears down the whole connection (and every
+	// in-flight QoS exchange with it); reject it locally like the Maximum QoS /
+	// Retain Available limits in Publish. It is only carried on an MQTT 5.0
+	// link.
+	if c.version == protocol.V50 && po.responseTopic != "" {
+		if err := protocol.ValidateTopicName(po.responseTopic); err != nil {
+			return po, fmt.Errorf("invalid response topic: %w", err)
+		}
+	}
+	return po, nil
+}
+
+// PublishSize reports the size in bytes of the PUBLISH packet [TCPClient.Publish]
+// would put on the wire for these arguments on this client's protocol
+// version, fixed header included (and, for QoS 1 and 2, the packet
+// identifier). It returns the error Publish would return for an invalid
+// topic, QoS or option; it does not check the broker's limits (Maximum
+// QoS, Retain Available), which need a connection. Publish fails with an
+// error matching [ErrPacketTooLarge]
+// (a *[PacketTooLargeError]) exactly when the broker advertised a Maximum
+// Packet Size ([ConnectResult].MaximumPacketSize, non-zero) below the
+// returned size. The retain flag does not change the size. It needs no
+// connection.
+func (c *TCPClient) PublishSize(topic string, payload []byte, qos QoS, opts ...PublishOption) (int, error) {
+	po, err := c.publishArgs(topic, qos, opts)
+	if err != nil {
+		return 0, err
+	}
+	pkt := &protocol.PublishPacket{
+		Version:    c.version,
+		Topic:      topic,
+		Payload:    payload,
+		QoS:        byte(qos),
+		Properties: buildPublishProps(c.version, &po),
+	}
+	if qos > QoS0 {
+		pkt.PacketID = 1 // any identifier: it is always two bytes
+	}
+	var n byteCounter
+	if err := pkt.Encode(&n); err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// byteCounter is an [io.Writer] that only counts.
+type byteCounter int
+
+func (b *byteCounter) Write(p []byte) (int, error) {
+	*b += byteCounter(len(p))
+	return len(p), nil
+}
+
+// ProtocolVersion returns the MQTT version this client speaks:
+// [TCPConfig].ProtocolVersion with the default applied. It is fixed for the
+// client's life; MQTT has no version negotiation, and a broker that does
+// not speak it refuses the CONNECT.
+func (c *TCPClient) ProtocolVersion() ProtocolVersion {
+	return c.version
+}
+
 // publishAcked runs the QoS 1/2 flow-control path: reserve a send permit and
 // a packet identifier, register the waiter, persist the PUBLISH for replay,
 // put it on the wire, and block for the terminal acknowledgement.
 func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.PublishPacket) error {
 	// The wait for a send permit is bounded by AckTimeout like every other
-	// wait of a Publish. When no permit came back during the whole wait,
-	// the connection is closed so the reconnect re-seeds the quota (see
-	// [quota.acquireWithin]).
-	readBefore := l.readProgress()
-	quotaGen, stalled, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
+	// wait of a Publish. When no permit has come back for a whole
+	// AckTimeout — judged on the quota's clock, so also for a caller whose
+	// ctx ends sooner — the connection is closed so the reconnect re-seeds
+	// the quota (see [quota.acquireWithin]).
+	quotaGen, stall, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
 	if err != nil {
 		// A permit comes back only through the read loop. The broker is
-		// judged to withhold acknowledgements only when the read loop was
-		// reading during the wait (bytes arrived) and is not inside a
-		// handler now; otherwise acknowledgements may sit unread behind the
-		// client's own blocked read loop (a handler, an ack write queued
-		// behind a large outbound write), and closing would blame the
-		// broker for it.
-		if stalled && (l.readProgress() == readBefore || l.handlerSince.Load() != 0) {
-			stalled = false
-		}
+		// judged to withhold acknowledgements only when the read loop has
+		// completed a frame since the quota's last progress (the broker is
+		// sending) and now waits for the next one with nothing unread;
+		// otherwise acknowledgements may sit unread behind the client's own
+		// busy read loop (a handler, an ack write queued behind a large
+		// outbound write, a large frame still arriving), and closing would
+		// blame the broker for it (decision 50).
+		stalled := stall.stalled && l.idleSince(stall.since)
 		if stalled {
 			c.logger.Warn("mqtt.tcp.send_quota_stalled",
 				slog.Duration("ack_timeout", c.cfg.AckTimeout))
@@ -212,9 +270,27 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 			// instructions of exposure is not worth an API break. The
 			// failure mode is bounded and benign: at most one lost permit
 			// per occurrence, never an over-credit past Receive Maximum.
-			_ = c.store.Delete(id, StoredPublish)
-			c.ids.ReleaseAt(id, idGen)
-			c.quota.releaseAt(quotaGen)
+			//
+			// The cleanup runs under l.settleMu and re-checks the entry
+			// there, so a read loop acting on an acknowledgement for this
+			// identifier (handlePubrec's rewrite) cannot interleave with it
+			// (MQ-P4-sess-204). It runs on a stopping link too: the
+			// generation check above, not the link, says whose permit it is
+			// (a Publish that acquired after a reconnect's reseed holds the
+			// new session's permit). The guard is that of the link whose
+			// session owns quotaGen: after a reconnect it is the new link's
+			// read loop that acts on this identifier (MQ-P4-sess-302).
+			g := l
+			if cur := c.link.Load(); cur != nil && cur.quotaGen == quotaGen {
+				g = cur
+			}
+			g.settleMu.Lock()
+			if c.quota.generation() == quotaGen && c.storeContains(id, StoredPublish) {
+				_ = c.store.Delete(id, StoredPublish)
+				c.ids.ReleaseAt(id, idGen)
+				c.quota.releaseAt(quotaGen)
+			}
+			g.settleMu.Unlock()
 		}
 		// Otherwise a teardown + reconnect completed while this goroutine
 		// was parked in the failing write: applySession has re-accounted the
@@ -304,6 +380,14 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 			return SubscribeResult{}, err
 		}
 	}
+	if c.version != protocol.V50 && (so.noLocal || so.retainAsPublished || so.retainHandling != SendRetained) &&
+		c.v5OptionsWarned.CompareAndSwap(false, true) {
+		// MQ-P3-api-17: the dialect cannot carry these options (3.1.1
+		// §3.8.3.1), so they have no effect. Said once per client; refusing
+		// them would be a break (decision 46).
+		c.logger.Warn("mqtt.tcp.subscribe_options_ignored",
+			slog.String("hint", "No Local, Retain As Published and Retain Handling need MQTT 5.0"))
+	}
 	options := protocol.SubscribeOptions{
 		QoS:               byte(qos),
 		NoLocal:           so.noLocal,
@@ -338,7 +422,13 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	prev, replaced := c.snapshotSubscription(filter)
 	token := c.addSubscription(filter, options, handler, so.subscriptionID)
 
-	res, err := c.requestAck(ctx, l, "SUBSCRIBE", ackClassSuback, func(id uint16) frameEncoder {
+	// The read loop confirms the registration on a successful SUBACK before
+	// it wakes this goroutine: confirmed here instead, a reconnect landing
+	// between the SUBACK and the confirmation would skip the still-pending
+	// filter in its resubscribe, and the new session would hold no
+	// subscription for it (MQ-P4-sess-141).
+	confirm := func() { c.confirmSubscription(filter, token) }
+	res, err := c.requestAck(ctx, l, "SUBSCRIBE", ackClassSuback, confirm, func(id uint16) frameEncoder {
 		pkt := &protocol.SubscribePacket{
 			Version:       c.version,
 			PacketID:      id,
@@ -355,7 +445,6 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 		c.restoreSubscription(filter, prev, replaced, token)
 		return SubscribeResult{}, err
 	}
-	c.confirmSubscription(filter, token)
 	return SubscribeResult{GrantedQoS: QoS(res.code), ReasonCode: res.code}, nil
 }
 
@@ -390,7 +479,7 @@ func (c *TCPClient) Unsubscribe(ctx context.Context, filter string) error {
 		return ErrNotConnected
 	}
 
-	_, err := c.requestAck(ctx, l, "UNSUBSCRIBE", ackClassUnsuback, func(id uint16) frameEncoder {
+	_, err := c.requestAck(ctx, l, "UNSUBSCRIBE", ackClassUnsuback, nil, func(id uint16) frameEncoder {
 		return &protocol.UnsubscribePacket{
 			Version:  c.version,
 			PacketID: id,
@@ -421,12 +510,12 @@ type frameEncoder interface {
 // it, possibly to a new owner — turns the release into a no-op. These
 // requests are never replayed, so they hold no session state across a
 // reconnect.
-func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, mk func(id uint16) frameEncoder) (ackResult, error) {
+func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, onSuccess func(), mk func(id uint16) frameEncoder) (ackResult, error) {
 	id, gen, err := c.ids.Acquire()
 	if err != nil {
 		return ackResult{}, err
 	}
-	ch := c.registerWaiter(id, want)
+	ch := c.registerWaiterOn(id, want, onSuccess)
 	if err := c.writeFrameCtx(ctx, l, mk(id).Encode); err != nil {
 		c.removeWaiter(id, ch)
 		c.ids.ReleaseAt(id, gen)

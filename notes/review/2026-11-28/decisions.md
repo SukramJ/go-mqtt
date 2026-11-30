@@ -146,3 +146,37 @@ took the recommendation in all four.
 | 41 | MQ-P3-doc-51, -doc-50 | **Now, in the phase-3 fix wave**: a `### Security` section in the Unreleased part of `CHANGELOG.md` (with the verifier's two corrections), `SECURITY.md` (supported: latest release only; no response-time promise) and a README "Security" section; supersedes the phase-0 behaviour-only wording rule for Unreleased |
 | 42 | MQ-P3-api-17 | **Docs now, refusal to the `/v2` ledger**: the per-option 3.1.1 behaviour goes into the godoc (doc-57's text); refusing `WithNoLocal` and the other 5.0-only options on 3.1.1 is a phase-4 ledger row |
 | 43 | Additive API of phase 3 (api-16, api-17's `ProtocolVersion()` accessor, peer-19) | **Phase 4's API pass**, together with api-18 and the `/v2` ledger, so the surface is decided once |
+
+## 2026-11-29, go-mqtt phase 4
+
+Two wizards after the run-1 verification (`phase-4-run1-verify.md`); the owner
+took the recommendation in all five. The held row is named by ID only.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 44 | MQ-P4-api-140, MQ-P4-bound-180 (held) | **Stall fix + doc + opt-in**: bound-180 fixed (the stall verdict becomes a property of the quota, not of one waiter); the `Breaker` doc says a deadline is neutral too; additive `BreakerConfig.SlowPublish` counts a deadline cut only after a measured wait; `context.Canceled` stays neutral; coordinator |
+| 45 | Additive API (decision 43: api-16, api-17 accessor, peer-19, peer-172, api-18) | **The full set**: `PublishSize` + `PacketTooLargeError`, `TCPClient.ProtocolVersion()`, `ConnectResult.SessionExpirySeconds`, `protocol.ErrTopicAliasInvalid`, `AckPacket.Encode`; coordinator |
+| 46 | Version (decision 21, open question 1) | **v1.9.0**; the api-17 refusal of 5.0-only subscribe options on 3.1.1 stays on the ledger for a later `/v2` (doc + warning log now); `SessionStore` and `V3ConnackError` deprecated in v1 (0 consumer references), the lift wave migrates; the `/v2` path through the vanity host is proven |
+| 47 | MQ-P0-api-20, MQ-P4-api-143 | **Refused in v1**: `ErrBadBrokerURL` for userinfo or an empty host, `CHANGELOG.md` behaviour line; lift note for go-homeconnect2mqtt's operator URL |
+| 48 | Scope of the phase-4 run-1 fix wave | **Every confirmed row with a small fix**, notes included; coordinator for API/session/wire/credentials, ≤1 implementer for tests and probes; the rest accepted with a reason; then run 2 |
+
+One wizard after the run-2 verification (`phase-4-run2-verify.md`); the
+owner took the recommendation in all four. Phase 4 converged on run 2 (no
+new confirmed high or medium).
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 49 | Scope of the run-2 fixes | **Every confirmed row** of run 2 in the phase-4 pull request; MQ-P4-conf-203 and MQ-P4-wire-104 accepted with a reason |
+| 50 | MQ-P4-bound-201 | **The verifier's shape**: a stall is judged only while the read loop waits between frames with nothing buffered and has completed a frame since the quota's last progress, compared on the byte counter; decision 38 amended; coordinator |
+| 51 | Run 3 | **Narrow**: one reviewer and a verifier over the run-2 fix delta (flow-control code changes) |
+| 52 | MQ-P4-conc-241 | **Comment corrected**; `Start` on a connected client keeps failing |
+
+One wizard after the run-3 verification (`phase-4-run3-verify.md`); the
+owner took the recommendation in all three. Run 3 yields no new high or
+medium; phase 4 is done.
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 53 | MQ-P4-bound-301, MQ-P4-bound-380 | **Accepted and documented**: the `AckTimeout` doc and `CHANGELOG.md` name the limit (a broker that keeps a packet half-sent, or never leaves the read buffer empty, is not judged); the alternatives bring back MQ-P4-bound-201 or MQ-P1-bound-105; no run 4 |
+| 54 | MQ-P4-sess-302 | **Shape A**: the failed-write cleanup takes the guard of the current link when it owns the quota generation; coordinator |
+| 55 | MQ-P4-conc-304 | **`CHANGELOG.md` wording only**; phase 4 closes |

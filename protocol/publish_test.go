@@ -246,7 +246,7 @@ func TestDecodePublishEmptyTopicWithAliasAccepted(t *testing.T) {
 func roundTripAck(t *testing.T, in *AckPacket) *AckPacket {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := in.EncodeAck(&buf); err != nil {
+	if err := in.Encode(&buf); err != nil {
 		t.Fatalf("EncodeAck: %v", err)
 	}
 	f, err := ReadFrame(&buf, 1<<20)
@@ -302,7 +302,7 @@ func TestEncodeAckPubrelFlag(t *testing.T) {
 	for typ, wantHeader := range cases {
 		var buf bytes.Buffer
 		pkt := &AckPacket{Version: V311, Type: typ, PacketID: 1}
-		if err := pkt.EncodeAck(&buf); err != nil {
+		if err := pkt.Encode(&buf); err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
 		if got := buf.Bytes()[0]; got != wantHeader {
@@ -317,7 +317,7 @@ func TestEncodeAckV5ShortForm(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
 	pkt := &AckPacket{Version: V50, Type: Puback, PacketID: 258}
-	if err := pkt.EncodeAck(&buf); err != nil {
+	if err := pkt.Encode(&buf); err != nil {
 		t.Fatalf("EncodeAck: %v", err)
 	}
 	want := []byte{0x40, 0x02, 0x01, 0x02}
@@ -329,7 +329,7 @@ func TestEncodeAckV5ShortForm(t *testing.T) {
 func TestEncodeAckBadType(t *testing.T) {
 	t.Parallel()
 	pkt := &AckPacket{Version: V50, Type: Publish, PacketID: 1}
-	if err := pkt.EncodeAck(&bytes.Buffer{}); !errors.Is(err, ErrProtocolViolation) {
+	if err := pkt.Encode(&bytes.Buffer{}); !errors.Is(err, ErrProtocolViolation) {
 		t.Fatalf("got %v, want ErrProtocolViolation", err)
 	}
 }
@@ -339,7 +339,7 @@ func TestEncodeAckBadType(t *testing.T) {
 func TestEncodeAckIllegalProperty(t *testing.T) {
 	t.Parallel()
 	pkt := &AckPacket{Version: V50, Type: Puback, PacketID: 1, Properties: &Properties{AssignedClientID: "x"}}
-	if err := pkt.EncodeAck(&bytes.Buffer{}); !errors.Is(err, ErrProtocolViolation) {
+	if err := pkt.Encode(&bytes.Buffer{}); !errors.Is(err, ErrProtocolViolation) {
 		t.Fatalf("got %v, want ErrProtocolViolation", err)
 	}
 }
