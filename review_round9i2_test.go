@@ -4,12 +4,17 @@
 package mqtt
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"sukramj.dev/go-mqtt/protocol"
 )
 
 // Regression tests for the findings of review phase 4, run 2, that the
@@ -190,4 +195,73 @@ func TestStartOnAConnectedClientIsNotAdopted(t *testing.T) {
 	if err := lc.Start(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
 		t.Fatalf("second Start: %v, want ErrAlreadyConnected (the failed Start left the lifecycle unstarted)", err)
 	}
+}
+
+// TestSubscribeWiresTheConfirmHook (MQ-P4-test-244): the guard for
+// Subscribe's own wiring of the MQ-P4-sess-141 fix. A raw broker writes the
+// SUBACK and a PUBLISH on the same filter in one segment; the handler, run
+// by the read loop right after the SUBACK, must see the registration
+// confirmed. Confirmed by the Subscribe goroutine after it wakes (the
+// pre-fix order), the read loop gets there first at GOMAXPROCS=1; at higher
+// GOMAXPROCS that mutation can escape, but the test never fails falsely.
+func TestSubscribeWiresTheConfirmHook(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go r9jSubackThenPublish(ln)
+	c := NewTCPClient(newIntegrationConfig("tcp://"+ln.Addr().String(), "r9j-t244"))
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	var pendingSeen atomic.Int32
+	done := make(chan struct{}, 1)
+	if _, err := c.Subscribe(context.Background(), "cmd", QoS1, func(*Message) {
+		if s, ok := c.snapshotSubscription("cmd"); ok && s.pending {
+			pendingSeen.Add(1)
+		}
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no PUBLISH dispatched")
+	}
+	if pendingSeen.Load() != 0 {
+		t.Fatal("MQ-P4-test-244: the read loop dispatched after the SUBACK while the registration was still pending; " +
+			"want Subscribe to hand the confirmation to the read loop (MQ-P4-sess-141)")
+	}
+}
+
+// r9jSubackThenPublish accepts one MQTT 5.0 client, answers its CONNECT,
+// and answers its SUBSCRIBE with the SUBACK and a QoS 0 PUBLISH on "cmd" in
+// one write; it then drains the connection until the client closes it.
+func r9jSubackThenPublish(ln net.Listener) {
+	conn, err := ln.Accept()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	if _, err := protocol.ReadFrame(br, 1<<20); err != nil { // CONNECT
+		return
+	}
+	if _, err := conn.Write([]byte{0x20, 0x03, 0x00, 0x00, 0x00}); err != nil { // CONNACK, no properties
+		return
+	}
+	f, err := protocol.ReadFrame(br, 1<<20) // SUBSCRIBE
+	if err != nil || len(f.Body) < 2 {
+		return
+	}
+	out := []byte{0x90, 0x04, f.Body[0], f.Body[1], 0x00, 0x01}         // SUBACK: no properties, granted QoS 1
+	out = append(out, 0x30, 0x07, 0x00, 0x03, 'c', 'm', 'd', 0x00, 'x') // PUBLISH QoS 0 "cmd", no properties
+	if _, err := conn.Write(out); err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, br)
 }
