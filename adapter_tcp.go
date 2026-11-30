@@ -386,8 +386,9 @@ type link struct {
 	handlerSince atomic.Int64
 
 	// idleRead is the read byte count plus one at which the read loop
-	// began waiting for a frame with nothing buffered, zero while it is
-	// inside a frame or acting on one; frameAt is the monotonic time (see
+	// began waiting for a frame with nothing buffered, zero while it reads
+	// a frame that was already buffered or acts on one; a frame that starts
+	// arriving while it waits moves the byte count away from it; frameAt is the monotonic time (see
 	// [monoNow]) it last completed a frame. The send-quota stall rule reads
 	// both (see [link.idleSince]).
 	idleRead atomic.Uint64
@@ -649,6 +650,11 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// dropped without a word, and the CONNECT sent without them. An empty
 	// host would dial the local system. Neither error carries the URL.
 	if !supportedScheme(u.Scheme) {
+		if strings.Contains(c.cfg.BrokerURL, "@") {
+			// "user:password@host" parses with the user name as its
+			// scheme: name no part of it (MQ-P4-api-303).
+			return fmt.Errorf("mqtt/tcp: %w: unsupported scheme (userinfo redacted)", ErrBadBrokerURL)
+		}
 		return fmt.Errorf("mqtt/tcp: %w: unsupported scheme %q", ErrBadBrokerURL, u.Scheme)
 	}
 	if u.User != nil {

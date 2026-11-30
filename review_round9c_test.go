@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -285,5 +286,26 @@ func TestV5OnlySubscribeOptionsWarnOnceOn311(t *testing.T) {
 	mu.Unlock()
 	if n != 1 {
 		t.Fatalf("mqtt.tcp.subscribe_options_ignored logged %d times, want once", n)
+	}
+}
+
+// TestUnsupportedSchemeErrorNamesNoUserinfo (MQ-P4-api-303): a BrokerURL
+// without a scheme but with userinfo parses with the user name as its
+// scheme; the error names no part of it.
+func TestUnsupportedSchemeErrorNamesNoUserinfo(t *testing.T) {
+	for _, u := range []string{"tok3n:s3cret@broker:1883", "tok3n@broker:1883", "jd0e:s3cret@[::1]:1883"} {
+		err := NewTCPClient(TCPConfig{BrokerURL: u, ClientID: "x"}).Connect(context.Background())
+		if !errors.Is(err, ErrBadBrokerURL) {
+			t.Errorf("%q: err = %v, want ErrBadBrokerURL", u, err)
+			continue
+		}
+		for _, secret := range []string{"tok3n", "s3cret", "jd0e"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("MQ-P4-api-303: %q: error %q carries %q", u, err, secret)
+			}
+		}
+	}
+	if err := NewTCPClient(TCPConfig{BrokerURL: "ws://broker:1883", ClientID: "x"}).Connect(context.Background()); !strings.Contains(fmt.Sprint(err), `"ws"`) {
+		t.Errorf("a URL without userinfo keeps its scheme in the error: %v", err)
 	}
 }
