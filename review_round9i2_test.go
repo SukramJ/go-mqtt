@@ -5,10 +5,13 @@ package mqtt
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -264,4 +267,43 @@ func r9jSubackThenPublish(ln net.Listener) {
 		return
 	}
 	_, _ = io.Copy(io.Discard, br)
+}
+
+// TestConnectResultSessionExpiryZeroOn311 (MQ-P4-test-247): the requested
+// Session Expiry Interval is a 5.0 property; on 3.1.1 ConnectResult reports
+// zero whatever SessionExpirySeconds asks for (options.go).
+func TestConnectResultSessionExpiryZeroOn311(t *testing.T) {
+	b := newMockBroker(t)
+	cfg := newIntegrationConfig(b.URL(), "r9j-t247a")
+	cfg.ProtocolVersion = ProtocolV311
+	cfg.SessionExpirySeconds = 300
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	if res, _ := c.ConnectResult(); res.SessionExpirySeconds != 0 {
+		t.Fatalf("MQ-P4-test-247: 3.1.1 with SessionExpirySeconds 300: ConnectResult().SessionExpirySeconds = %d, want 0", res.SessionExpirySeconds)
+	}
+}
+
+// TestV5SubscribeOptionsDoNotWarnOn50 (MQ-P4-test-247): the
+// subscribe_options_ignored warning of TestV5OnlySubscribeOptionsWarnOnceOn311
+// is a 3.1.1 one; on 5.0 the options go on the wire and nothing is logged.
+func TestV5SubscribeOptionsDoNotWarnOn50(t *testing.T) {
+	b := newMockBroker(t)
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	cfg := newIntegrationConfig(b.URL(), "r9j-t247b")
+	cfg.Logger = slog.New(slog.NewTextHandler(lockedWriter{w: &buf, mu: &mu}, nil))
+	c := NewTCPClient(cfg)
+	mustConnect(t, c)
+	defer func() { _ = c.Disconnect(context.Background()) }()
+	if _, err := c.Subscribe(context.Background(), "a", QoS1, func(*Message) {}, WithNoLocal()); err != nil {
+		t.Fatalf("Subscribe(a, WithNoLocal) on 5.0: %v", err)
+	}
+	mu.Lock()
+	n := strings.Count(buf.String(), "mqtt.tcp.subscribe_options_ignored")
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("MQ-P4-test-247: mqtt.tcp.subscribe_options_ignored logged %d times on 5.0, want none", n)
+	}
 }
