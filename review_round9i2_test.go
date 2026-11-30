@@ -261,8 +261,10 @@ func r9jSubackThenPublish(ln net.Listener) {
 	if err != nil || len(f.Body) < 2 {
 		return
 	}
-	out := []byte{0x90, 0x04, f.Body[0], f.Body[1], 0x00, 0x01}         // SUBACK: no properties, granted QoS 1
-	out = append(out, 0x30, 0x07, 0x00, 0x03, 'c', 'm', 'd', 0x00, 'x') // PUBLISH QoS 0 "cmd", no properties
+	out := []byte{
+		0x90, 0x04, f.Body[0], f.Body[1], 0x00, 0x01, // SUBACK: no properties, granted QoS 1
+		0x30, 0x07, 0x00, 0x03, 'c', 'm', 'd', 0x00, 'x', // PUBLISH QoS 0 "cmd", no properties
+	}
 	if _, err := conn.Write(out); err != nil {
 		return
 	}
