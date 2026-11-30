@@ -159,3 +159,14 @@ took the recommendation in all five. The held row is named by ID only.
 | 46 | Version (decision 21, open question 1) | **v1.9.0**; the api-17 refusal of 5.0-only subscribe options on 3.1.1 stays on the ledger for a later `/v2` (doc + warning log now); `SessionStore` and `V3ConnackError` deprecated in v1 (0 consumer references), the lift wave migrates; the `/v2` path through the vanity host is proven |
 | 47 | MQ-P0-api-20, MQ-P4-api-143 | **Refused in v1**: `ErrBadBrokerURL` for userinfo or an empty host, `CHANGELOG.md` behaviour line; lift note for go-homeconnect2mqtt's operator URL |
 | 48 | Scope of the phase-4 run-1 fix wave | **Every confirmed row with a small fix**, notes included; coordinator for API/session/wire/credentials, ≤1 implementer for tests and probes; the rest accepted with a reason; then run 2 |
+
+One wizard after the run-2 verification (`phase-4-run2-verify.md`); the
+owner took the recommendation in all four. Phase 4 converged on run 2 (no
+new confirmed high or medium).
+
+| # | Subject | Decision |
+| --- | --- | --- |
+| 49 | Scope of the run-2 fixes | **Every confirmed row** of run 2 in the phase-4 pull request; MQ-P4-conf-203 and MQ-P4-wire-104 accepted with a reason |
+| 50 | MQ-P4-bound-201 | **The verifier's shape**: a stall is judged only while the read loop waits between frames with nothing buffered and has completed a frame since the quota's last progress, compared on the byte counter; decision 38 amended; coordinator |
+| 51 | Run 3 | **Narrow**: one reviewer and a verifier over the run-2 fix delta (flow-control code changes) |
+| 52 | MQ-P4-conc-241 | **Comment corrected**; `Start` on a connected client keeps failing |
