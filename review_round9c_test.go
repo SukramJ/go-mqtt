@@ -62,16 +62,21 @@ func TestQuotaStallVerdictOnContextEnd(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || stall.stalled {
 		t.Fatalf("young quota: err = %v, stall = %+v; want DeadlineExceeded, not stalled", err, stall)
 	}
-	time.Sleep(30 * time.Millisecond)
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Millisecond)
+	// The next two waits end on a ctx whose deadline has already passed, so
+	// the ctx wins over the limit timer and no timer tick (15.6 ms on
+	// Windows) moves the verdict: only the time since the quota's last
+	// progress counts (MQ-P4-test-248). The sleep outlasts both limits, so
+	// a seed that recorded no progress would read as stalled at 50 ms too.
+	time.Sleep(60 * time.Millisecond)
+	ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Millisecond))
 	_, stall, err = q.acquireWithin(ctx, 20*time.Millisecond)
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) || !stall.stalled {
-		t.Fatalf("quota without progress for 30 ms, limit 20 ms: err = %v, stall = %+v; want DeadlineExceeded, stalled", err, stall)
+		t.Fatalf("quota without progress for 60 ms, limit 20 ms: err = %v, stall = %+v; want DeadlineExceeded, stalled", err, stall)
 	}
 	q.seed(1, 1, 0) // a reconnect re-seeds: progress
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Millisecond)
-	_, stall, _ = q.acquireWithin(ctx, 20*time.Millisecond)
+	ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Millisecond))
+	_, stall, _ = q.acquireWithin(ctx, 50*time.Millisecond)
 	cancel()
 	if stall.stalled {
 		t.Fatal("a freshly seeded quota was reported stalled")
