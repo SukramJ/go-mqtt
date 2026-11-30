@@ -362,9 +362,14 @@ under "Changed" give the new behaviour.
   loop that outlives its connection cannot write them into the session of
   the next connection.
 - A `Lifecycle.Start` after `Stop` that overlaps an earlier `Start` still
-  in its first connect no longer returns `ErrLifecycleStopped` and
-  disconnects: the earlier `Start`, failing on the context `Stop`
-  cancelled, cleared the started state the new one had set.
+  in its first connect now owns the lifecycle: once its connect succeeds
+  it returns nil and keeps its session and reconnect loop. The earlier
+  `Start` returns `ErrLifecycleStopped` and touches neither; before, when
+  its connect failed on the context `Stop` cancelled, it cleared the
+  started state of the new one, and when its connect succeeded, it started
+  a second reconnect loop and returned nil although `Stop` had run. With
+  no newer `Start` live, the earlier `Start` still disconnects the session
+  it connected.
 
 ## [1.8.0] - 2026-11-26
 

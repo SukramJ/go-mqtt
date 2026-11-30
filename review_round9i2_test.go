@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 OpenCCU-Loom authors.
+
+package mqtt
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Regression tests for the findings of review phase 4, run 2, that the
+// implementer wave fixed (notes/review/2026-11-28/phase-4-run2-C.md).
+// Helpers carry the r9j prefix.
+
+// TestSupersededStartLeavesTheRestartConnected (MQ-P4-conc-240): Start A
+// connects a real TCPClient and is still in its first OnConnect callback
+// when Stop runs; an explicit Start B (the restart Stop documents) connects
+// a fresh session and starts its loop. When A unwinds it must leave B's
+// session alone: B's Start returned nil and no Stop followed it.
+func TestSupersededStartLeavesTheRestartConnected(t *testing.T) {
+	b := newMockBroker(t)
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9j-c240"))
+	lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour, MaxBackoff: time.Hour, FlapWindow: -1}, c)
+	entered := make(chan struct{})
+	hold := make(chan struct{})
+	var first sync.Once
+	lc.OnConnect(func(context.Context) {
+		isFirst := false
+		first.Do(func() { isFirst = true })
+		if isFirst {
+			close(entered)
+			<-hold // a slow OnConnect (announce, resubscribe) of Start A
+		}
+	})
+	errA := make(chan error, 1)
+	go func() { errA <- lc.Start(context.Background()) }()
+	<-entered
+	if err := lc.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := lc.Start(context.Background()); err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	defer func() { _ = lc.Stop(context.Background()) }()
+	if !c.IsConnected() {
+		t.Fatal("B not connected after its Start returned nil")
+	}
+	close(hold)
+	if err := <-errA; !errors.Is(err, ErrLifecycleStopped) {
+		t.Fatalf("A: %v, want ErrLifecycleStopped (Stop ran during its first connect)", err)
+	}
+	if !c.IsConnected() {
+		t.Fatal("MQ-P4-conc-240: the unwinding Start A disconnected the session of the restart B " +
+			"(B's Start returned nil, no Stop followed); want B's session left alone")
+	}
+}
+
+// r9jGatedConnector blocks each Connect on the gate of its call number and
+// answers with the error stored for that call (nil: connected), whatever
+// the ctx; it counts Disconnects.
+type r9jGatedConnector struct {
+	calls       atomic.Int32
+	disconnects atomic.Int32
+	gates       [4]chan error
+	entered     [4]chan struct{}
+}
+
+func newR9jGatedConnector() *r9jGatedConnector {
+	g := &r9jGatedConnector{}
+	for i := range g.gates {
+		g.gates[i] = make(chan error, 1)
+		g.entered[i] = make(chan struct{})
+	}
+	return g
+}
+
+func (g *r9jGatedConnector) Connect(context.Context) error {
+	n := g.calls.Add(1) - 1
+	close(g.entered[n])
+	return <-g.gates[n]
+}
+
+func (g *r9jGatedConnector) Disconnect(context.Context) error {
+	g.disconnects.Add(1)
+	return nil
+}
+
+// r9jStartAsync runs lc.Start on its own goroutine and waits until it is in
+// Connect call n.
+func r9jStartAsync(lc *Lifecycle, g *r9jGatedConnector, n int) <-chan error {
+	errc := make(chan error, 1)
+	go func() { errc <- lc.Start(context.Background()) }()
+	<-g.entered[n]
+	return errc
+}
+
+// TestSupersededStartSucceedsBehindTheRestart (MQ-P4-conc-240): the
+// gated-connector form of TestRestartBehindAnUnwindingStart where A's first
+// connect succeeds. Stop runs while A connects, and then:
+//   - a restart B is live: A returns ErrLifecycleStopped without
+//     disconnecting and without taking B's loop; B stays the owner, and a
+//     Stop after it ends B and a further restart works;
+//   - no restart: A disconnects its session and returns ErrLifecycleStopped
+//     (the Stop-during-Start contract);
+//   - the restart B failed its first connect: no Start is live, so A
+//     disconnects its orphaned session.
+func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
+	t.Run("restart live", func(t *testing.T) {
+		g := newR9jGatedConnector()
+		lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
+		errA := r9jStartAsync(lc, g, 0)
+		_ = lc.Stop(context.Background())
+		errB := r9jStartAsync(lc, g, 1)
+		g.gates[1] <- nil
+		if err := <-errB; err != nil {
+			t.Fatalf("B: %v, want nil", err)
+		}
+		g.gates[0] <- nil
+		if err := <-errA; !errors.Is(err, ErrLifecycleStopped) {
+			t.Fatalf("MQ-P4-conc-240: A returned %v after B took over; want ErrLifecycleStopped, B's loop left alone", err)
+		}
+		if n := g.disconnects.Load(); n != 1 {
+			t.Fatalf("MQ-P4-conc-240: %d Disconnects after A unwound, want 1 (Stop's only; A must not tear down B's session)", n)
+		}
+		if err := lc.Start(context.Background()); !errors.Is(err, ErrLifecycleStarted) {
+			t.Fatalf("Start after B: %v, want ErrLifecycleStarted", err)
+		}
+		if err := lc.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		errC := r9jStartAsync(lc, g, 2)
+		g.gates[2] <- nil
+		if err := <-errC; err != nil {
+			t.Fatalf("restart after the second Stop: %v, want nil", err)
+		}
+		_ = lc.Stop(context.Background())
+		if n := g.calls.Load(); n != 3 {
+			t.Fatalf("%d Connect calls, want 3 (A, B, C; no second loop)", n)
+		}
+	})
+	t.Run("no restart", func(t *testing.T) {
+		g := newR9jGatedConnector()
+		lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
+		errA := r9jStartAsync(lc, g, 0)
+		_ = lc.Stop(context.Background())
+		g.gates[0] <- nil
+		if err := <-errA; !errors.Is(err, ErrLifecycleStopped) {
+			t.Fatalf("A: %v, want ErrLifecycleStopped", err)
+		}
+		if n := g.disconnects.Load(); n != 2 {
+			t.Fatalf("%d Disconnects, want 2 (Stop's and A's teardown of its session)", n)
+		}
+	})
+	t.Run("restart failed", func(t *testing.T) {
+		g := newR9jGatedConnector()
+		lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
+		errA := r9jStartAsync(lc, g, 0)
+		_ = lc.Stop(context.Background())
+		errB := r9jStartAsync(lc, g, 1)
+		g.gates[1] <- ErrAlreadyConnected
+		if err := <-errB; !errors.Is(err, ErrAlreadyConnected) {
+			t.Fatalf("B: %v, want its connect error", err)
+		}
+		g.gates[0] <- nil
+		if err := <-errA; !errors.Is(err, ErrLifecycleStopped) {
+			t.Fatalf("A: %v, want ErrLifecycleStopped", err)
+		}
+		if n := g.disconnects.Load(); n != 2 {
+			t.Fatalf("%d Disconnects, want 2 (no Start is live: A tears its orphaned session down)", n)
+		}
+	})
+}

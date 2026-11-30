@@ -258,15 +258,22 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 	}
 	done := make(chan struct{})
 	l.mu.Lock()
-	if !l.started || l.runs != mine {
-		// Stop ran while the first connect was in flight (and a newer Start
-		// may have begun since, which owns started): it saw no loopDone
-		// to wait for and its Disconnect hit a not-yet-connected session.
-		// Tear the just-established session down instead of leaving it
-		// connected with no reconnect loop behind a Stop that reported
-		// success. (Only Stop clears started — a mere runCtx cancellation
-		// must not disconnect an established session, per the Start
-		// contract.)
+	if l.started && l.runs != mine {
+		// Stop ran while the first connect was in flight and a newer Start
+		// has begun since: started, the connector's session and loopDone
+		// are that Start's. This one only bows out — a Disconnect here
+		// would tear down the restart's live session (MQ-P4-conc-240).
+		l.mu.Unlock()
+		return ErrLifecycleStopped
+	}
+	if !l.started {
+		// Stop ran while the first connect was in flight and no Start is
+		// live: Stop saw no loopDone to wait for and its Disconnect may
+		// have hit a not-yet-connected session. Tear the just-established
+		// session down instead of leaving it connected with no reconnect
+		// loop behind a Stop that reported success. (Only Stop clears
+		// started — a mere runCtx cancellation must not disconnect an
+		// established session, per the Start contract.)
 		l.mu.Unlock()
 		_ = l.connector.Disconnect(ctx)
 		return ErrLifecycleStopped
