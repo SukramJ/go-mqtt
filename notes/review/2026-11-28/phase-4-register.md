@@ -116,3 +116,34 @@ sukramj.dev/go-mqtt/v2@0d6a5b9` resolves and is refused only for the
 
 None for repository settings in this phase. The `v1.9.0` tag after the
 merge needs the owner's go (decision 22).
+
+## Lift wave (2026-12-01 – 2026-12-02, done)
+
+All eight consumers pin v1.9.0: go-hamqtt in its own review, the six
+bridges in L2, openccu-loom in L3.
+
+| Consumer | Took | Pull request, merge commit |
+| --- | --- | --- |
+| go-daikin2mqtt | `PublishSize`, `Breaker.Reset` on connect | #119 `5450e73` |
+| go-homeconnect2mqtt | `BreakerConfig.SlowPublish` 4 s below its 5 s deadline (api-140), `BrokerURL` note (api-20), `PublishSize`, `Breaker.Reset`, stale `ErrNotConnected` comments fixed | #85 `1fca2bf` |
+| go-keba2mqtt | `PublishSize`, `Breaker.Reset` | #19 `8ba7e4e` |
+| go-mtec2mqtt | `PublishSize`, `Breaker.Reset` | #99 `5ffc6c8` |
+| go-unifi2mqtt | `Breaker.Reset`, stale `ErrNotConnected` comments fixed | #64 `7041d0e` |
+| go-zendure2mqtt | `Breaker.Reset` | #87 `2977529` |
+| openccu-loom | `BrokerURL` note and the 3.1.1 `subscribe_options_ignored` warning documented; a `broker_url` with user information is refused on save | #1208 `5331aff3` |
+
+Correction to "no code change is forced" above (go-hamqtt phase 4,
+api-147): v1.9.0 turned tests red — `TestMQTTSessionPublishIsCircuitGated`
+in go-daikin2mqtt, go-homeconnect2mqtt and go-zendure2mqtt (`ErrNotConnected`
+is breaker-neutral) and go-homeconnect2mqtt's encoder test with an empty
+topic. Production code needed no change.
+
+Follow-up: go-homeconnect2mqtt keeps its availability-marker bypass of the
+breaker (owner L2-5, note only).
+
+Releases of the wave, each on the owner's go: go-ha2fabric 0.8.0 (#91
+`6c5788d`), go-daikin2mqtt v0.19.0 (#120 `d2e55f5`), go-homeconnect2mqtt
+v0.21.0 (#86 `7fa0d8b`), go-keba2mqtt v0.5.0 (#20 `dd3260c`), go-mtec2mqtt
+v4.2.0 (#100 `24cf1c9`), go-unifi2mqtt v3.2.0 (#65 `cf02801`),
+go-zendure2mqtt v0.17.0 (#88 `ddcb289`). openccu-loom is merged and not
+released (owner, 2026-12-02).
