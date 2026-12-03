@@ -38,7 +38,7 @@ jobs:
           # poisoned by any job that writes it (CR-P1-sup-03 class).
           cache: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: go
           # Go's CodeQL extractor requires a real compile (build-mode: none
@@ -46,6 +46,6 @@ jobs:
           # the same assumption the `build` CI job already relies on.
           build-mode: autobuild
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:go"
