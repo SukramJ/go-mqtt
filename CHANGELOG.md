@@ -5,6 +5,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-13
+
 ### Changed
 
 - Go 1.27.5 (`go.mod`).
