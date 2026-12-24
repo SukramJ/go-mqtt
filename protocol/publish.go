@@ -232,8 +232,8 @@ func ackTarget(t PacketType) (propTarget, bool) {
 
 // EncodeAck writes the acknowledgement packet to w, as [AckPacket.Encode].
 //
-// Deprecated: use [AckPacket.Encode], the name every other packet type's
-// encoder has.
+// Deprecated: use [AckPacket.Encode], the name the other packet types'
+// encoders have.
 func (p *AckPacket) EncodeAck(w io.Writer) error {
 	return p.Encode(w)
 }

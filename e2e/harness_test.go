@@ -211,15 +211,14 @@ func certsDir(t *testing.T) string {
 	return dir
 }
 
-// clientTLSConfig builds the client's *tls.Config the way the consumers
-// do, through [mqtt.NewClientTLSConfigWithCA] with the e2e CA (see
-// e2e/gencert), so the scenarios exercise the library's constructor
-// against a real broker. Passing a deliberately wrong
-// serverName is how connect_test.go exercises the
-// "TLS fails with wrong ServerName" case: [mqtt.NewClientTLSConfig]'s own
-// doc comment warns that tls.Client does not infer ServerName from the
-// dialed address, so a mismatched one must fail verification rather than
-// silently connect.
+// clientTLSConfig builds the client's *tls.Config through
+// [mqtt.NewClientTLSConfigWithCA] with the e2e CA (see e2e/gencert), so the
+// scenarios exercise the library's constructor against a real broker. Passing
+// a deliberately wrong serverName is how connect_test.go exercises the "TLS
+// fails with wrong ServerName" case: [mqtt.NewClientTLSConfig]'s own doc
+// comment warns that tls.Client does not infer ServerName from the dialed
+// address, so a mismatched one must fail verification rather than silently
+// connect.
 func clientTLSConfig(t *testing.T, serverName string) *tls.Config {
 	t.Helper()
 	cfg, err := mqtt.NewClientTLSConfigWithCA(serverName, filepath.Join(certsDir(t), "ca.pem"), false)

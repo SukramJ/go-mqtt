@@ -400,9 +400,7 @@ func FuzzPublishDecodeRoundTrip(f *testing.F) {
 		}
 		// The decoder takes a Response Topic as the string it is; the
 		// encoder also applies the topic-name rules to it
-		// ([MQTT-3.3.2-14]). Rejecting it inbound would let
-		// one publisher end every subscriber's connection, so the two stay
-		// apart and such a packet has no round trip.
+		// ([MQTT-3.3.2-14]), so such a packet has no round trip.
 		if p1.Properties != nil && p1.Properties.ResponseTopic != "" && ValidateTopicName(p1.Properties.ResponseTopic) != nil {
 			return
 		}

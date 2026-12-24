@@ -174,8 +174,8 @@ func TestMalformedPubackTearsDownAndKeepsSessionState(t *testing.T) {
 		pubErr <- c.Publish(ctx, "t/1", []byte("x"), QoS1, false)
 	}()
 
-	// Wait until the broker received the PUBLISH: only then is the ack waiter
-	// registered (the store entry comes first).
+	// Wait until the broker received the PUBLISH: by then the ack waiter and
+	// the store entry exist.
 	if !lcPoll(2*time.Second, func() bool { return len(b.Published()) == 1 }) {
 		t.Fatal("in-flight QoS 1 publish never reached the broker")
 	}

@@ -45,7 +45,7 @@ const (
 	Pingreq PacketType = 12
 	// Pingresp answers a PINGREQ.
 	Pingresp PacketType = 13
-	// Disconnect announces an orderly close.
+	// Disconnect announces the close of the connection.
 	Disconnect PacketType = 14
 	// Auth is a step of enhanced authentication (MQTT 5.0 only).
 	Auth PacketType = 15
@@ -200,8 +200,7 @@ func midFrame(err error) error {
 
 // writePacket writes a complete control packet: the fixed-header byte,
 // the variable-byte-integer remaining length, then the body. The header
-// and length are buffered and written in a single call so a partial
-// write never leaves a truncated fixed header on the wire.
+// and length go to w in one Write call, the body in a second.
 func writePacket(w io.Writer, header byte, body []byte) error {
 	if len(body) > maxVarint {
 		return fmt.Errorf("%w: body %d bytes", ErrFrameTooLarge, len(body))
@@ -418,8 +417,8 @@ func (c *cursor) readVarint() (uint32, error) {
 // rules of §1.5.4: invalid UTF-8 ([MQTT-1.5.4-1], 3.1.1 [MQTT-1.5.3-1])
 // and U+0000 anywhere in the string ([MQTT-1.5.4-2], 3.1.1
 // [MQTT-1.5.3-2]) are refused. Either makes the packet
-// malformed (§4.13), so both are surfaced wrapping
-// [ErrMalformedPacket] rather than handed on as a corrupt topic/property.
+// malformed (§4.13): both are reported as [ErrMalformedPacket], or
+// recorded as a content fault while a V50 PUBLISH is decoded.
 func (c *cursor) readString() (string, error) {
 	n, err := c.readUint16()
 	if err != nil {

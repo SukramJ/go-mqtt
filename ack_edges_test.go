@@ -3,14 +3,14 @@
 
 package mqtt
 
-// Ack-waiting edge cases publish.go's requestAck/publishAcked share with
-// no other test in this package: input validation that fails before any
-// I/O, a broker-rejected PUBACK/PUBREC surfacing as *ReasonError, a
-// duplicate PUBREC once the exchange has already moved to the PUBREL
-// state, packet-identifier exhaustion, a SessionStore.Save failure, an
-// oversized frame rejected locally, and — via a broker double that never
-// acknowledges anything — ctx cancellation, ack timeout and connection
-// loss while a SUBSCRIBE/UNSUBSCRIBE is still in flight.
+// Ack-waiting edge cases publish.go's requestAck/publishAcked: input
+// validation that fails before any I/O, a broker-rejected PUBACK/PUBREC
+// surfacing as *ReasonError, a duplicate PUBREC once the exchange has already
+// moved to the PUBREL state, packet-identifier exhaustion, a
+// SessionStore.Save failure, an oversized frame rejected locally, and — via a
+// broker double that never acknowledges anything — ctx cancellation, ack
+// timeout and connection loss while a SUBSCRIBE/UNSUBSCRIBE is still in
+// flight.
 
 import (
 	"bufio"

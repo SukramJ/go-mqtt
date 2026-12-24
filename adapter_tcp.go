@@ -21,7 +21,7 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// Client-side defaults. All are overridable through [TCPConfig].
+// Client-side defaults, overridable through [TCPConfig], and fixed bounds.
 const (
 	// defaultMaxPacketSize is the inbound frame cap (and advertised
 	// Maximum Packet Size) used when [TCPConfig.MaximumPacketSize] is zero.
@@ -40,14 +40,13 @@ const (
 	// defaultAckTimeout bounds how long Publish/Subscribe wait for the
 	// broker acknowledgement before giving up.
 	defaultAckTimeout = 20 * time.Second
-	// defaultMaxInflight / defaultReceiveMaximum is the 16-bit ceiling the
-	// spec assigns when a Receive Maximum is absent (§3.1.2.11.3).
+	// defaultReceiveMaximum is the 16-bit ceiling the spec assigns when a
+	// Receive Maximum is absent (§3.1.2.11.3).
 	defaultReceiveMaximum = 65535
 
 	// minBrokerPacketSize is the smallest broker Maximum Packet Size the
-	// client accepts: its largest control packet of fixed size, an MQTT 5.0
-	// acknowledgement with a reason code and an empty property block
-	// (2 + 2 + 1 + 1 bytes).
+	// client accepts: the size of an MQTT 5.0 acknowledgement with a reason
+	// code and an empty property block (2 + 2 + 1 + 1 bytes).
 	minBrokerPacketSize = 6
 )
 
@@ -152,8 +151,9 @@ type TCPConfig struct {
 	Will *Will
 	// Logger receives structured diagnostics. Defaults to [slog.Default].
 	Logger *slog.Logger
-	// OnResubscribeError, when set, is told about every subscription the
-	// client could not restore after a reconnect: with a *[ReasonError]
+	// OnResubscribeError, when set, is told about a subscription the client
+	// could not restore after a reconnect (not when the connection or the
+	// connect's ctx ends before the SUBACK): with a *[ReasonError]
 	// when the broker rejected it in its SUBACK, with an error wrapping
 	// [protocol.ErrProtocolViolation] when the new session's broker
 	// advertised the feature the subscription needs as unavailable
@@ -339,8 +339,8 @@ type link struct {
 	// socket in response to the DISCONNECT, or the keep-alive loop failing
 	// its ping — tears it down without signalling a lost connection (which
 	// would trigger a spurious lifecycle reconnect after an intentional
-	// shutdown). Every teardownLink call site outside Disconnect itself
-	// passes l.graceful.Load().
+	// shutdown). The loops and writeFrame pass l.graceful.Load() to
+	// teardownLink.
 	graceful atomic.Bool
 
 	// writeFailed is set when a write or flush on this link failed (see
@@ -411,8 +411,9 @@ type link struct {
 // [Connector] (Connect + Disconnect) so a [Lifecycle] can drive its full
 // lifecycle, plus [ConnectionNotifier] for event-driven reconnects.
 //
-// Lock ordering. Two locks nest; every other lock is a leaf, released
-// before the next one is taken.
+// Lock ordering. connMu, link.settleMu and waitersMu are held while
+// another lock is taken; the others are leaves, released before the next
+// one is taken.
 //
 // connMu is outermost and held across blocking work by design: it
 // serialises Connect and Disconnect end to end — the dial, the CONNACK
@@ -431,7 +432,7 @@ type link struct {
 // link.sendMu is held across one frame's Write and Flush, bounded by the
 // AckTimeout write deadline and an earlier ctx deadline; nothing else is
 // taken while it is held. teardownLink runs once per link (closeOnce):
-// settleMu, then waitersMu, then quota.mu, and the socket is closed last.
+// settleMu, waitersMu, ids.mu, quota.mu, and the socket is closed last.
 // The publish path takes quota.mu, ids.mu, waitersMu, store.mu and sendMu
 // in that order, each released before the next. subsMu is released before
 // handlers run, and taken under waitersMu only by a successful SUBACK's
@@ -777,7 +778,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 
 	c.applySession(result)
 	// Capture the session generations this link owns, AFTER applySession has
-	// re-seeded them: quota.reset bumps the quota generation on every
+	// re-seeded them: quota.seed bumps the quota generation on every
 	// connect, ids.Reset only on a discarded session, so reading both here
 	// pins the right pair for a resumed and a clean session alike. The read
 	// loop releases against these (see [link.quotaGen]).
@@ -1112,10 +1113,9 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 }
 
 // replaySubscriptions re-sends every registered subscription on a fresh
-// connection. Without this a CleanStart=true reconnect (the common bridge
-// configuration) silently loses every SUBSCRIBE from the previous socket
-// and inbound command topics stop being delivered even though the broker
-// happily accepts publishes to them.
+// connection. Without this a CleanStart=true reconnect silently loses every
+// SUBSCRIBE from the previous socket and inbound command topics stop being
+// delivered even though the broker happily accepts publishes to them.
 //
 // It is fire-and-log: the SUBACK is awaited in a detached goroutine that
 // only surfaces a rejection, so a slow or hostile broker cannot stall the
@@ -1421,9 +1421,8 @@ func (s *sendLock) Unlock() { <-s.slot() }
 // pre-publish session replay, or a newer connection has since been
 // established — only the socket is closed: failing the shared waiters and
 // quota, or signalling a lost connection, would sabotage the healthy
-// current link. connMu makes that state unreachable through Connect/
-// Disconnect themselves; the guard is defence in depth for the replay
-// window, where the link exists but was never published.
+// current link. Connect reaches that state when the replay fails, where the
+// link exists but was never published.
 //
 // The socket is closed last, after the waiters, the quota, the link pointer
 // and the lost signal: closing a TLS connection can block (see
@@ -1807,7 +1806,7 @@ func buildWill(v protocol.Version, w *Will) *protocol.Will {
 // property block) it is always a no-op.
 //
 // Since the property decoder validates these value ranges itself
-// (ErrMalformedPacket from DecodeConnack), both branches below are
+// (ErrMalformedPacket from DecodeConnack), the two checks for 0 below are
 // unreachable through Connect and remain purely as defence in depth for a
 // future decode path that bypasses the property table.
 func validateConnackLimits(v protocol.Version, ack *protocol.ConnackPacket) error {
@@ -1822,8 +1821,8 @@ func validateConnackLimits(v protocol.Version, ack *protocol.ConnackPacket) erro
 		return fmt.Errorf("mqtt/tcp: %w: broker CONNACK Maximum Packet Size is 0", protocol.ErrProtocolViolation)
 	}
 	if p.MaximumPacketSize != nil && *p.MaximumPacketSize < minBrokerPacketSize {
-		// Not a Protocol Error, but a session this client cannot run: it
-		// could not send its own acknowledgements or PINGREQ within it.
+		// Not a Protocol Error, but a session this client does not run: an
+		// acknowledgement with a reason code may not fit in it.
 		return fmt.Errorf("mqtt/tcp: %w: broker CONNACK Maximum Packet Size %d is below %d",
 			protocol.ErrProtocolViolation, *p.MaximumPacketSize, minBrokerPacketSize)
 	}

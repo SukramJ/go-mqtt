@@ -23,9 +23,9 @@ import (
 // out a single delayed or dropped PINGRESP — a GC pause, a scheduler stall
 // on a CPU-throttled host, a momentary network blip — without a spurious
 // ping_timeout + reconnect, while still catching a genuinely half-open
-// socket within 2×pingInterval (§3.1.2.10: the client SHOULD close after a
-// reasonable time without PINGRESP; two intervals is this client's
-// reasonable time).
+// socket 2×pingInterval after the first unanswered PINGREQ (§3.1.2.10: the
+// client SHOULD close after a reasonable time without PINGRESP; two intervals
+// is this client's reasonable time).
 const pingTimeoutThreshold = 2
 
 // peerNoiseBurst and peerNoiseEvery bound the warnings for repeatable peer
@@ -259,8 +259,7 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 
 // handlePublish decodes an inbound PUBLISH, resolves any topic alias,
 // dispatches it to matching handlers and drives the receiver-side QoS
-// handshake. It returns false when a topic-alias violation forced the
-// connection down.
+// handshake. It returns false when the connection is going down.
 func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 	pub, err := protocol.DecodePublish(c.version, frame.Header, frame.Body)
 	var content *protocol.PublishContentError
@@ -279,9 +278,9 @@ func (c *TCPClient) handlePublish(l *link, frame protocol.Frame) bool {
 		// A Malformed Packet is fatal (§4.13.1): close the connection with
 		// reason 0x81 rather than logging and reading on. Swallowing it would
 		// leave a QoS 1/2 malformed PUBLISH unacknowledged (its packet id was
-		// never decoded), so a broker that keeps it unacked retransmits it
-		// forever — a warn-log livelock instead of a clean teardown. This
-		// mirrors the topic-alias-violation path below.
+		// never decoded), so the broker would keep it in flight and send it
+		// again on each resumed session ([MQTT-4.4.0-1]). This mirrors the
+		// topic-alias-violation path below.
 		c.logger.Warn("mqtt.tcp.malformed_publish", slog.String("err", err.Error()))
 		c.protocolError(l, protocol.MalformedPacketReason)
 		return false
@@ -397,7 +396,8 @@ func (c *TCPClient) resolveTopicAlias(l *link, pub *protocol.PublishPacket) (str
 // handleInboundQoS2 implements the exactly-once receiver (method A): the
 // first PUBLISH for an identifier is dispatched, recorded and PUBREC'd; a
 // duplicate re-sends only the PUBREC without re-dispatching. It returns
-// false when the link died while the handler ran.
+// false when the link died while the handler ran or the peer exceeded the
+// Receive Maximum.
 func (c *TCPClient) handleInboundQoS2(l *link, pub *protocol.PublishPacket) bool {
 	if c.storeContains(pub.PacketID, StoredInboundID) {
 		// Already delivered; re-acknowledge without re-dispatching.
@@ -641,7 +641,7 @@ func (c *TCPClient) underLink(l *link, update func()) bool {
 }
 
 // handlePubrec advances a QoS 2 exchange past the PUBREC leg. A success
-// code atomically supersedes the stored PUBLISH with a PUBREL and resends
+// code supersedes the stored PUBLISH with a PUBREL and resends
 // it (autonomously, so a resumed session with no waiter still completes); a
 // failure code aborts the exchange and reports a *ReasonError to the
 // waiter. A duplicate PUBREC in the PUBREL state just re-sends the PUBREL.
@@ -696,8 +696,7 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 	// No state for this identifier: the exchange was completed, aborted or
 	// discarded with a previous session. §4.3.3 still requires an answer —
 	// the sender keeps the message in flight until its PUBREL arrives, so a
-	// warn-and-continue leaves the broker retransmitting this PUBREC (and
-	// this branch re-logging) for the connection's lifetime. Release it with
+	// warn-and-continue leaves the exchange open at the broker. Release it with
 	// 0x92 Packet Identifier not found (§3.6.2.1), the reason code that says
 	// exactly what happened; on an MQTT 3.1.1 link the PUBREL carries no
 	// reason code and the bare packet unsticks the peer just the same.
@@ -800,10 +799,9 @@ func (c *TCPClient) sendAck(l *link, t protocol.PacketType, id uint16) {
 }
 
 // sendAckReason writes a PUBACK/PUBREC/PUBREL/PUBCOMP carrying reason,
-// logging (but not tearing down on) a transient write failure — the read
-// loop will observe the socket error on its next read. On an MQTT 3.1.1
-// link the encoder omits the reason code (the dialect has none), so the
-// same call emits the plain two-byte acknowledgement body.
+// logging a failure; a failed write has torn the link down in writeFrame. On
+// an MQTT 3.1.1 link the encoder omits the reason code (the dialect has
+// none), so the same call emits the plain two-byte acknowledgement body.
 func (c *TCPClient) sendAckReason(l *link, t protocol.PacketType, id uint16, reason protocol.ReasonCode) {
 	ack := &protocol.AckPacket{Version: c.version, Type: t, PacketID: id, ReasonCode: reason}
 	if err := c.writeFrame(l, ack.Encode); err != nil && !isStopping(l) {
@@ -813,7 +811,7 @@ func (c *TCPClient) sendAckReason(l *link, t protocol.PacketType, id uint16, rea
 }
 
 // storeContains reports whether an entry for (id, kind) is present. It runs
-// on the read-loop hot path (once per inbound ack and QoS 2 PUBLISH), so it
+// on the read-loop hot path (for each inbound ack and QoS 2 PUBLISH), so it
 // prefers a store's O(1) [containsStore.Contains] over the O(n log n)
 // snapshot-and-sort of [SessionStore.All]; a store that does not implement
 // the fast path falls back to a linear scan.
@@ -866,9 +864,9 @@ func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
 //
 // A PUBLISH carrying MQTT 5.0 Subscription Identifiers (§3.3.4) says which
 // subscriptions it was forwarded for, and those are then the only ones it
-// reaches. Everything else falls back to matching the topic against every
-// registered filter, which is all a v3.1.1 link or an identifier-less
-// subscription offers.
+// reaches. Everything else falls back to matching the topic against the
+// filters registered without one, which is all a v3.1.1 link or an
+// identifier-less subscription offers.
 //
 // The distinction is not cosmetic. A broker may send one copy of a PUBLISH
 // per matching subscription, so a client holding two overlapping filters gets
@@ -880,9 +878,10 @@ func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
 // the client can attribute; see [WithSubscriptionID].
 //
 // An identifier the client does not know is dropped rather than broadened
-// into a topic match: it names a subscription this process did not register
-// — a session resumed from a previous run, say — and guessing a handler for
-// it would deliver a message to code that never asked for it.
+// into a topic match: it names a subscription this client has no
+// registration for — one the broker still holds after a failed Unsubscribe,
+// say — and guessing a handler for it would deliver a message to code that
+// never asked for it.
 func (c *TCPClient) dispatch(l *link, msg *Message) {
 	c.subsMu.RLock()
 	handlers := make([]MessageHandler, 0, len(c.subs))
@@ -927,8 +926,7 @@ func (c *TCPClient) dispatch(l *link, msg *Message) {
 		// dropped one, because the doubling is invisible and the drop is
 		// this line. It is also the signature of a broker or intermediary
 		// that accepted a Subscription Identifier and did not stamp the
-		// messages it forwarded — which no compliant server does, and
-		// which nothing else in the client can detect.
+		// messages it forwarded, as [MQTT-3.3.4-3] requires.
 		//
 		// The topic is deliberately NOT logged. Everything read off the
 		// connection is, to a static analyser, indistinguishable from the
@@ -962,8 +960,7 @@ func (c *TCPClient) dispatch(l *link, msg *Message) {
 // on the read loop's goroutine, so an unrecovered panic would end the
 // process. The panic is logged with its stack — not its value and not the
 // topic, both of which may carry peer data — and delivery continues; the
-// message is acknowledged as if the handler had returned, as an HTTP server
-// does for a panicking request handler. A consumer that wants a panic to be
+// message is acknowledged as if the handler had returned. A consumer that wants a panic to be
 // fatal recovers and exits itself.
 //
 // The first peerNoiseBurst panics of a client are logged with the stack,
@@ -1051,9 +1048,9 @@ func (c *TCPClient) warnPeerNoise(l *link, msg string, args ...any) {
 }
 
 // containsID reports whether id is among the identifiers a PUBLISH carried.
-// A linear scan because the list is one entry in every case a broker
-// produces except a shared subscription overlap, and allocating a set per
-// inbound message on the read loop would cost more than it saves.
+// A linear scan because the list is short — one entry per subscription the
+// copy was sent for — and allocating a set per inbound message on the read
+// loop would cost more than it saves.
 func containsID(ids []uint32, id uint32) bool {
 	return slices.Contains(ids, id)
 }

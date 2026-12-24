@@ -119,7 +119,8 @@ type BreakerConfig struct {
 // Countable failures are broker-side symptoms: [ErrAckTimeout],
 // [ErrConnectionLost], and a *[ReasonError] whose code says the broker
 // itself is in trouble — 0x80 Unspecified error, 0x83 Implementation
-// specific error, 0x97 Quota exceeded. Everything else stays neutral:
+// specific error, 0x97 Quota exceeded. An error the client does not
+// define counts too. Neutral are:
 //
 //   - [ErrNotConnected]: the publish failed fast before any bytes reached
 //     the wire, and a link that is down is the reconnect loop's business.
@@ -144,8 +145,8 @@ type BreakerConfig struct {
 // [Breaker.Reset] closes the circuit, for a caller that knows the broker
 // is healthy again — after a reconnect, say.
 //
-// A Breaker is safe for concurrent use and adds no overhead beyond one
-// mutex acquisition per publish.
+// A Breaker is safe for concurrent use; it takes its mutex briefly
+// before and after a publish, not during it.
 type Breaker struct {
 	pub Publisher
 	cfg BreakerConfig
@@ -502,8 +503,7 @@ func countableFailure(ctx context.Context, err error, slow bool) bool {
 	if re, ok := errors.AsType[*ReasonError](err); ok {
 		return countableReason(re.Code)
 	}
-	// Unknown transport-level failure (e.g. a wrapped net error from a
-	// mid-publish teardown): count it — false negatives here would keep
-	// a wedged link hammering the AckTimeout.
+	// An unknown failure, such as one of another [Publisher]: count it —
+	// taken as neutral, it could keep the circuit closed over a dead link.
 	return true
 }

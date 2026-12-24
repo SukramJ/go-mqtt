@@ -250,7 +250,7 @@ func TestBreakerIgnoresLocalValidationErrors(t *testing.T) {
 }
 
 // TestCountableFailureClassification pins the neutral-vs-countable table
-// for every error shape TCPClient.Publish can return.
+// for the error shapes of TCPClient.Publish listed here.
 func TestCountableFailureClassification(t *testing.T) {
 	t.Parallel()
 
@@ -403,8 +403,8 @@ func TestCompleteOutboundBooksAgainstItsOwnSession(t *testing.T) {
 
 // TestGracefulTeardownFromReadLoopDoesNotSignalLost proves a socket drop
 // observed by the read loop while a Disconnect is in flight is treated as the
-// graceful shutdown it is. A broker closes the connection the moment it reads
-// the DISCONNECT, so the read error routinely beats Disconnect's own
+// graceful shutdown it is. A broker may close the connection as soon as it
+// reads the DISCONNECT, so the read error can beat Disconnect's own
 // teardown; a connection-lost signal from that path would drive a [Lifecycle]
 // into a reconnect right after an intentional shutdown.
 func TestGracefulTeardownFromReadLoopDoesNotSignalLost(t *testing.T) {
@@ -1101,8 +1101,7 @@ func TestFailedReplayKeepsPreviousConnectResult(t *testing.T) {
 // send — a second CONNACK, or a PINGREQ from the broker — tears the
 // connection down with DISCONNECT(0x82) instead of being warn-logged and
 // read past. A peer that sends one has a desynchronised state machine, so
-// every frame after it is suspect; every comparable §4.13 violation in the
-// read loop already closes the connection.
+// every frame after it is suspect, as after a malformed packet.
 func TestServerSentClientOnlyPacketIsFatal(t *testing.T) {
 	t.Parallel()
 

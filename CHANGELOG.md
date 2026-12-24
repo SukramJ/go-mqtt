@@ -541,6 +541,12 @@ does not ask for one sees exactly the previous behaviour.
   twice, with nothing in any log. Identifiers turn the broker's
   fan-out into something the client can attribute.
 
+  > **Correction (2026-12-24).** MQTT 5.0 §3.3.4 requires one copy
+  > ([MQTT-3.3.4-2]) and allows one more for each further matching
+  > subscription; how many are sent is the broker's choice. Mosquitto
+  > 2.1.2 sends one per subscription, as measured. The same holds for the
+  > README description under 1.6.0.
+
   Three deliberate refusals, each because the silent alternative is
   worse than an error:
   - An identifier the client never registered is **dropped**, not
@@ -945,6 +951,11 @@ ahead of this rewrite:
   `Publish`/`Subscribe` in flight when the socket dropped blocked for
   the full `AckTimeout` instead of failing immediately. Connection loss
   now fails every waiter immediately with `ErrConnectionLost`.
+
+  > **Correction (2026-12-24).** Only a QoS 1 `Publish` waited: v0.x
+  > `Subscribe` returned once the frame was written, as the first entry
+  > under *Changed (BREAKING)* says. The same holds for the
+  > *Fail-fast* entry there.
 - **CONNECT allowed a password without a username**, which MQTT 3.1.1
   §3.1.2.9 forbids (MQTT 5.0 permits it). Validation is now
   version-dependent.

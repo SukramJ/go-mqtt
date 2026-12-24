@@ -134,17 +134,17 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 // a broker may send one copy of a PUBLISH per matching subscription
 // (§3.3.4: one copy is required, [MQTT-3.3.4-2], further copies are
 // allowed; Mosquitto 2.1.2 sends one per subscription on both dialects),
-// so a client holding two overlapping filters receives two copies and — if
-// it decides delivery by re-matching the topic against every filter it
-// holds — invokes every matching handler for each copy. Two overlapping
-// filters then run a handler twice per published message. That was measured
-// against Mosquitto 2.1.2 on both dialects, and for a consumer whose
-// handler performs a write it means a command executes twice with nothing
-// logged.
+// so with such a broker a client holding two overlapping filters receives two
+// copies and — if it decides delivery by re-matching the topic against every
+// filter it holds — invokes every matching handler for each copy. Two
+// overlapping filters then run a handler twice per published message. That
+// was measured against Mosquitto 2.1.2 on both dialects, and for a consumer
+// whose handler performs a write it means a command executes twice with
+// nothing logged.
 //
 // With an identifier set, [TCPClient] delivers a stamped message only to
-// the subscription that identifier names, so overlapping filters cost one
-// handler call per copy and each copy reaches exactly one handler. Choosing
+// the subscriptions its identifiers name, so with distinct identifiers
+// overlapping filters run each handler once per message. Choosing
 // distinct identifiers per subscription is therefore the difference between
 // a broker fan-out the client can attribute and one it can only guess at.
 //
@@ -276,8 +276,8 @@ type Will struct {
 	// (0x01).
 	PayloadFormatUTF8 bool
 	// DelayIntervalSeconds is the MQTT 5.0 Will Delay Interval property
-	// (0x18): the broker waits this long after the connection closes
-	// before publishing the will.
+	// (0x18): the broker waits this long after the connection closes, or
+	// until the session ends if that is earlier, before publishing the will.
 	DelayIntervalSeconds uint32
 	// MessageExpirySeconds is the will Message Expiry Interval property
 	// (0x02).

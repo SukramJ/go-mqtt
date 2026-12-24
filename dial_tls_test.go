@@ -3,12 +3,11 @@
 
 package mqtt
 
-// Coverage for TCPClient.dial's tls:// branches (adapter_tcp.go), which no
-// other test in this package exercises: an unsupported URL scheme, the
-// default-port assignment (both 1883 and 8883) feeding into a dial
-// failure, and a full TLS handshake against a self-signed certificate —
-// both the success path (a trusted root) and the failure path (the
-// default config, which does not trust it).
+// Coverage for TCPClient.dial's tls:// branches (adapter_tcp.go): an
+// unsupported URL scheme, the default-port assignment (both 1883 and 8883)
+// feeding into a dial failure, and a full TLS handshake against a self-signed
+// certificate — both the success path (a trusted root) and the failure path
+// (the default config, which does not trust it).
 //
 // mockShim wraps the scripted mockBroker's own accept/serve loop around a
 // tls.Listener instead of its usual bare TCP one, by constructing the

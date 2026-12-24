@@ -5,8 +5,8 @@ package protocol
 
 // Inbound MQTT UTF-8 strings (topic names and string properties) that are
 // not valid UTF-8 or carry U+0000 make the packet malformed (§1.5.4), and
-// DecodeSuback rejects an unknown protocol version as its four sibling
-// decoders do.
+// DecodeSuback rejects an unknown protocol version as the other decoders
+// that take one do.
 
 import (
 	"errors"
@@ -57,9 +57,9 @@ func TestDecodePublishRejectsMalformedStringProperty(t *testing.T) {
 }
 
 // TestDecodeSubackRejectsUnknownVersion proves DecodeSuback rejects an
-// unsupported protocol version with ErrProtocolViolation (matching its four
-// sibling decoders) rather than misparsing a v5-shaped body as v3 return
-// codes and returning a bogus success.
+// unsupported protocol version with ErrProtocolViolation (as the other
+// decoders that take one do) rather than misparsing a v5-shaped body as v3
+// return codes and returning a bogus success.
 func TestDecodeSubackRejectsUnknownVersion(t *testing.T) {
 	t.Parallel()
 

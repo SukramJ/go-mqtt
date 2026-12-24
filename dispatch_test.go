@@ -271,8 +271,8 @@ func TestSubscriptionIDsAttributeTheBrokersFanOut(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	// Two filters that overlap on ccu/1/PRESS_SHORT/set — the granularity a
-	// consumer reaches for when it wants one subscription per command shape.
+	// Two filters that overlap on ccu/1/PRESS_SHORT/set, one subscription per
+	// command shape.
 	if _, err := c.Subscribe(ctx, "ccu/+/+/set", QoS0, record("shape"), WithSubscriptionID(7)); err != nil {
 		t.Fatalf("Subscribe(shape): %v", err)
 	}
@@ -309,10 +309,10 @@ func TestSubscriptionIDsAttributeTheBrokersFanOut(t *testing.T) {
 // stamped message naming a subscription this process never registered is
 // dropped rather than falling back to matching its topic.
 //
-// The case is a session resumed from a previous run: the broker still holds
-// a subscription with an identifier, and the client that registered it is
-// gone. Falling back to a topic match would hand the message to whichever
-// handler happens to match, i.e. to code that never asked for it.
+// The case is a subscription the broker still holds and the client no longer
+// has registered, after a failed Unsubscribe, say. Falling back to a topic
+// match would hand the message to whichever handler happens to match, i.e. to
+// code that never asked for it.
 func TestUnknownSubscriptionIDIsNotBroadenedIntoATopicMatch(t *testing.T) {
 	t.Parallel()
 
@@ -445,9 +445,8 @@ func TestUnstampedPublishSkipsStampedSubscriptions(t *testing.T) {
 	if _, err := c.Subscribe(ctx, "ccu/+/+/set", QoS0, record("stamped"), WithSubscriptionID(5)); err != nil {
 		t.Fatalf("Subscribe(stamped): %v", err)
 	}
-	// A second subscription on the same client with no identifier — the
-	// shape a consumer produces by adding a broad diagnostic subscribe
-	// beside an attributing command router.
+	// A second subscription on the same client with no identifier: a
+	// broad subscribe beside an attributing one.
 	if _, err := c.Subscribe(ctx, "ccu/#", QoS0, record("broad")); err != nil {
 		t.Fatalf("Subscribe(broad): %v", err)
 	}

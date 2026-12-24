@@ -241,9 +241,9 @@ func TestSplitShared(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Conformance of decoders and encoders
 //
-// Every decode-side rejection below is pinned twice: the illegal byte
-// vector is refused, and the nearest legal vector keeps decoding, so a
-// decoder that rejects too much fails as well.
+// Where a decode-side rejection has a legal neighbour, both are pinned: the
+// illegal byte vector is refused and the nearest legal one keeps decoding,
+// so a decoder that rejects too much fails as well.
 // ---------------------------------------------------------------------------
 
 // encodeErr runs enc and returns its error, discarding the bytes.
@@ -814,8 +814,9 @@ func TestPropertyValueRangesEncode(t *testing.T) {
 	}
 }
 
-// TestPropertyValueRangesSymmetric proves encode and decode share one table:
-// every value one direction refuses, the other refuses too.
+// TestPropertyValueRangesSymmetric compares checkEncodeValue with
+// propertyValueViolation, which the decoder reads too, for every
+// identifier at six sample values.
 func TestPropertyValueRangesSymmetric(t *testing.T) {
 	t.Parallel()
 

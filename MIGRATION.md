@@ -4,7 +4,7 @@ v1.0 is a breaking rewrite: MQTT 5.0 becomes the default wire
 protocol (3.1.1 stays fully supported, opt in explicitly), QoS 2 is
 implemented in both directions, and the client API gained functional
 options instead of growing more positional parameters. This guide
-covers all four consumers of this module: `go-mtec2mqtt`,
+was written for its consumers at v1.0: `go-mtec2mqtt`,
 `go-zendure2mqtt`, `go-homeconnect2mqtt` and `openccu-loom`.
 
 The module path did not change in v1.0 (`github.com/SukramJ/go-mqtt`, no
@@ -141,14 +141,14 @@ set `ProtocolV311`.
 ## Behavior changes (no signature change, but the client acts differently)
 
 - **Fail-fast instead of riding out the ack timeout on a dead link.**
-  v0.x's `Publish`/`Subscribe` left a pending acknowledgement wait
+  v0.x's QoS 1 `Publish` left a pending acknowledgement wait
   running the full `AckTimeout` even after the connection had already
-  dropped. v1.0 fails every in-flight `Publish`/`Subscribe` immediately
-  with `ErrConnectionLost` the moment the drop is detected, and a call
-  made while already disconnected returns `ErrNotConnected`
-  immediately — neither blocks for `AckTimeout` on a link known to be
-  dead. If your code was relying on the timeout as an implicit "give
-  the reconnect a chance" delay, add an explicit retry/backoff around
+  dropped (its `Subscribe` did not wait at all). v1.0 fails every in-flight
+  `Publish`/`Subscribe` immediately with `ErrConnectionLost` the moment the
+  drop is detected, and a call made while already disconnected returns
+  `ErrNotConnected` immediately — neither blocks for `AckTimeout` on a link
+  known to be dead. If your code was relying on the timeout as an implicit
+  "give the reconnect a chance" delay, add an explicit retry/backoff around
   the call instead.
 - **Event-driven reconnect.** `Lifecycle` now reacts to a `TCPClient`
   connection-loss event immediately (and resets its backoff), instead
@@ -182,6 +182,6 @@ set `ProtocolV311`.
 `Connector` (`Connect`/`Disconnect`), `TCPClient.ConnectionLost()`,
 `IsConnected()`, `LastConnectedAt()`, `NewClientTLSConfig`,
 `Lifecycle`/`NewLifecycle`/`DefaultLifecycle`/`OnConnect` all keep
-their v0.x shape and behavior contract. `BrokerURL`, `ClientID`,
+their v0.x signatures. `BrokerURL`, `ClientID`,
 `Username`, `Password`, `KeepAlive`, `DialTimeout`, `AckTimeout`,
 `TLSConfig`, `Logger` on `TCPConfig` are unchanged.

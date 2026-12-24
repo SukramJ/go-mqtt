@@ -11,8 +11,9 @@ import (
 // Sentinel errors returned by the codec. A decode failure caused by the
 // bytes wraps [ErrMalformedPacket] (or [ErrFrameTooLarge]); an encode-side
 // input violation wraps [ErrProtocolViolation] or [ErrStringTooLong]. A
-// [Version] other than [V311] or [V50], passed to any encoder or decoder,
-// yields [ErrProtocolViolation]. Callers match them with [errors.Is].
+// [Version] other than [V311] or [V50] yields [ErrProtocolViolation],
+// unless a decoder fails before on the bytes it reads ahead of the version
+// check. Callers match them with [errors.Is].
 var (
 	// ErrMalformedPacket indicates a packet whose bytes could not be
 	// decoded per the MQTT spec (truncated field, illegal length,

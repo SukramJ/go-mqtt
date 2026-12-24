@@ -196,8 +196,7 @@ e2e-up: e2e-certs ## start the e2e mosquitto + emqx docker containers
 # against the mapped host port is NOT a readiness signal: docker-proxy
 # accepts on the host port the instant the container starts and resets
 # the connection until the process inside listens — EMQX takes tens of
-# seconds to boot in CI. The brokers' own log lines are the only honest
-# marker.
+# seconds to boot in CI. The brokers' own log lines are the marker.
 	@for i in $$(seq 1 120); do \
 	  docker logs gomqtt-e2e-mosquitto 2>&1 | grep "mosquitto version .* running" >/dev/null && break; \
 	  [ $$i -eq 120 ] && { echo "mosquitto not ready after 120s"; docker logs gomqtt-e2e-mosquitto; exit 1; }; \

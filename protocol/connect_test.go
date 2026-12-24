@@ -160,8 +160,8 @@ func TestEncodeConnectIllegalProperty(t *testing.T) {
 	}
 }
 
-// TestEncodeConnectOversizedFields exercises every string/binary field
-// CONNECT.Encode appends: each one, past the 65535-byte wire limit, must
+// TestEncodeConnectOversizedFields exercises the string and binary fields
+// of the CONNECT payload: each one, past the 65535-byte wire limit, must
 // surface ErrStringTooLong rather than silently truncating.
 func TestEncodeConnectOversizedFields(t *testing.T) {
 	t.Parallel()

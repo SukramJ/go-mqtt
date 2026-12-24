@@ -460,8 +460,8 @@ func TestNeutralErrorDuringHalfOpenReleasesProbeSlot(t *testing.T) {
 }
 
 // TestReasonErrorWithErrorCodeCountsWithoutErrorCodeDoesNot proves the
-// *ReasonError classification branch: a code >= 0x80 (IsError() true)
-// counts as a broker-side failure; a code below 0x80 is neutral.
+// *ReasonError classification branch with one code each: 0x97, one of the
+// three that count (0x80, 0x83, 0x97), and a success code, which is neutral.
 func TestReasonErrorWithErrorCodeCountsWithoutErrorCodeDoesNot(t *testing.T) {
 	t.Parallel()
 
@@ -482,7 +482,7 @@ func TestReasonErrorWithErrorCodeCountsWithoutErrorCodeDoesNot(t *testing.T) {
 			t.Fatalf("State() after non-error ReasonCode = %v, want closed (neutral)", got)
 		}
 
-		// QuotaExceeded (0x97) is an error code: counts, and with
+		// QuotaExceeded (0x97) is one of the codes that count, and with
 		// FailureThreshold 1 trips immediately.
 		quotaExceeded := &ReasonError{Packet: "PUBLISH", Code: protocol.QuotaExceeded}
 		fp.setResults(quotaExceeded)

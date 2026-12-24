@@ -44,9 +44,7 @@ jobs:
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: go
-          # Go's CodeQL extractor requires a real compile (build-mode: none
-          # is rejected for Go). autobuild runs the module's `go build` —
-          # the same assumption the `build` CI job already relies on.
+          # autobuild builds the module without a build step here.
           build-mode: autobuild
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

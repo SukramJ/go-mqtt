@@ -4,8 +4,9 @@
 // Package protocol implements the MQTT wire codec — packet encode/decode
 // for both MQTT 3.1.1 (protocol level 4, [V311]) and MQTT 5.0 (protocol
 // level 5, [V50]) — that the client library builds on. One codebase covers
-// both dialects: every packet type takes a [Version] argument (v5 keeps
-// the v3.1.1 field order and adds a property block and/or reason codes). It is deliberately pure-Go with zero third-party
+// both dialects: the packet types that differ between them take a
+// [Version] (v5 keeps the v3.1.1 field order and adds a property block
+// and/or reason codes). It is deliberately pure-Go with zero third-party
 // dependencies, and every decoder is bounds-checked and never panics on
 // arbitrary input (see [ReadFrame] and the cursor decoder in wire.go).
 //
@@ -47,7 +48,7 @@
 //     or out-of-range properties — the value ranges the spec declares a
 //     Protocol Error (Receive Maximum 0, Maximum Packet Size 0, Topic Alias
 //     0, Maximum QoS and the boolean/availability flags outside {0,1}) are
-//     enforced identically in both directions from one table
+//     checked in both directions from one table
 //     ("propertyValueViolation").
 //   - Reason codes ([ReasonCode]) for all MQTT 5.0 control packets.
 //   - Topic name/filter validation and wildcard matching ([MatchTopic],
@@ -65,9 +66,9 @@
 //     many Subscription Identifiers (0x0B); further values are still
 //     validated, then counted in [Properties.Dropped] and not kept, and the
 //     packet is accepted. The specification sets no count limit, so the
-//     cap, not the frame size, bounds the memory a hostile property block
-//     can cost; the [ReadFrame] limit (TCPConfig.MaximumPacketSize in the
-//     client) still bounds the bytes read.
+//     cap bounds how many values a hostile property block can make the
+//     decoder keep; the [ReadFrame] limit (TCPConfig.MaximumPacketSize in
+//     the client) bounds their bytes.
 //   - The property allow-table is direction-blind: it encodes which packet
 //     type may carry a property, not which peer may send it, so a
 //     client-encoded PUBLISH carrying a Subscription Identifier

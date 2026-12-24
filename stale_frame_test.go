@@ -24,7 +24,7 @@ import (
 
 // TestPublishRejectsWildcardResponseTopic proves a wildcarded WithResponseTopic
 // value fails locally (ErrProtocolViolation) instead of transmitting a PUBLISH
-// a conformant broker answers with a connection-tearing DISCONNECT, while a
+// the statement forbids, while a
 // valid Response Topic still publishes.
 func TestPublishRejectsWildcardResponseTopic(t *testing.T) {
 	t.Parallel()

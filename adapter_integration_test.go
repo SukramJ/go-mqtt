@@ -214,7 +214,7 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 		errCh <- c.Publish(ctx, "clean/q1", []byte("x"), QoS1, false)
 	}()
 	// Wait for the broker to receive the PUBLISH, not for the store entry:
-	// the entry exists before the ack waiter does, and a reset in between
+	// the entry exists before the frame is written, and a reset in between
 	// fails the write instead of the waiter.
 	if !lcPoll(2*time.Second, func() bool { return len(b.Published()) == 1 }) {
 		t.Fatal("publish never reached the in-flight state")
@@ -243,8 +243,7 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 	b.SetSessionPresent(false)
 	// The publish waiter is failed the moment the reset is seen, but the read
 	// loop clears the link a beat later. Reconnecting before that lands hits
-	// ErrAlreadyConnected — the same wait every other reset-then-reconnect test
-	// in this suite performs.
+	// ErrAlreadyConnected.
 	if !lcPoll(2*time.Second, func() bool { return !c.IsConnected() }) {
 		t.Fatal("client never cleared the link after the reset")
 	}
@@ -343,10 +342,10 @@ func TestFlowControlCapsInFlightAndDrains(t *testing.T) {
 }
 
 // TestFlowControlDrainsWithSlowSave: a Publish stores its entry before it
-// registers its ack waiter, so a test that acks from the client's store can
-// ack an exchange that has no waiter yet. A slow Save widens that window to
-// 50 ms; the drain acks only what the broker received, which comes after the
-// waiter exists, so every publish still completes.
+// writes the PUBLISH, so a test that acks from the client's store can ack an
+// exchange the broker has not seen. A slow Save widens that window to 50 ms;
+// the drain acks only what the broker received, so every publish still
+// completes.
 func TestFlowControlDrainsWithSlowSave(t *testing.T) {
 	t.Parallel()
 	testFlowControlCapsInFlightAndDrains(t, 50*time.Millisecond)

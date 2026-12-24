@@ -78,8 +78,8 @@ type StoredMessage struct {
 // SessionStore persists the QoS>0 flow-control state of a single MQTT
 // session so an in-flight exchange survives a reconnect that resumes the
 // session (CONNACK Session Present = 1). Implementations MUST be safe for
-// concurrent use: the read loop, the keep-alive loop and application
-// Publish calls all touch the store from different goroutines.
+// concurrent use: the read loop, Connect and application Publish calls
+// touch the store from different goroutines.
 //
 // A TCPClient uses its own in-memory store; no configuration accepts
 // another yet. The methods must return promptly: the read loop calls them
@@ -135,8 +135,7 @@ type getStore interface {
 }
 
 // memStore is the default in-memory [SessionStore]: a mutex-guarded map
-// with a monotonic sequence counter. It is constructor-internal in v1.0;
-// there is no configuration hook to substitute a persistent store yet.
+// with a monotonic sequence counter. No configuration substitutes another.
 type memStore struct {
 	msgs map[storeKey]StoredMessage
 	mu   sync.Mutex
@@ -265,11 +264,10 @@ func (a *idAllocator) Acquire() (id uint16, gen uint64, err error) {
 // handed to a new-session request — freeing it here would let two
 // concurrent exchanges share one identifier on the wire.
 //
-// There is deliberately no unguarded release: every release site in the
-// client (the publish failure paths and the read loop's terminal-ack
-// handling) can be delayed across a teardown + reconnect, so all of them
-// must present the generation they acquired under. The read loop passes the
-// generation captured on its own link.
+// There is deliberately no unguarded release: the publish failure paths and
+// the read loop's terminal-ack handling can be delayed across a teardown +
+// reconnect, so they present the generation they acquired under; the read
+// loop passes the one captured on its own link.
 func (a *idAllocator) ReleaseAt(id uint16, gen uint64) {
 	if id == 0 {
 		return
@@ -303,13 +301,13 @@ func (a *idAllocator) Reset() {
 
 // quota is a counting semaphore bounding the number of concurrently
 // in-flight outbound QoS>0 sends to the broker's Receive Maximum. Beyond
-// the usual acquire/release it supports two connection-lifecycle
-// operations: reset(n) resizes the permit ceiling when a reconnect
-// advertises a different Receive Maximum, and fail() unblocks every waiter
-// at once so a dropped connection does not leave a Publish parked forever.
+// the usual acquire/release it supports two connection-lifecycle operations:
+// seed sets the permit ceiling when a reconnect advertises a different
+// Receive Maximum, and fail() unblocks every waiter at once so a dropped
+// connection does not leave a Publish parked forever.
 //
 // The wake channel is the broadcast primitive: it is closed (and replaced)
-// on every state change so waiters — which select on it together with the
+// when a permit may be free or the quota failed, so waiters — which select on it together with the
 // caller's context — re-evaluate. Capturing the channel under the mutex
 // before selecting closes the lost-wakeup window.
 type quota struct {
@@ -469,18 +467,11 @@ func (q *quota) acquireUntil(ctx context.Context, expired <-chan time.Time, limi
 // any permits notionally held by still-in-flight sends have already been
 // subtracted by the caller.
 //
-// The client resets on (re)connect and passes n = Receive Maximum minus the
-// number of QoS>0 messages still in flight (the resumed-session replay set),
-// so those replayed PUBLISHes stay accounted for against Receive Maximum;
-// each releases its permit only when its terminal ack arrives on the new
-// connection. Because the release of an in-flight permit is driven by the
-// new connection's read loop — which has not started when reset runs — and
-// the previous connection's parked sends were already unblocked by fail()
-// without releasing (their messages survive for replay), no release races
-// this reset and avail never transiently exceeds the ceiling.
-// A stalled Publish goroutine from before the drop that unwinds after this
-// reset releases through [quota.releaseAt], which the generation bump below
-// turns into a no-op.
+// The package tests use it; on (re)connect the client calls [quota.seed]
+// with the Receive Maximum and the QoS>0 messages still in flight, so a
+// replayed PUBLISH stays accounted for until its terminal ack arrives.
+// A stalled Publish goroutine from before the drop releases through
+// [quota.releaseAt], which the new generation turns into a no-op.
 func (q *quota) reset(n int) {
 	q.seed(n, 0, 0)
 }
@@ -543,7 +534,7 @@ func (q *quota) generation() uint64 {
 // fail marks the quota failed and wakes every waiter so each returns
 // [ErrConnectionLost]. Used on connection loss to fail parked sends fast
 // instead of waiting for their context or an ack that will never come. A
-// subsequent reset clears the failed state.
+// subsequent seed clears the failed state.
 func (q *quota) fail() {
 	q.mu.Lock()
 	q.failed = true

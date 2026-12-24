@@ -25,12 +25,12 @@ duplicated as `internal/mqtt` (`internal/north/mqtt` in `openccu-loom`).
 | MQTT 5.0 | Default protocol (`ProtocolV50`) |
 | MQTT 3.1.1 | Supported via `ProtocolVersion: ProtocolV311` |
 | QoS | 0, 1 and 2, both directions, full PUBREC/PUBREL/PUBCOMP handshake |
-| Session resumption | `CleanStart=false` + Session Expiry, on the reconnects of one `TCPClient` (its first connect always starts clean, so a process restart does not resume); unacknowledged QoS>0 state and inbound QoS 2 dedup state are replayed in the order they were stored, paced by the new Receive Maximum |
+| Session resumption | `CleanStart=false` + Session Expiry, on the reconnects of one `TCPClient` (its first connect always starts clean, so a process restart does not resume); unacknowledged QoS>0 state is replayed in the order it was stored, paced by the new Receive Maximum, and the inbound QoS 2 dedup state is kept |
 | Flow control | Receive Maximum (v5) / configurable `MaxInflight` (v3.1.1) enforced as a send-quota semaphore; broker Maximum QoS / Retain Available honored locally |
 | Subscription identifiers | `WithSubscriptionID`-stamped v5 subscriptions are attributed by identifier, not re-matched by topic — see [Subscription identifiers](#subscription-identifiers) for the fail-closed trade |
 | Inbound topic aliases | v5 topic alias table resolved per connection (outbound aliasing is out of scope) |
-| Last Will and Testament | v3.1.1 topic/payload/QoS/retain; v5 adds will properties (delay interval, message expiry, content type, correlation data, user properties) |
-| TLS | `NewClientTLSConfig` / `NewClientTLSConfigWithCA` helpers — always set `ServerName`, optional private-CA bundle, never default to `InsecureSkipVerify` |
+| Last Will and Testament | v3.1.1 topic/payload/QoS/retain; v5 adds will properties (delay interval, message expiry, content type, response topic, correlation data, payload format, user properties) |
+| TLS | `NewClientTLSConfig` / `NewClientTLSConfigWithCA` helpers — take the `ServerName` as a parameter, optional private-CA bundle, never default to `InsecureSkipVerify` |
 | Reconnect lifecycle | `Lifecycle`: exponential backoff + jitter, event-driven via `ConnectionLost()` (immediate reconnect + backoff reset on a drop of a connection that had been stable for `FlapWindow`, not just idle polling; a faster drop is treated as flapping and backs off instead) |
 | Dependencies | Zero third-party — standard library only, including tests |
 
@@ -84,8 +84,8 @@ lc.OnConnect(func(ctx context.Context) {
 	})
 })
 
-// Start blocks until the first connect succeeds (or ctx is done); ctx
-// then governs the WHOLE reconnect loop, not just this call.
+// Start makes one connect attempt and returns its error (ConnectWithRetry
+// keeps trying); ctx then governs the WHOLE reconnect loop.
 if err := lc.Start(context.Background()); err != nil {
 	log.Fatal(err)
 }
@@ -123,12 +123,12 @@ explicit operator opt-in, and it cannot be combined with a CA file.
 
 Pin `ProtocolV311` for a broker that doesn't speak MQTT 5.0 yet. On a
 v5 link, `PublishOption`/`SubscribeOption` attach protocol properties.
-On a v3.1.1 link, which has no property block, they are silently
-no-ops — with one deliberate exception: `WithSubscriptionID` is
-*refused* there rather than dropped, because a caller who believes its
-deliveries are attributable while the client is still re-matching
-topics has the exact failure the option exists to prevent, now
-invisible.
+On a v3.1.1 link, which has no property block, they have no effect (the first
+ignored subscribe option of a client is logged) — with one deliberate
+exception: `WithSubscriptionID` is *refused* there rather than dropped,
+because a caller who believes its deliveries are attributable while the client
+is still re-matching topics has the exact failure the option exists to
+prevent, now invisible.
 
 ```go
 client311 := mqtt.NewTCPClient(mqtt.TCPConfig{
@@ -175,52 +175,43 @@ handler performed its write twice with nothing in any log.
 the identifier of *every* subscription it forwarded a PUBLISH for. So a
 PUBLISH that arrives with **no** identifier was, by the specification,
 forwarded for no stamped subscription, and this client will not
-topic-match it into one: an identifier-less message reaches only
-subscriptions that carry no identifier. The consequence is worth
-stating plainly, because it is the one thing in this module that can
-make a subscription deliver **nothing**:
+topic-match it into one: an identifier-less message reaches only subscriptions
+that carry no identifier. The consequence:
 
 > Against a broker or intermediary that accepts a Subscription
 > Identifier and then does not stamp what it forwards, a stamped
 > subscription receives nothing at all.
 
 This fails closed on purpose. A doubled command is worse than a dropped
-one, because the doubling is invisible and the drop is not: every such
-message is logged once as
+one, because the doubling is invisible and the drop is not: such a message
+that reaches no handler is logged as
 
 ```
 WARN mqtt.tcp.unstamped_publish_dropped stamped_subscriptions=2
 ```
 
-That line is the only signal, and it is also the only way to detect the
-non-compliance at all — nothing else in the client can see it. The
-topic is deliberately absent from it: everything read off the
-connection is, to a static analyser, indistinguishable from the
-password this client wrote to the same connection during CONNECT, so
-logging any of it raises a clear-text-logging alert a reader then has
-to re-derive. A consumer that wants the topic has its own handlers to
-log from.
+The line carries the number of stamped subscriptions, not the topic.
 
 **How to tell whether this applies to you.** Watch for
 `mqtt.tcp.unstamped_publish_dropped` after a subscribe that sets an
 identifier. If it appears, the path between this client and the
 publisher is not stamping: drop the option on that subscription (and
 accept re-matching, with the doubling it implies for overlapping
-filters) or move the deduplication into your handler. If it never
-appears, identifiers are being honoured. Mixing stamped and unstamped
-subscriptions on one client works against a broker that stamps as the
-specification requires: an identifier-less message goes only to the
-unstamped ones, a stamped one only to the subscription it names. It is
-not robust against a broker that forwards a publisher's own Subscription
-Identifier on the copy it sends for an unstamped subscription (measured
-with EMQX 5.8.6): that copy then reaches the stamped subscription the
-identifier names, twice, and the unstamped one never. Where overlapping
-filters must be attributable, stamp all of them.
+filters) or move the deduplication into your handler. If messages
+arrive and it does not appear, identifiers are being honoured. Mixing stamped
+and unstamped subscriptions on one client works against a broker that stamps
+as the specification requires: an identifier-less message goes only to the
+unstamped ones, a stamped one only to the subscription it names. It is not
+robust against a broker that forwards a publisher's own Subscription
+Identifier on the copy it sends for an unstamped subscription (measured with
+EMQX 5.8.6): that copy then reaches the stamped subscription the identifier
+names, twice, and the unstamped one never. Where overlapping filters must be
+attributable, stamp all of them.
 
 **Two further refusals**, each because the silent alternative is worse:
 an identifier the client never registered is dropped rather than
-broadened into a topic match (it names a subscription this process did
-not create — a session resumed from a previous run), and a value
+broadened into a topic match (it names a subscription this client has
+no registration for), and a value
 outside `1..268435455` is refused before the encoder, so the error
 names the value you chose rather than a frame the client did not write.
 
@@ -262,7 +253,7 @@ cancellation, local limit violations
 (`ErrPacketTooLarge`, `ErrPacketIDExhausted`), and client-side wire
 validation errors raised before any bytes reach the broker
 (`protocol.ErrProtocolViolation`, `protocol.ErrMalformedPacket`,
-`protocol.ErrStringTooLong`) are neutral.
+`protocol.ErrStringTooLong`) are neutral. Any other error counts.
 
 A connection drop fails every QoS 1/2 publish in flight with
 `ErrConnectionLost` at once, and each counts: with `FailureThreshold` or more
@@ -272,8 +263,8 @@ after a reconnect.
 
 ## Wiring helpers
 
-Decorating only half the client is the usual shape: a `Breaker` guards the
-publish path, while subscriptions go through the raw client — a breaker there
+A `Breaker` guards the publish path only; subscriptions go through the raw
+client — a breaker there
 would only delay resubscription after a reconnect without preventing anything.
 `SplitClient` joins the two halves back into one `Client`:
 
@@ -312,8 +303,8 @@ are bounds-checked and fuzzed.
   network readable and alterable. Use `tls://` beyond a trusted host. The
   client logs `mqtt.tcp.plaintext_credentials` when it sends a password over
   `tcp://`, and `mqtt.tcp.tls_verification_disabled` when certificate
-  verification is off. Userinfo in `BrokerURL` is not used to log in; set
-  `Username` and `Password`.
+  verification is off. A `BrokerURL` with userinfo is refused
+  (`ErrBadBrokerURL`); set `Username` and `Password`.
 - **Handlers receive publisher data.** Every `Message` field is set by the
   publisher or the broker. Strings are well-formed UTF-8 without U+0000 but
   may hold control characters; `Payload` is arbitrary bytes;
@@ -340,7 +331,7 @@ Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).
 ## Testing
 
 ```sh
-make test          # race-detector unit + integration tests (mock broker), no network
+make test          # race-detector unit + integration tests (mock broker on loopback)
 make test-cover     # tests + coverage report
 make cover-check    # per-package coverage gate (COVER_MIN=90 by default)
 make fuzz-smoke     # 10s per in-process Fuzz target of every package — cheap CI regression net

@@ -139,7 +139,8 @@ func NewLifecycle(cfg LifecycleConfig, connector Connector) *Lifecycle {
 }
 
 // OnConnect registers a callback fired on every successful (re)connect.
-// Typical use: `bridge.AnnounceOnline` + resubscribe.
+// Typical use: publish an online status. [TCPClient] replays its
+// subscriptions itself.
 //
 // Contract: callbacks run synchronously, in registration order, on the
 // goroutine that performed the connect — [Lifecycle.Start]'s caller
@@ -148,14 +149,15 @@ func NewLifecycle(cfg LifecycleConfig, connector Connector) *Lifecycle {
 // so it is cancelled when the lifecycle stops. Three consequences a
 // callback must respect:
 //
-//   - A panic is not contained. Nothing recovers it, so it unwinds the
-//     reconnect-loop goroutine and takes the process down. Recover inside
+//   - A panic is not contained. Nothing here recovers it, so on the
+//     reconnect loop's goroutine it takes the process down. Recover inside
 //     the callback if the work can panic.
 //   - Blocking freezes reconnection. The loop cannot reach its next
 //     select while a callback runs, so a callback that waits on I/O of
 //     unbounded duration stalls every subsequent reconnect attempt.
 //     Hand slow work to a goroutine (and honour the ctx there).
-//   - Calling [Lifecycle.Stop] from inside a callback deadlocks. Stop
+//   - Calling [Lifecycle.Stop] from inside a callback on the loop's
+//     goroutine blocks until Stop's ctx ends, for good without one. Stop
 //     waits for the reconnect loop to exit, and the loop cannot exit while
 //     it is running the callback. Signal a shutdown to another goroutine
 //     instead of calling Stop inline.
@@ -273,9 +275,9 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 		// live: Stop saw no loopDone to wait for and its Disconnect may
 		// have hit a not-yet-connected session. Tear the just-established
 		// session down instead of leaving it connected with no reconnect
-		// loop behind a Stop that reported success. (Only Stop clears
-		// started — a mere runCtx cancellation must not disconnect an
-		// established session, per the Start contract.)
+		// loop behind a Stop that reported success. (After a successful
+		// connect only Stop clears started — a mere runCtx cancellation must
+		// not disconnect an established session, per the Start contract.)
 		l.mu.Unlock()
 		_ = l.connector.Disconnect(ctx)
 		return ErrLifecycleStopped
@@ -520,10 +522,8 @@ func permanentStartError(err error) bool {
 //
 // It exists because [Lifecycle.Start] deliberately makes exactly one connect
 // attempt and reports its outcome: the caller gets to decide whether a broker
-// that is not there at boot is fatal. A daemon almost never wants that — it
-// wants to come up and keep trying — but a tool that must fail loudly does,
-// and the single-attempt contract is what lets both exist. This helper is the
-// daemon half, written once instead of in every consumer.
+// that is not there at boot is fatal. This helper is for a daemon that comes
+// up without one and keeps trying.
 //
 // Once Start returns nil, reconnection is the Lifecycle's own business; this
 // function does not participate in it and returns immediately.

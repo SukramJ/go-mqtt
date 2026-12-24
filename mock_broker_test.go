@@ -13,8 +13,7 @@ package mqtt
 //
 // It lives in a "_test.go" file so that neither it nor the "testing"
 // package is compiled into the library (TestLibraryDoesNotImportTesting
-// guards that); every test file of this package is "package mqtt" and
-// reaches it directly.
+// guards that); the test files of "package mqtt" reach it directly.
 //
 // All accept/reply plumbing is goroutine-safe: the accept loop, the
 // per-connection read loop and every Inject*/scripting call may run
