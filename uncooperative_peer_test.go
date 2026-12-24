@@ -73,8 +73,10 @@ func TestNoReconnectAttemptAfterTheRunContextEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		g.lost <- struct{}{} // first drop: reconnect attempt 2 fails, callback runs
+		// The loop ends ctx itself. A Stop before that would end it from
+		// here, possibly between the loop's last check and its Connect.
+		<-ctx.Done()
 		_ = lc.Stop(context.Background())
-		cancel()
 		if g.afterDone.Load() > 0 {
 			hits++
 		}
