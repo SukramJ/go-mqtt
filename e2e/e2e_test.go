@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package e2e exercises [sukramj.dev/go-mqtt] against real MQTT
 // brokers (mosquitto and emqx) reachable over the network. Every test is

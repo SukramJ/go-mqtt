@@ -32,7 +32,7 @@ upgrade path and [CHANGELOG.md](./CHANGELOG.md) for what changed.
   module. Every Go source file starts with:
   ```go
   // SPDX-License-Identifier: MIT
-  // Copyright (C) 2026 OpenCCU-Loom authors.
+  // Copyright (C) 2026 The go-mqtt Authors.
   ```
   Keep that header and attribution as-is on files carried over from
   openccu-loom / the bridges — do not switch it to a `SukramJ`
@@ -342,7 +342,7 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
 ## Code Conventions Observed
 
 - **License header** on every `.go` file: `SPDX-License-Identifier:
-  MIT` + `Copyright (C) 2026 OpenCCU-Loom authors.` (see above — do
+  MIT` + `Copyright (C) 2026 The go-mqtt Authors.` (see above — do
   not change this to an LGPL header or a `SukramJ` copyright line).
 - **Formatting**: `gofumpt` (stricter gofmt) + `goimports -local
   sukramj.dev/go-mqtt` for import grouping.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package mqtt is a minimal, dependency-free MQTT 3.1.1 and 5.0 client
 // library: a reconnecting TCP/TLS adapter over the wire codec in

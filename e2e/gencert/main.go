@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package main implements gencert, a standalone generator for the
 // throwaway CA and TLS server certificate the e2e test brokers (see

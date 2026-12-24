@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package protocol implements the MQTT wire codec — packet encode/decode
 // for both MQTT 3.1.1 (protocol level 4, [V311]) and MQTT 5.0 (protocol
