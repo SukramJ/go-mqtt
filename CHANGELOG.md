@@ -5,6 +5,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-24
+
 ### Changed
 
 - The heads of the files name "The go-mqtt Authors" (`AUTHORS`), and
