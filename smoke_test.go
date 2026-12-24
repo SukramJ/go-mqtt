@@ -3,12 +3,9 @@
 
 package mqtt
 
-// Smoke coverage for TCPClient wired against mockBroker end to end: this is
-// the one thing no other Phase B test exercises yet (test_mock_broker_test.go
-// drives mockBroker by hand with the protocol package, never through
-// TCPClient; lifecycle_unit_test.go only uses stub Connectors). Phase C owns
-// the exhaustive adapter/session/lifecycle suites — this file just proves
-// Connect/Subscribe/Publish/Disconnect actually wire together.
+// Smoke coverage for TCPClient wired against mockBroker end to end: Connect,
+// Subscribe, Publish and Disconnect in one run. The adapter, session and
+// lifecycle files cover each of them in depth.
 
 import (
 	"context"

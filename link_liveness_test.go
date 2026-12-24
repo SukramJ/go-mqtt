@@ -3,10 +3,9 @@
 
 package mqtt
 
-// Review phase 2 regressions: link liveness. Rows MQ-P2-bound-01 (bytes
-// that keep arriving are liveness for the PINGRESP watchdog) and
-// MQ-P2-peer-03 (the send-quota stall rule does not blame the broker for
-// the client's own blocked read loop).
+// Link liveness: bytes that keep arriving count for the PINGRESP watchdog,
+// and the send-quota stall rule does not blame the broker for the client's
+// own blocked read loop.
 
 import (
 	"bufio"
@@ -20,20 +19,20 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// r7Raw is a one-connection-at-a-time raw broker: the test owns the
+// rawBroker is a one-connection-at-a-time raw broker: the test owns the
 // server side of the socket after the CONNACK.
-type r7Raw struct {
+type rawBroker struct {
 	ln    net.Listener
 	conns chan net.Conn
 }
 
-func newR7Raw(t *testing.T) *r7Raw {
+func newRawBroker(t *testing.T) *rawBroker {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &r7Raw{ln: ln, conns: make(chan net.Conn, 4)}
+	r := &rawBroker{ln: ln, conns: make(chan net.Conn, 4)}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -47,11 +46,11 @@ func newR7Raw(t *testing.T) *r7Raw {
 	return r
 }
 
-func (r *r7Raw) url() string { return "tcp://" + r.ln.Addr().String() }
+func (r *rawBroker) url() string { return "tcp://" + r.ln.Addr().String() }
 
 // serveConnack accepts one connection, reads its CONNECT and answers with
 // connack (a whole frame). The returned channel yields the socket.
-func (r *r7Raw) serveConnack(t *testing.T, connack []byte) <-chan net.Conn {
+func (r *rawBroker) serveConnack(t *testing.T, connack []byte) <-chan net.Conn {
 	t.Helper()
 	out := make(chan net.Conn, 1)
 	go func() {
@@ -70,27 +69,27 @@ func (r *r7Raw) serveConnack(t *testing.T, connack []byte) <-chan net.Conn {
 			return
 		}
 		_, _ = c.Write(connack)
-		out <- &r7BufConn{Conn: c, br: br}
+		out <- &bufferedConn{Conn: c, br: br}
 	}()
 	return out
 }
 
-// r7BufConn keeps the bufio.Reader that read the CONNECT.
-type r7BufConn struct {
+// bufferedConn keeps the bufio.Reader that read the CONNECT.
+type bufferedConn struct {
 	net.Conn
 	br *bufio.Reader
 }
 
-func (c *r7BufConn) Read(p []byte) (int, error) { return c.br.Read(p) }
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.br.Read(p) }
 
-var r7Connack311 = []byte{0x20, 0x02, 0x00, 0x00}
+var connack311 = []byte{0x20, 0x02, 0x00, 0x00}
 
-// r7Trickle sends one PUBLISH QoS 1 (id 7) of remaining length total with
+// tricklePublish sends one PUBLISH QoS 1 (id 7) of remaining length total with
 // its body trickled in chunk-sized pieces every gap, as a broker on a slow
 // link delivers a large message. PINGREQs arriving meanwhile are answered
 // after the frame, as a real broker must (no interleaving inside a frame).
 // It returns the identifiers of the PUBACKs the client sent.
-func r7Trickle(t *testing.T, conn net.Conn, topic string, payload, chunk int, gap time.Duration) (pubacks <-chan uint16, done <-chan struct{}) {
+func tricklePublish(t *testing.T, conn net.Conn, topic string, payload, chunk int, gap time.Duration) (pubacks <-chan uint16, done <-chan struct{}) {
 	t.Helper()
 	var mu sync.Mutex
 	midFrame := false
@@ -155,11 +154,10 @@ func r7Trickle(t *testing.T, conn net.Conn, topic string, payload, chunk int, ga
 	return acks, fin
 }
 
-// TestSlowFrameKeepsTheLinkAlive (MQ-P0-read-60 rest →
-// MQ-P2-bound-01): a frame whose bytes keep arriving is liveness. A
-// PUBLISH that takes longer than the PINGRESP watchdog window to arrive —
-// skipped as oversized on MQTT 3.1.1, or within the limit — must not end a
-// connection over which bytes are flowing; the broker's PINGRESPs queue
+// TestSlowFrameKeepsTheLinkAlive: a frame whose bytes keep arriving is
+// liveness. A PUBLISH that takes longer than the PINGRESP watchdog window to
+// arrive — skipped as oversized on MQTT 3.1.1, or within the limit — must not
+// end a connection over which bytes are flowing; the broker's PINGRESPs queue
 // behind the frame on the stream.
 func TestSlowFrameKeepsTheLinkAlive(t *testing.T) {
 	cases := []struct {
@@ -176,9 +174,9 @@ func TestSlowFrameKeepsTheLinkAlive(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newR7Raw(t)
-			connCh := r.serveConnack(t, r7Connack311)
-			cfg := newIntegrationConfig(r.url(), "r7-slow")
+			r := newRawBroker(t)
+			connCh := r.serveConnack(t, connack311)
+			cfg := newIntegrationConfig(r.url(), "slow")
 			cfg.ProtocolVersion = ProtocolV311
 			cfg.MaximumPacketSize = tc.maxPkt
 			c := NewTCPClient(cfg)
@@ -192,7 +190,7 @@ func TestSlowFrameKeepsTheLinkAlive(t *testing.T) {
 			defer func() { _ = conn.Close() }()
 
 			start := time.Now()
-			acks, fin := r7Trickle(t, conn, "big", tc.payload, tc.chunk, tc.gap)
+			acks, fin := tricklePublish(t, conn, "big", tc.payload, tc.chunk, tc.gap)
 			select {
 			case <-c.ConnectionLost():
 				t.Fatalf("connection torn down after %v while the frame was still arriving "+
@@ -210,16 +208,15 @@ func TestSlowFrameKeepsTheLinkAlive(t *testing.T) {
 	}
 }
 
-// TestBlockedHandlerIsNotAStalledQuota (MQ-P2-peer-03): while a
-// message handler holds the read loop, acknowledgements the broker has
-// already sent cannot be read. The send-quota stall detector must not
-// read that as a broker that withholds acknowledgements and close a
-// healthy connection with DISCONNECT 0x80.
+// TestBlockedHandlerIsNotAStalledQuota: while a message handler holds the
+// read loop, acknowledgements the broker has already sent cannot be read. The
+// send-quota stall detector must not read that as a broker that withholds
+// acknowledgements and close a healthy connection with DISCONNECT 0x80.
 func TestBlockedHandlerIsNotAStalledQuota(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &one})
-	cfg := newIntegrationConfig(b.URL(), "r7-handler")
+	cfg := newIntegrationConfig(b.URL(), "handler")
 	cfg.AckTimeout = 200 * time.Millisecond
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -248,11 +245,11 @@ func TestBlockedHandlerIsNotAStalledQuota(t *testing.T) {
 	t.Logf("A: %v; B: %v", errA, errB)
 
 	// A QoS 1 round trip after the release: its PUBACK comes after every
-	// frame the blocked read loop had pending, so a stall verdict on them
-	// has been reached by then (MQ-P3-test-09); then a marker so the mock
-	// has read any DISCONNECT the client wrote before it.
+	// frame the blocked read loop had pending, so a stall verdict on them has
+	// been reached by then; then a marker so the mock has read any DISCONNECT
+	// the client wrote before it.
 	assertStillConnected(t, c)
-	r8iMarker(t, b, c)
+	publishMarker(t, b, c)
 	if rc, ok := b.LastDisconnectReason(); ok {
 		t.Fatalf("client sent DISCONNECT 0x%02X to a broker that acknowledged everything; "+
 			"the read loop was blocked in a handler, not the broker", byte(rc))
@@ -264,14 +261,14 @@ func TestBlockedHandlerIsNotAStalledQuota(t *testing.T) {
 	}
 }
 
-// TestFrameThatStopsArrivingStillTripsTheWatchdog (MQ-P2-bound-01, the
-// other side): a peer that sends a frame header and then nothing keeps the
-// read loop waiting inside the frame; no bytes arrive, so the watchdog
-// still ends the connection.
+// TestFrameThatStopsArrivingStillTripsTheWatchdog is the other side: a peer
+// that sends a frame header and then nothing keeps the read loop waiting
+// inside the frame; no bytes arrive, so the watchdog still ends the
+// connection.
 func TestFrameThatStopsArrivingStillTripsTheWatchdog(t *testing.T) {
-	r := newR7Raw(t)
-	connCh := r.serveConnack(t, r7Connack311)
-	cfg := newIntegrationConfig(r.url(), "r7-silent")
+	r := newRawBroker(t)
+	connCh := r.serveConnack(t, connack311)
+	cfg := newIntegrationConfig(r.url(), "silent")
 	cfg.ProtocolVersion = ProtocolV311
 	c := NewTCPClient(cfg)
 	c.pingInterval = 40 * time.Millisecond

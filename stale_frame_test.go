@@ -3,12 +3,10 @@
 
 package mqtt
 
-// Regression tests for the round-2 adversarial-review findings that live in
-// the root package: PUBLISH Response Topic wildcard rejection
-// ([MQTT-3.3.2-14]), the read loop dropping a buffered frame once its link
-// has been torn down (so a reconnect's shared allocator/quota/store are not
-// corrupted), and requestAck removing the waiter before releasing the packet
-// id on the ack-timeout path.
+// PUBLISH Response Topic wildcard rejection ([MQTT-3.3.2-14]), the read loop
+// dropping a buffered frame once its link has been torn down (so a
+// reconnect's shared allocator/quota/store are not corrupted), and requestAck
+// removing the waiter before releasing the packet id on the ack-timeout path.
 
 import (
 	"bytes"
@@ -21,7 +19,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Finding: PUBLISH Response Topic must not contain wildcards ([MQTT-3.3.2-14])
+// PUBLISH Response Topic must not contain wildcards ([MQTT-3.3.2-14])
 // ---------------------------------------------------------------------------
 
 // TestPublishRejectsWildcardResponseTopic proves a wildcarded WithResponseTopic
@@ -59,7 +57,7 @@ func TestPublishRejectsWildcardResponseTopic(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding: the old link's read loop must not process buffered frames after
+// The old link's read loop must not process buffered frames after
 // teardown (they would corrupt the reconnect's shared ids/quota/store)
 // ---------------------------------------------------------------------------
 
@@ -90,7 +88,7 @@ func TestReadLoopDropsBufferedFrameAfterLinkStopped(t *testing.T) {
 	if err := ack.Encode(&buf); err != nil {
 		t.Fatalf("encode puback: %v", err)
 	}
-	l := r8iLink(t, c, &buf, nil)
+	l := newPipeLink(t, c, &buf, nil)
 	close(l.stop)
 
 	l.wg.Add(1)
@@ -105,22 +103,22 @@ func TestReadLoopDropsBufferedFrameAfterLinkStopped(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding: requestAck must remove the waiter before releasing the packet id on
+// requestAck must remove the waiter before releasing the packet id on
 // the ack-timeout path
 // ---------------------------------------------------------------------------
 
-// TestRequestAckTimeoutReleasesIDAndWaiter proves the ack-timeout cleanup path
-// leaves no live waiter behind and frees the packet id once the connection
-// ends. Since MQ-P2-sess-110 the id is held by an abandoned waiter until the
-// acknowledgement or the connection's end ([MQTT-2.2.1-3]); marking it
-// abandoned only while its own channel is registered means a concurrent
-// Acquire of a reused id cannot have its fresh waiter clobbered.
+// TestRequestAckTimeoutReleasesIDAndWaiter proves the ack-timeout cleanup
+// path leaves no live waiter behind and frees the packet id once the
+// connection ends. An abandoned waiter holds the id until the acknowledgement
+// or the connection's end ([MQTT-2.2.1-3]); marking it abandoned only while
+// its own channel is registered means a concurrent Acquire of a reused id
+// cannot have its fresh waiter clobbered.
 func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 	t.Parallel()
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "reqack-timeout", ProtocolVersion: ProtocolV50})
 	c.cfg.AckTimeout = 50 * time.Millisecond
-	l := r8iLink(t, c, nil, nil)
+	l := newPipeLink(t, c, nil, nil)
 
 	_, err := c.requestAck(context.Background(), l, "SUBSCRIBE", ackClassSuback, nil, func(id uint16) frameEncoder {
 		return &protocol.SubscribePacket{
@@ -151,7 +149,7 @@ func TestRequestAckTimeoutReleasesIDAndWaiter(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("waiters = %d after the connection ended, want 0", n)
 	}
-	if n := r7IDsInUse(c); n != 0 {
+	if n := clientIDsInUse(c); n != 0 {
 		t.Fatalf("%d packet ids held after the connection ended, want 0 (id not released)", n)
 	}
 }

@@ -77,7 +77,7 @@ type LifecycleConfig struct {
 	OnConnectError func(error)
 }
 
-// DefaultLifecycle returns the MVP default timings: 1s → 30s
+// DefaultLifecycle returns the default timings: 1s → 30s
 // exponential backoff with ±500ms jitter and a 10s flap window.
 func DefaultLifecycle() LifecycleConfig {
 	return LifecycleConfig{
@@ -89,8 +89,8 @@ func DefaultLifecycle() LifecycleConfig {
 }
 
 // Lifecycle drives a [Connector] with automatic reconnect. It is
-// intentionally transport-agnostic: paho, nhooyr, or any future
-// adapter just implements Connector.
+// intentionally transport-agnostic: any adapter that implements
+// Connector will do.
 type Lifecycle struct {
 	cfg       LifecycleConfig
 	connector Connector
@@ -251,7 +251,7 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 		cancel()
 		l.mu.Lock()
 		// Only while no newer Start has begun: after a Stop, a restart may
-		// already be connecting, and started is then its flag (MQ-P4-conc-144).
+		// already be connecting, and started is then its flag.
 		if l.runs == mine {
 			l.started = false
 		}
@@ -264,7 +264,7 @@ func (l *Lifecycle) start(ctx context.Context, stopsSeen *uint64) error {
 		// Stop ran while the first connect was in flight and a newer Start
 		// has begun since: started, the connector's session and loopDone
 		// are that Start's. This one only bows out — a Disconnect here
-		// would tear down the restart's live session (MQ-P4-conc-240).
+		// would tear down the restart's live session.
 		l.mu.Unlock()
 		return ErrLifecycleStopped
 	}

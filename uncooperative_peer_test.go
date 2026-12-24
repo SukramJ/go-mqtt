@@ -22,20 +22,20 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// Regression tests for the findings of review phase 2 (2026-11-29,
-// notes/review/2026-11-28/phase-2-*.md).
+// What bounds a call whose peer does not cooperate, and the order in which an
+// acknowledgement, a teardown and a reconnect touch the shared session state.
 
-// r7Connector is a Connector + ConnectionNotifier whose first firstOK
+// firstOKConnector is a Connector + ConnectionNotifier whose first firstOK
 // Connects succeed and every later one fails; it counts the Connects made
 // with a context that had already ended.
-type r7Connector struct {
+type firstOKConnector struct {
 	calls     atomic.Int32
 	afterDone atomic.Int32
 	firstOK   int32
 	lost      chan struct{}
 }
 
-func (g *r7Connector) Connect(ctx context.Context) error {
+func (g *firstOKConnector) Connect(ctx context.Context) error {
 	n := g.calls.Add(1)
 	if ctx.Err() != nil {
 		g.afterDone.Add(1)
@@ -45,18 +45,18 @@ func (g *r7Connector) Connect(ctx context.Context) error {
 	}
 	return errors.New("refused")
 }
-func (g *r7Connector) Disconnect(context.Context) error { return nil }
-func (g *r7Connector) ConnectionLost() <-chan struct{}  { return g.lost }
+func (g *firstOKConnector) Disconnect(context.Context) error { return nil }
+func (g *firstOKConnector) ConnectionLost() <-chan struct{}  { return g.lost }
 
-// TestNoReconnectAttemptAfterTheRunContextEnds (MQ-P2-conc-106): once the
-// lifecycle's run context is done the loop makes no further connect
-// attempt (and fires no callback for one), even when a connection-lost
-// signal is pending at the same moment.
+// TestNoReconnectAttemptAfterTheRunContextEnds: once the lifecycle's run
+// context is done the loop makes no further connect attempt (and fires no
+// callback for one), even when a connection-lost signal is pending at the
+// same moment.
 func TestNoReconnectAttemptAfterTheRunContextEnds(t *testing.T) {
 	const runs = 60
 	hits := 0
 	for range runs {
-		g := &r7Connector{lost: make(chan struct{}, 1), firstOK: 1}
+		g := &firstOKConnector{lost: make(chan struct{}, 1), firstOK: 1}
 		ctx, cancel := context.WithCancel(context.Background())
 		var once sync.Once
 		lc := NewLifecycle(LifecycleConfig{
@@ -84,11 +84,11 @@ func TestNoReconnectAttemptAfterTheRunContextEnds(t *testing.T) {
 	}
 }
 
-// r7StallingTLSBroker accepts one TLS connection, answers the CONNECT with
+// stallingTLSBroker accepts one TLS connection, answers the CONNECT with
 // an MQTT 5.0 success CONNACK and then never reads again, so the client's
 // send path fills the socket buffers. It returns the broker URL and the
 // client TLS config that trusts it.
-func r7StallingTLSBroker(t *testing.T) (string, *tls.Config) {
+func stallingTLSBroker(t *testing.T) (string, *tls.Config) {
 	t.Helper()
 	cert, err := tls.X509KeyPair([]byte(selfSignedCertPEM), []byte(selfSignedKeyPEM))
 	if err != nil {
@@ -120,14 +120,13 @@ func r7StallingTLSBroker(t *testing.T) (string, *tls.Config) {
 		&tls.Config{RootCAs: pool, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12}
 }
 
-// TestTLSTeardownFailsWaitersPromptly (MQ-P2-conc-104, carried
-// MQ-P1-conc-57): when a write on a tls:// link fails against a peer that
-// stopped reading, the teardown reports the failure and signals the lost
-// connection without first waiting for a TLS close_notify the peer cannot
-// take.
+// TestTLSTeardownFailsWaitersPromptly: when a write on a tls:// link fails
+// against a peer that stopped reading, the teardown reports the failure and
+// signals the lost connection without first waiting for a TLS close_notify
+// the peer cannot take.
 func TestTLSTeardownFailsWaitersPromptly(t *testing.T) {
-	url, tlsCfg := r7StallingTLSBroker(t)
-	cfg := newIntegrationConfig(url, "r7-tls-teardown")
+	url, tlsCfg := stallingTLSBroker(t)
+	cfg := newIntegrationConfig(url, "tls-teardown")
 	cfg.TLSConfig = tlsCfg
 	cfg.AckTimeout = 300 * time.Millisecond
 	c := NewTCPClient(cfg)
@@ -162,21 +161,21 @@ func TestTLSTeardownFailsWaitersPromptly(t *testing.T) {
 	}
 }
 
-// r7wRaw is a raw broker: the test owns the server side of each socket once
-// the CONNACK has been written.
-type r7wRaw struct {
+// smallBufferBroker is a raw broker: the test owns the server side of each
+// socket once the CONNACK has been written.
+type smallBufferBroker struct {
 	ln    net.Listener
 	conns chan net.Conn
 }
 
-func newR7wRaw(t *testing.T) *r7wRaw {
+func newSmallBufferBroker(t *testing.T) *smallBufferBroker {
 	t.Helper()
 	var lc net.ListenConfig
 	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &r7wRaw{ln: ln, conns: make(chan net.Conn, 4)}
+	r := &smallBufferBroker{ln: ln, conns: make(chan net.Conn, 4)}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -190,11 +189,11 @@ func newR7wRaw(t *testing.T) *r7wRaw {
 	return r
 }
 
-func (r *r7wRaw) url() string { return "tcp://" + r.ln.Addr().String() }
+func (r *smallBufferBroker) url() string { return "tcp://" + r.ln.Addr().String() }
 
 // serveConnack accepts one connection, reads its CONNECT and answers with
 // connack. The returned channel yields the socket (nil on failure).
-func (r *r7wRaw) serveConnack(connack []byte) <-chan net.Conn {
+func (r *smallBufferBroker) serveConnack(connack []byte) <-chan net.Conn {
 	out := make(chan net.Conn, 1)
 	go func() {
 		var c net.Conn
@@ -222,18 +221,18 @@ func (r *r7wRaw) serveConnack(connack []byte) <-chan net.Conn {
 }
 
 var (
-	r7wConnack50       = []byte{0x20, 0x03, 0x00, 0x00, 0x00}
-	r7Connack50Resumed = []byte{0x20, 0x03, 0x01, 0x00, 0x00}
+	connack50        = []byte{0x20, 0x03, 0x00, 0x00, 0x00}
+	connack50Resumed = []byte{0x20, 0x03, 0x01, 0x00, 0x00}
 )
 
-// r7StopReading connects a client to a broker that answers the CONNACK and
+// wedgedSendClient connects a client to a broker that answers the CONNACK and
 // then never reads, and wedges the send path with a QoS 0 PUBLISH larger
 // than the socket buffers, written with no deadline but AckTimeout.
-func r7StopReading(t *testing.T, ackTimeout time.Duration) *TCPClient {
+func wedgedSendClient(t *testing.T, ackTimeout time.Duration) *TCPClient {
 	t.Helper()
-	r := newR7wRaw(t)
-	connCh := r.serveConnack(r7wConnack50)
-	cfg := newIntegrationConfig(r.url(), "r7-stopread")
+	r := newSmallBufferBroker(t)
+	connCh := r.serveConnack(connack50)
+	cfg := newIntegrationConfig(r.url(), "stopread")
 	cfg.AckTimeout = ackTimeout
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -246,8 +245,8 @@ func r7StopReading(t *testing.T, ackTimeout time.Duration) *TCPClient {
 	big := bytes.Repeat([]byte{'x'}, 8<<20)
 	go func() { _ = c.Publish(context.Background(), "big", big, QoS0, false) }()
 	// Wait until the big write holds the send path instead of assuming it
-	// does after 300 ms (MQ-P3-test-09). Nothing else writes on this link
-	// meanwhile (the keep-alive interval is 30 s).
+	// does after 300 ms. Nothing else writes on this link meanwhile (the
+	// keep-alive interval is 30 s).
 	if !lcPoll(5*time.Second, func() bool {
 		select {
 		case l.sendMu.slot() <- struct{}{}:
@@ -262,11 +261,11 @@ func r7StopReading(t *testing.T, ackTimeout time.Duration) *TCPClient {
 	return c
 }
 
-// TestDisconnectHonoursCtxWhenBrokerStopsReading (MQ-P2-bound-04):
-// Disconnect is bounded by its ctx; a broker that stopped reading must not
-// hold it for the AckTimeout write deadline.
+// TestDisconnectHonoursCtxWhenBrokerStopsReading: Disconnect is bounded by
+// its ctx; a broker that stopped reading must not hold it for the AckTimeout
+// write deadline.
 func TestDisconnectHonoursCtxWhenBrokerStopsReading(t *testing.T) {
-	c := r7StopReading(t, 5*time.Second)
+	c := wedgedSendClient(t, 5*time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -280,11 +279,11 @@ func TestDisconnectHonoursCtxWhenBrokerStopsReading(t *testing.T) {
 	}
 }
 
-// TestPublishHonoursCtxWhenBrokerStopsReading (MQ-P2-bound-04): a QoS 0
-// Publish is bounded by its ctx, also while another write holds the send
-// path; giving up while waiting for the send path leaves the link up.
+// TestPublishHonoursCtxWhenBrokerStopsReading: a QoS 0 Publish is bounded by
+// its ctx, also while another write holds the send path; giving up while
+// waiting for the send path leaves the link up.
 func TestPublishHonoursCtxWhenBrokerStopsReading(t *testing.T) {
-	c := r7StopReading(t, 5*time.Second)
+	c := wedgedSendClient(t, 5*time.Second)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -299,13 +298,13 @@ func TestPublishHonoursCtxWhenBrokerStopsReading(t *testing.T) {
 	}
 }
 
-// TestPublishCtxDeadlineBoundsTheWrite (MQ-P2-bound-04): a ctx deadline
-// earlier than AckTimeout is the write deadline of the Publish's own
-// write; the cut write still tears the link down.
+// TestPublishCtxDeadlineBoundsTheWrite: a ctx deadline earlier than
+// AckTimeout is the write deadline of the Publish's own write; the cut write
+// still tears the link down.
 func TestPublishCtxDeadlineBoundsTheWrite(t *testing.T) {
-	r := newR7wRaw(t)
-	connCh := r.serveConnack(r7wConnack50)
-	cfg := newIntegrationConfig(r.url(), "r7-ctx-write")
+	r := newSmallBufferBroker(t)
+	connCh := r.serveConnack(connack50)
+	cfg := newIntegrationConfig(r.url(), "ctx-write")
 	cfg.AckTimeout = 5 * time.Second
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -343,13 +342,13 @@ func TestPublishCtxDeadlineBoundsTheWrite(t *testing.T) {
 	}
 }
 
-// TestConnectHonoursCtxDuringReplay (MQ-P2-bound-04): Connect is bounded by
-// its ctx also while it replays a resumed session to a broker that stopped
-// reading, and does not establish the session it could not replay.
+// TestConnectHonoursCtxDuringReplay: Connect is bounded by its ctx also while
+// it replays a resumed session to a broker that stopped reading, and does not
+// establish the session it could not replay.
 func TestConnectHonoursCtxDuringReplay(t *testing.T) {
-	r := newR7wRaw(t)
-	connCh := r.serveConnack(r7wConnack50)
-	cfg := newIntegrationConfig(r.url(), "r7-replay")
+	r := newSmallBufferBroker(t)
+	connCh := r.serveConnack(connack50)
+	cfg := newIntegrationConfig(r.url(), "replay")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 300
 	cfg.AckTimeout = 5 * time.Second
@@ -387,7 +386,7 @@ func TestConnectHonoursCtxDuringReplay(t *testing.T) {
 	}
 
 	// Second connection: Session Present 1, then the broker never reads.
-	connCh = r.serveConnack(r7Connack50Resumed)
+	connCh = r.serveConnack(connack50Resumed)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -408,13 +407,13 @@ func TestConnectHonoursCtxDuringReplay(t *testing.T) {
 	}
 }
 
-// TestDisconnectWithAnEndedCtxStillSendsDisconnect (MQ-P2-bound-04): a ctx
-// that has already ended when Disconnect is called (a shutdown passing its
-// cancelled ctx) still gets the DISCONNECT on the wire, so the broker does
-// not publish the will.
+// TestDisconnectWithAnEndedCtxStillSendsDisconnect: a ctx that has already
+// ended when Disconnect is called (a shutdown passing its cancelled ctx)
+// still gets the DISCONNECT on the wire, so the broker does not publish the
+// will.
 func TestDisconnectWithAnEndedCtxStillSendsDisconnect(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-ended-ctx"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "ended-ctx"))
 	mustConnect(t, c)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -427,8 +426,8 @@ func TestDisconnectWithAnEndedCtxStillSendsDisconnect(t *testing.T) {
 	}
 }
 
-// r7ReadLoops counts the live goroutines running a TCPClient read loop.
-func r7ReadLoops() int {
+// liveReadLoops counts the live goroutines running a TCPClient read loop.
+func liveReadLoops() int {
 	buf := make([]byte, 1<<20)
 	for {
 		n := runtime.Stack(buf, true)
@@ -447,14 +446,14 @@ func r7ReadLoops() int {
 	return count
 }
 
-// TestSecondDisconnectWaitsForTheLoops (MQ-P2-conc-102, carried
-// MQ-P1-conc-165): a Disconnect that finds no current link — a second
-// concurrent Disconnect, or one after a drop — still waits, bounded by its
-// ctx, for the loops of every earlier link, and reports a ctx that ended
-// first instead of returning nil while a read loop still runs a handler.
+// TestSecondDisconnectWaitsForTheLoops: a Disconnect that finds no current
+// link — a second concurrent Disconnect, or one after a drop — still waits,
+// bounded by its ctx, for the loops of every earlier link, and reports a ctx
+// that ended first instead of returning nil while a read loop still runs a
+// handler.
 func TestSecondDisconnectWaitsForTheLoops(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-disc-twice"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "disc-twice"))
 	mustConnect(t, c)
 
 	release := make(chan struct{})
@@ -480,7 +479,7 @@ func TestSecondDisconnectWaitsForTheLoops(t *testing.T) {
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel2()
 	err := c.Disconnect(ctx2)
-	if loops := r7ReadLoops(); err == nil && loops > 0 {
+	if loops := liveReadLoops(); err == nil && loops > 0 {
 		t.Fatalf("second Disconnect returned nil while %d read loop(s) still run; want ctx's error", loops)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -499,10 +498,10 @@ func TestSecondDisconnectWaitsForTheLoops(t *testing.T) {
 	}
 }
 
-// r7Outbound books one outbound QoS 1 exchange on c the way publishAcked
+// bookOutbound books one outbound QoS 1 exchange on c the way publishAcked
 // does — a send permit, an identifier, a waiter and the stored PUBLISH —
 // and returns the identifier and the waiter's channel.
-func r7Outbound(t *testing.T, c *TCPClient) (id uint16, ch chan ackResult) {
+func bookOutbound(t *testing.T, c *TCPClient) (id uint16, ch chan ackResult) {
 	t.Helper()
 	if _, err := c.quota.acquire(context.Background()); err != nil {
 		t.Fatal(err)
@@ -519,18 +518,18 @@ func r7Outbound(t *testing.T, c *TCPClient) (id uint16, ch chan ackResult) {
 	return id, ch
 }
 
-// r7IDInUse reports whether the allocator holds id.
-func r7IDInUse(c *TCPClient, id uint16) bool {
+// clientHoldsID reports whether the allocator holds id.
+func clientHoldsID(c *TCPClient, id uint16) bool {
 	c.ids.mu.Lock()
 	defer c.ids.mu.Unlock()
 	return c.ids.used[id>>6]&(uint64(1)<<(id&63)) != 0
 }
 
-// TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier
-// (MQ-P2-sess-107): the read loop resolves an exchange's waiter before it
-// frees the identifier and the send permit — the order requestAck and
-// publishAcked use — so a Publish that acquires the freed identifier
-// cannot register a waiter the old acknowledgement then resolves.
+// TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier: the read loop
+// resolves an exchange's waiter before it frees the identifier and the send
+// permit — the order requestAck and publishAcked use — so a Publish that
+// acquires the freed identifier cannot register a waiter the old
+// acknowledgement then resolves.
 func TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -547,18 +546,18 @@ func TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := NewTCPClient(newIntegrationConfig("tcp://127.0.0.1:1", "r7-order"))
+			c := NewTCPClient(newIntegrationConfig("tcp://127.0.0.1:1", "order"))
 			c.quota.reset(1)
-			l := r8iLink(t, c, nil, nil)
+			l := newPipeLink(t, c, nil, nil)
 			l.quotaGen, l.idGen = c.quota.generation(), c.ids.generation()
-			id, ch := r7Outbound(t, c)
+			id, ch := bookOutbound(t, c)
 
 			// Hold the waiter table: the ack handler blocks where it signals
 			// the waiter. Nothing may be freed before that point.
 			c.waitersMu.Lock()
 			done := make(chan struct{})
 			go func() { defer close(done); tc.ack(c, l, id) }()
-			freed := lcPoll(200*time.Millisecond, func() bool { return !r7IDInUse(c, id) })
+			freed := lcPoll(200*time.Millisecond, func() bool { return !clientHoldsID(c, id) })
 			c.quota.mu.Lock()
 			avail := c.quota.avail
 			c.quota.mu.Unlock()
@@ -575,16 +574,16 @@ func TestTerminalAckSignalsTheWaiterBeforeFreeingTheIdentifier(t *testing.T) {
 			default:
 				t.Fatal("waiter not signalled")
 			}
-			if r7IDInUse(c, id) {
+			if clientHoldsID(c, id) {
 				t.Fatal("identifier not freed after the waiter was signalled")
 			}
 		})
 	}
 }
 
-// r7GatedStore blocks the first armed Contains until gate is closed, so a
+// containsGatedStore blocks the first armed Contains until gate is closed, so a
 // test can hold a read loop inside its store lookup.
-type r7GatedStore struct {
+type containsGatedStore struct {
 	SessionStore
 	armed   atomic.Bool
 	entered chan struct{}
@@ -592,7 +591,7 @@ type r7GatedStore struct {
 	once    sync.Once
 }
 
-func (g *r7GatedStore) Contains(id uint16, kind StoredKind) bool {
+func (g *containsGatedStore) Contains(id uint16, kind StoredKind) bool {
 	if g.armed.Load() {
 		g.once.Do(func() {
 			close(g.entered)
@@ -602,26 +601,26 @@ func (g *r7GatedStore) Contains(id uint16, kind StoredKind) bool {
 	return g.SessionStore.(containsStore).Contains(id, kind)
 }
 
-// TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange
-// (MQ-P2-sess-05): a read loop that took a PUBACK off its link and is held
-// in the store lookup while the link is torn down and a reconnect resumes
-// the session must not complete the exchange the new session has just
-// replayed: the stored entry, its identifier and its permit belong to the
-// new session from the moment it counts them.
+// TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange: a read loop
+// that took a PUBACK off its link and is held in the store lookup while the
+// link is torn down and a reconnect resumes the session must not complete the
+// exchange the new session has just replayed: the stored entry, its
+// identifier and its permit belong to the new session from the moment it
+// counts them.
 func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
-	cfg := newIntegrationConfig("tcp://127.0.0.1:1", "r7-stale-ack")
+	cfg := newIntegrationConfig("tcp://127.0.0.1:1", "stale-ack")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 300
 	c := NewTCPClient(cfg)
-	gs := &r7GatedStore{SessionStore: c.store, entered: make(chan struct{}), gate: make(chan struct{})}
+	gs := &containsGatedStore{SessionStore: c.store, entered: make(chan struct{}), gate: make(chan struct{})}
 	c.store = gs
 	c.established = true
 	const rm = 4
 	c.quota.reset(rm)
-	l1 := r8iLink(t, c, nil, nil)
+	l1 := newPipeLink(t, c, nil, nil)
 	l1.quotaGen, l1.idGen = c.quota.generation(), c.ids.generation()
 	c.link.Store(l1)
-	id, _ := r7Outbound(t, c)
+	id, _ := bookOutbound(t, c)
 
 	gs.armed.Store(true)
 	acked := make(chan struct{})
@@ -639,7 +638,7 @@ func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
 		res := ConnectResult{SessionPresent: true, ReceiveMaximum: rm, MaximumQoS: QoS2, RetainAvailable: true}
 		c.applySession(res)
 		replayed, _ = c.store.All() // what replaySession puts on the wire
-		l2 := r8iLink(t, c, nil, nil)
+		l2 := newPipeLink(t, c, nil, nil)
 		l2.quotaGen, l2.idGen = c.quota.generation(), c.ids.generation()
 		c.link.Store(l2)
 	}()
@@ -655,7 +654,7 @@ func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
 		if !c.storeContains(id, StoredPublish) {
 			t.Fatalf("the stale PUBACK deleted stored PUBLISH %d after the new session replayed it; want it kept", id)
 		}
-		if !r7IDInUse(c, id) {
+		if !clientHoldsID(c, id) {
 			t.Fatalf("the stale PUBACK freed identifier %d while the new session's DUP uses it; want it held", id)
 		}
 	}
@@ -667,8 +666,8 @@ func TestStaleAckAcrossAResumedReconnectKeepsTheReplayedExchange(t *testing.T) {
 	}
 }
 
-// r7IDsInUse counts the identifiers the allocator holds.
-func r7IDsInUse(c *TCPClient) int {
+// clientIDsInUse counts the identifiers the allocator holds.
+func clientIDsInUse(c *TCPClient) int {
 	c.ids.mu.Lock()
 	defer c.ids.mu.Unlock()
 	n := 0
@@ -680,16 +679,15 @@ func r7IDsInUse(c *TCPClient) int {
 	return n
 }
 
-// TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck (MQ-P2-sess-110):
-// an UNSUBSCRIBE whose caller gave up (ctx or AckTimeout) keeps its packet
-// identifier until the UNSUBACK arrives or the connection ends; reused
-// earlier, a late UNSUBACK would resolve another request that holds it
-// ([MQTT-2.2.1-3]).
+// TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck: an UNSUBSCRIBE
+// whose caller gave up (ctx or AckTimeout) keeps its packet identifier until
+// the UNSUBACK arrives or the connection ends; reused earlier, a late
+// UNSUBACK would resolve another request that holds it ([MQTT-2.2.1-3]).
 func TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck(t *testing.T) {
 	for _, end := range []string{"late UNSUBACK", "connection lost"} {
 		t.Run(end, func(t *testing.T) {
 			b := newMockBroker(t)
-			c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-unsub-id"))
+			c := NewTCPClient(newIntegrationConfig(b.URL(), "unsub-id"))
 			mustConnect(t, c)
 			defer func() { _ = c.Disconnect(context.Background()) }()
 			b.DropNextUnsuback(1)
@@ -698,12 +696,12 @@ func TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck(t *testing.T) {
 			if err := c.Unsubscribe(ctx, "cmd/#"); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("Unsubscribe err = %v, want context.DeadlineExceeded", err)
 			}
-			if n := r7IDsInUse(c); n != 1 {
+			if n := clientIDsInUse(c); n != 1 {
 				t.Fatalf("%d identifiers held after the caller gave up, want 1: the UNSUBSCRIBE is still unanswered", n)
 			}
 			id := uint16(0)
 			for i := 1; i < packetIDSpace; i++ {
-				if r7IDInUse(c, uint16(i)) {
+				if clientHoldsID(c, uint16(i)) {
 					id = uint16(i)
 					break
 				}
@@ -716,7 +714,7 @@ func TestUnansweredUnsubscribeKeepsItsIdentifierUntilTheAck(t *testing.T) {
 			default:
 				b.InjectTCPReset()
 			}
-			if !lcPoll(2*time.Second, func() bool { return r7IDsInUse(c) == 0 }) {
+			if !lcPoll(2*time.Second, func() bool { return clientIDsInUse(c) == 0 }) {
 				t.Fatalf("identifier %d still held after the %s; want it freed", id, end)
 			}
 		})

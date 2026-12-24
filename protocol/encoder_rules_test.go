@@ -10,10 +10,7 @@ import (
 	"testing"
 )
 
-// Regression tests for the codec findings of review phase 1 (2026-11-29,
-// notes/review/2026-11-28/phase-1-P.md).
-
-// TestEncodersApplyTheTopicRules (MQ-P1-wire-04): an encoder refuses what
+// TestEncodersApplyTheTopicRules: an encoder refuses what
 // its own decoder and a conforming peer reject.
 func TestEncodersApplyTheTopicRules(t *testing.T) {
 	alias := uint16(1)
@@ -42,8 +39,8 @@ func TestEncodersApplyTheTopicRules(t *testing.T) {
 	}
 }
 
-// TestEncodeConnectEmptyClientIDNeedsCleanSession311 (MQ-P1-wire-13,
-// [MQTT-3.1.3-7]).
+// TestEncodeConnectEmptyClientIDNeedsCleanSession311: a 3.1.1 CONNECT without
+// a ClientID needs Clean Session 1 ([MQTT-3.1.3-7]).
 func TestEncodeConnectEmptyClientIDNeedsCleanSession311(t *testing.T) {
 	if err := (&ConnectPacket{Version: V311}).Encode(io.Discard); !errors.Is(err, ErrProtocolViolation) {
 		t.Fatalf("err = %v, want ErrProtocolViolation", err)
@@ -56,7 +53,7 @@ func TestEncodeConnectEmptyClientIDNeedsCleanSession311(t *testing.T) {
 	}
 }
 
-// TestSharedSubscriptionRefusesNoLocal (MQ-P1-wire-05, [MQTT-3.8.3-4]).
+// TestSharedSubscriptionRefusesNoLocal: [MQTT-3.8.3-4].
 func TestSharedSubscriptionRefusesNoLocal(t *testing.T) {
 	sub := []Subscription{{Filter: "$share/g/a", Options: SubscribeOptions{NoLocal: true}}}
 	if err := (&SubscribePacket{Version: V50, PacketID: 1, Subscriptions: sub}).Encode(io.Discard); !errors.Is(err, ErrProtocolViolation) {
@@ -72,7 +69,8 @@ func TestSharedSubscriptionRefusesNoLocal(t *testing.T) {
 	}
 }
 
-// TestMatchTopicFailsClosedOnAnInvalidFilter (MQ-P1-api-10).
+// TestMatchTopicFailsClosedOnAnInvalidFilter: a '#' before the last
+// level makes the filter match nothing.
 func TestMatchTopicFailsClosedOnAnInvalidFilter(t *testing.T) {
 	for _, topic := range []string{"a/x", "a/x/b", "a"} {
 		if MatchTopic("a/#/b", topic) {
@@ -84,7 +82,7 @@ func TestMatchTopicFailsClosedOnAnInvalidFilter(t *testing.T) {
 	}
 }
 
-// TestReadFrameCutInsideAFrame (MQ-P1-err-08): a stream cut after the
+// TestReadFrameCutInsideAFrame: a stream cut after the
 // first byte is io.ErrUnexpectedEOF; a close between frames stays io.EOF.
 func TestReadFrameCutInsideAFrame(t *testing.T) {
 	cases := []struct {

@@ -3,8 +3,10 @@
 
 package mqtt
 
-// Review phase 4, run 1: the coordinator's regression tests. Helpers carry
-// the r9c prefix (the implementer's carry r9i).
+// The send quota's stall verdict, the breaker's SlowPublish, and the small
+// public contracts of Connect, Publish and Subscribe: refused broker URLs,
+// packet sizes, the negotiated session expiry and the options MQTT 3.1.1
+// cannot carry.
 
 import (
 	"bytes"
@@ -20,15 +22,15 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestStallRuleHoldsForShortCallerDeadlines (MQ-P4-bound-180): the send
-// quota's stall verdict is judged on the quota's clock, so a caller whose
-// ctx deadline is shorter than AckTimeout still gets a link closed whose
-// broker keeps reading and answering keep-alive but never returns a permit.
+// TestStallRuleHoldsForShortCallerDeadlines: the send quota's stall verdict
+// is judged on the quota's clock, so a caller whose ctx deadline is shorter
+// than AckTimeout still gets a link closed whose broker keeps reading and
+// answering keep-alive but never returns a permit.
 func TestStallRuleHoldsForShortCallerDeadlines(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &one})
-	cfg := newIntegrationConfig(b.URL(), "r9c-b180")
+	cfg := newIntegrationConfig(b.URL(), "short-deadlines")
 	cfg.AckTimeout = 300 * time.Millisecond
 	c := NewTCPClient(cfg)
 	c.pingInterval = 40 * time.Millisecond // PINGRESPs keep bytes arriving
@@ -39,7 +41,7 @@ func TestStallRuleHoldsForShortCallerDeadlines(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for b.ClosedCount() == 0 && b.DisconnectCount() == 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("MQ-P4-bound-180: publishes with a 100 ms deadline (AckTimeout 300 ms) against a broker " +
+			t.Fatal("publishes with a 100 ms deadline (AckTimeout 300 ms) against a broker " +
 				"that withholds the only permit never closed the link; want the stall rule to close it")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -52,9 +54,9 @@ func TestStallRuleHoldsForShortCallerDeadlines(t *testing.T) {
 	}
 }
 
-// TestQuotaStallVerdictOnContextEnd (MQ-P4-bound-180): a waiter that leaves
-// on its ctx reports the stall once the quota has made no progress for the
-// limit, and not before.
+// TestQuotaStallVerdictOnContextEnd: a waiter that leaves on its ctx reports
+// the stall once the quota has made no progress for the limit, and not
+// before.
 func TestQuotaStallVerdictOnContextEnd(t *testing.T) {
 	q := newQuota(0)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
@@ -66,8 +68,8 @@ func TestQuotaStallVerdictOnContextEnd(t *testing.T) {
 	// The next two waits end on a ctx whose deadline has already passed, so
 	// the ctx wins over the limit timer and no timer tick (15.6 ms on
 	// Windows) moves the verdict: only the time since the quota's last
-	// progress counts (MQ-P4-test-248). The sleep outlasts both limits, so
-	// a seed that recorded no progress would read as stalled at 50 ms too.
+	// progress counts. The sleep outlasts both limits, so a seed that
+	// recorded no progress would read as stalled at 50 ms too.
 	time.Sleep(60 * time.Millisecond)
 	ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Millisecond))
 	_, stall, err = q.acquireWithin(ctx, 20*time.Millisecond)
@@ -84,22 +86,21 @@ func TestQuotaStallVerdictOnContextEnd(t *testing.T) {
 	}
 }
 
-// r9cCtxPublisher waits for the caller's context and returns its error, as
+// ctxWaitPublisher waits for the caller's context and returns its error, as
 // a TCPClient does whose broker never acknowledges.
-type r9cCtxPublisher struct{}
+type ctxWaitPublisher struct{}
 
-func (r9cCtxPublisher) Publish(ctx context.Context, _ string, _ []byte, _ QoS, _ bool, _ ...PublishOption) error {
+func (ctxWaitPublisher) Publish(ctx context.Context, _ string, _ []byte, _ QoS, _ bool, _ ...PublishOption) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
 
-// TestBreakerSlowPublishCountsDeadlines (MQ-P4-api-140): without
-// SlowPublish a caller deadline stays neutral (the documented limit); with
-// it, a deadline that cut a publish that ran at least SlowPublish counts,
-// and a cancel never does.
+// TestBreakerSlowPublishCountsDeadlines: without SlowPublish a caller
+// deadline stays neutral (the documented limit); with it, a deadline that cut
+// a publish that ran at least SlowPublish counts, and a cancel never does.
 func TestBreakerSlowPublishCountsDeadlines(t *testing.T) {
 	run := func(slow time.Duration, cancelInstead bool) BreakerState {
-		br := NewBreaker(r9cCtxPublisher{}, BreakerConfig{FailureThreshold: 2, SlowPublish: slow})
+		br := NewBreaker(ctxWaitPublisher{}, BreakerConfig{FailureThreshold: 2, SlowPublish: slow})
 		for range 3 {
 			var ctx context.Context
 			var cancel context.CancelFunc
@@ -118,7 +119,7 @@ func TestBreakerSlowPublishCountsDeadlines(t *testing.T) {
 		t.Errorf("SlowPublish 0, deadline-ended publishes: state %v, want closed (deadline neutral)", got)
 	}
 	if got := run(10*time.Millisecond, false); got != BreakerOpen {
-		t.Errorf("MQ-P4-api-140: SlowPublish 10ms, publishes cut by a 30 ms deadline: state %v, want open", got)
+		t.Errorf("SlowPublish 10ms, publishes cut by a 30 ms deadline: state %v, want open", got)
 	}
 	if got := run(time.Hour, false); got != BreakerClosed {
 		t.Errorf("SlowPublish 1h, publishes cut after 30 ms: state %v, want closed (not slow)", got)
@@ -128,14 +129,13 @@ func TestBreakerSlowPublishCountsDeadlines(t *testing.T) {
 	}
 }
 
-// TestSubackConfirmsBeforeTheWaiterWakes (MQ-P4-sess-141, carried
-// MQ-P2-sess-163): the read loop confirms a Subscribe's registration when
-// it hands over a successful SUBACK, so a reconnect that runs before the
-// Subscribe goroutine resumes still resubscribes the filter; a failure code
-// leaves it pending.
+// TestSubackConfirmsBeforeTheWaiterWakes: the read loop confirms a
+// Subscribe's registration when it hands over a successful SUBACK, so a
+// reconnect that runs before the Subscribe goroutine resumes still
+// resubscribes the filter; a failure code leaves it pending.
 func TestSubackConfirmsBeforeTheWaiterWakes(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9c-141"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "suback-confirm"))
 	mustConnect(t, c)
 	token := c.addSubscription("cmd", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
 	c.registerWaiterOn(4242, ackClassSuback, func() { c.confirmSubscription("cmd", token) })
@@ -147,13 +147,13 @@ func TestSubackConfirmsBeforeTheWaiterWakes(t *testing.T) {
 	before := len(b.Subscriptions())
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
-	r8iMarker(t, b, c)
+	publishMarker(t, b, c)
 	found := false
 	for _, s := range b.Subscriptions()[before:] {
 		found = found || s.Filter == "cmd"
 	}
 	if !found {
-		t.Fatal("MQ-P4-sess-141: a SUBACK arrived but the reconnect before the Subscribe resumed sent no SUBSCRIBE cmd; " +
+		t.Fatal("a SUBACK arrived but the reconnect before the Subscribe resumed sent no SUBSCRIBE cmd; " +
 			"want the read loop to confirm the registration before it wakes the waiter")
 	}
 
@@ -165,9 +165,9 @@ func TestSubackConfirmsBeforeTheWaiterWakes(t *testing.T) {
 	}
 }
 
-// TestBrokerURLRefusesUserinfoAndEmptyHost (MQ-P0-api-20, MQ-P4-api-143):
-// userinfo would be dropped silently and an empty host dials the local
-// system; both are refused, and the error does not carry the URL.
+// TestBrokerURLRefusesUserinfoAndEmptyHost: userinfo would be dropped
+// silently and an empty host dials the local system; both are refused, and
+// the error does not carry the URL.
 func TestBrokerURLRefusesUserinfoAndEmptyHost(t *testing.T) {
 	for _, u := range []string{"tcp://user:s3cret@broker:1883", "tcp://user@broker", "tcp://:1883", "tls://"} {
 		c := NewTCPClient(TCPConfig{BrokerURL: u, ClientID: "x"})
@@ -182,14 +182,14 @@ func TestBrokerURLRefusesUserinfoAndEmptyHost(t *testing.T) {
 	}
 }
 
-// TestPublishSizeAndPacketTooLargeError (MQ-P3-api-16): PublishSize is the
-// size Publish puts on the wire, and Publish refuses exactly the packets
-// above the broker's Maximum Packet Size with a *PacketTooLargeError.
+// TestPublishSizeAndPacketTooLargeError: PublishSize is the size Publish puts
+// on the wire, and Publish refuses exactly the packets above the broker's
+// Maximum Packet Size with a *PacketTooLargeError.
 func TestPublishSizeAndPacketTooLargeError(t *testing.T) {
 	b := newMockBroker(t)
 	limit := uint32(200)
 	b.SetConnackProperties(&protocol.Properties{MaximumPacketSize: &limit})
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9c-a16"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "publish-size"))
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 	opts := []PublishOption{WithContentType("text/plain"), WithUserProperties(UserProperty{Key: "k", Value: "v"})}
@@ -231,8 +231,7 @@ func TestPublishSizeAndPacketTooLargeError(t *testing.T) {
 	}
 }
 
-// TestProtocolVersionAccessor (MQ-P3-api-17): the version with the default
-// applied.
+// TestProtocolVersionAccessor: the version with the default applied.
 func TestProtocolVersionAccessor(t *testing.T) {
 	if v := NewTCPClient(TCPConfig{BrokerURL: "tcp://h"}).ProtocolVersion(); v != ProtocolV50 {
 		t.Errorf("default: %v, want 5.0", v)
@@ -242,11 +241,11 @@ func TestProtocolVersionAccessor(t *testing.T) {
 	}
 }
 
-// TestConnectResultSessionExpiry (MQ-P3-peer-19): the broker's CONNACK
-// value wins, the requested value stands when it sent none.
+// TestConnectResultSessionExpiry: the broker's CONNACK value wins, the
+// requested value stands when it sent none.
 func TestConnectResultSessionExpiry(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r9c-p19")
+	cfg := newIntegrationConfig(b.URL(), "session-expiry")
 	cfg.SessionExpirySeconds = 300
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -263,14 +262,14 @@ func TestConnectResultSessionExpiry(t *testing.T) {
 	}
 }
 
-// TestV5OnlySubscribeOptionsWarnOnceOn311 (MQ-P3-api-17, decision 46): on
-// MQTT 3.1.1 the 5.0-only options still subscribe (no refusal in v1) and the
-// first such Subscribe of a client logs one warning.
+// TestV5OnlySubscribeOptionsWarnOnceOn311: on MQTT 3.1.1 the 5.0-only options
+// still subscribe (no refusal in v1) and the first such Subscribe of a client
+// logs one warning.
 func TestV5OnlySubscribeOptionsWarnOnceOn311(t *testing.T) {
 	b := newMockBroker(t)
 	var buf bytes.Buffer
 	var mu sync.Mutex
-	cfg := newIntegrationConfig(b.URL(), "r9c-a17")
+	cfg := newIntegrationConfig(b.URL(), "v5-options-311")
 	cfg.ProtocolVersion = ProtocolV311
 	cfg.Logger = slog.New(slog.NewTextHandler(lockedWriter{w: &buf, mu: &mu}, nil))
 	c := NewTCPClient(cfg)
@@ -289,9 +288,9 @@ func TestV5OnlySubscribeOptionsWarnOnceOn311(t *testing.T) {
 	}
 }
 
-// TestUnsupportedSchemeErrorNamesNoUserinfo (MQ-P4-api-303): a BrokerURL
-// without a scheme but with userinfo parses with the user name as its
-// scheme; the error names no part of it.
+// TestUnsupportedSchemeErrorNamesNoUserinfo: a BrokerURL without a scheme but
+// with userinfo parses with the user name as its scheme; the error names no
+// part of it.
 func TestUnsupportedSchemeErrorNamesNoUserinfo(t *testing.T) {
 	for _, u := range []string{"tok3n:s3cret@broker:1883", "tok3n@broker:1883", "jd0e:s3cret@[::1]:1883"} {
 		err := NewTCPClient(TCPConfig{BrokerURL: u, ClientID: "x"}).Connect(context.Background())
@@ -301,7 +300,7 @@ func TestUnsupportedSchemeErrorNamesNoUserinfo(t *testing.T) {
 		}
 		for _, secret := range []string{"tok3n", "s3cret", "jd0e"} {
 			if strings.Contains(err.Error(), secret) {
-				t.Errorf("MQ-P4-api-303: %q: error %q carries %q", u, err, secret)
+				t.Errorf("%q: error %q carries %q", u, err, secret)
 			}
 		}
 	}

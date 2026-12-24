@@ -36,8 +36,7 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// mockMaxRemainingLength bounds the frames the broker will read from a
-// client, mirroring the cap a real broker would advertise.
+// mockMaxRemainingLength bounds the frames the broker reads from a client.
 const mockMaxRemainingLength = 16 * 1024 * 1024
 
 // mockAckTimeout bounds how long InjectPublish waits for the client to
@@ -57,10 +56,9 @@ type mockAck struct {
 	ReasonCode protocol.ReasonCode
 }
 
-// mockPublished is a recorded inbound PUBLISH (client -> broker).
-// PacketID is the identifier the client sent (0 for QoS 0); a test that
-// acknowledges by hand acks what the broker received, not what the client
-// stored (MQ-P0-test-02).
+// mockPublished is a recorded inbound PUBLISH (client -> broker). PacketID is
+// the identifier the client sent (0 for QoS 0); a test that acknowledges by
+// hand acks what the broker received, not what the client stored.
 type mockPublished struct {
 	PacketID   uint16
 	Topic      string
@@ -167,11 +165,10 @@ func (b *mockBroker) URL() string { return "tcp://" + b.listener.Addr().String()
 // ConnCount returns the total number of accepted TCP connections.
 func (b *mockBroker) ConnCount() int { return int(b.connCount.Load()) }
 
-// ClosedCount returns how many connections the broker has finished
-// serving (the client closed it, or the broker did). Once it reaches
-// ConnCount, every frame a client sent has been recorded, so a test can
-// assert that something was NOT sent without waiting out a window
-// (MQ-P3-test-09).
+// ClosedCount returns how many connections the broker has finished serving
+// (the client closed it, or the broker did). Once it reaches ConnCount, every
+// frame a client sent has been recorded, so a test can assert that something
+// was NOT sent without waiting out a window.
 func (b *mockBroker) ClosedCount() int { return int(b.closedCount.Load()) }
 
 // ---------------------------------------------------------------------------
@@ -254,8 +251,7 @@ func (b *mockBroker) serve(l *mockLink) {
 		if err := frame.ValidateFlags(); err != nil {
 			// Reserved flags hold fixed values (5.0 [MQTT-2.1.3-1], 3.1.1
 			// [MQTT-2.2.2-1]); a broker closes the connection on wrong ones
-			// (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on 5.0, §4.13)
-			// (MQ-P3-test-05).
+			// (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on 5.0, §4.13).
 			b.complain("mockbroker: %s with fixed-header flags 0x%X: %v", pt, frame.Header&0x0F, err)
 			return
 		}
@@ -346,10 +342,10 @@ func (b *mockBroker) serve(l *mockLink) {
 			}
 			b.recordAck(ack)
 			if ack.ReasonCode.IsError() {
-				// A PUBREC of 0x80 or above ends the exchange and frees
-				// the identifier; a broker sends no PUBREL after it
-				// (§4.3.3, [MQTT-4.3.3-4]). Resolve the InjectPublish
-				// waiter as a PUBCOMP would (MQ-P3-test-01).
+				// A PUBREC of 0x80 or above ends the exchange and frees the
+				// identifier; a broker sends no PUBREL after it (§4.3.3,
+				// [MQTT-4.3.3-4]). Resolve the InjectPublish waiter as a
+				// PUBCOMP would.
 				l.resolve(l.pubcomps, ack.PacketID)
 				continue
 			}
@@ -906,11 +902,10 @@ func (b *mockBroker) RejectNextConnect(reason byte) { b.rejectConnect.arm(reason
 // subsequent connect, until changed again.
 func (b *mockBroker) SetSessionPresent(v bool) { b.sessionPresent.Store(v) }
 
-// SetConnackProperties sets the MQTT 5.0 CONNACK properties attached to
-// every subsequent v5 CONNACK: every property §3.2.2.3 allows on CONNACK
-// is written. A property CONNACK cannot carry is a test error, not
-// dropped (MQ-P3-test-05). Pass nil to stop attaching any. Ignored on an
-// MQTT 3.1.1 link.
+// SetConnackProperties sets the MQTT 5.0 CONNACK properties attached to every
+// subsequent v5 CONNACK: every property §3.2.2.3 allows on CONNACK is
+// written. A property CONNACK cannot carry is a test error, not dropped. Pass
+// nil to stop attaching any. Ignored on an MQTT 3.1.1 link.
 func (b *mockBroker) SetConnackProperties(p *protocol.Properties) {
 	if p != nil {
 		if bad := mockNonConnackProps(p); bad != "" {

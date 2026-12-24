@@ -13,7 +13,7 @@ module and in its tests.
 This module is the shared transport layer factored out of the
 `go-*2mqtt` bridges (`go-mtec2mqtt`, `go-zendure2mqtt`,
 `go-homeconnect2mqtt`) and `openccu-loom`, where it previously lived
-duplicated as `internal/mqtt`.
+duplicated as `internal/mqtt` (`internal/north/mqtt` in `openccu-loom`).
 
 > Upgrading from v0.x? See [MIGRATION.md](./MIGRATION.md) — the API,
 > defaults and a few behaviors changed in v1.0.
@@ -51,8 +51,7 @@ duplicated as `internal/mqtt`.
 ## License
 
 MIT. The client was originally written for
-[`openccu-loom`](https://github.com/SukramJ/openccu-loom); file
-headers keep that provenance.
+[`openccu-loom`](https://github.com/SukramJ/openccu-loom).
 
 ## Usage
 
@@ -198,7 +197,7 @@ non-compliance at all — nothing else in the client can see it. The
 topic is deliberately absent from it: everything read off the
 connection is, to a static analyser, indistinguishable from the
 password this client wrote to the same connection during CONNECT, so
-logging any of it raises a clear-text-logging finding a reader then has
+logging any of it raises a clear-text-logging alert a reader then has
 to re-derive. A consumer that wants the topic has its own handlers to
 log from.
 
@@ -255,7 +254,7 @@ if errors.Is(err, mqtt.ErrCircuitOpen) {
 `ErrAckTimeout`, `ErrConnectionLost` and the broker reason codes that
 say the broker itself is in trouble (`*ReasonError` with 0x80
 Unspecified error, 0x83 Implementation specific error or 0x97 Quota
-exceeded) count as failures. Neutral are `ErrNotConnected` (a publish
+exceeded) count as failures. `ErrNotConnected` (a publish
 refused while the link is down, so an outage does not open the circuit),
 every other reason code (0x87 Not authorized, 0x90 Topic Name invalid,
 ...: an answer about one message or topic), caller-side context

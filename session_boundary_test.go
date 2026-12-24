@@ -3,13 +3,13 @@
 
 package mqtt
 
-// Regression tests for the round-3 adversarial-hardening findings: the
-// Connect/Disconnect TOCTOU, session-epoch (generation) guarding of quota
-// and packet-id releases, resumed-session replay ordering, the
-// Lifecycle Stop-during-Start race, Unsubscribe clobbering a newer
-// registration, ctx-aware CONNECT/CONNACK deadlines, write deadlines on a
-// wedged socket, credential redaction, TLS ServerName defaulting, will
-// topic validation, and the blocked-handler QoS 2 staleness guard.
+// What must not cross from one session into the next, and what bounds a
+// connect: Connect/Disconnect serialisation, generation-guarded quota and
+// packet-id releases, resumed-session replay ordering, a Lifecycle Stop
+// during Start, Unsubscribe against a newer registration, ctx-aware
+// CONNECT/CONNACK deadlines, write deadlines on a wedged socket, credential
+// redaction, TLS ServerName defaulting, will topic validation, and the
+// blocked-handler QoS 2 staleness guard.
 
 import (
 	"bufio"
@@ -306,7 +306,7 @@ func TestConnectCancelledContextAbortsConnackWait(t *testing.T) {
 	connErr := make(chan error, 1)
 	go func() { connErr <- c.Connect(ctx) }()
 	// The CONNECT is on the wire, so Connect is in (or about to enter) the
-	// CONNACK wait — no fixed sleep (MQ-P0-test-04).
+	// CONNACK wait — no fixed sleep.
 	select {
 	case <-gotConnect:
 	case <-time.After(5 * time.Second):
@@ -372,8 +372,8 @@ func TestWriteFrameDeadlineTearsDownWedgedSocket(t *testing.T) {
 }
 
 // TestConnectLogsRedactedBrokerURL proves credentials embedded in the
-// BrokerURL userinfo never reach the structured log stream or the error.
-// Since MQ-P0-api-20 Connect refuses such a URL (ErrBadBrokerURL).
+// BrokerURL userinfo, which Connect refuses (ErrBadBrokerURL), never reach
+// the structured log stream or the error.
 func TestConnectLogsRedactedBrokerURL(t *testing.T) {
 	t.Parallel()
 
@@ -546,7 +546,7 @@ func TestBlockedHandlerDoesNotPoisonNextSession(t *testing.T) {
 	close(release) // the handler returns into a torn-down link
 
 	// The dedup entry must NOT have been saved. Once the link's loops have
-	// exited, the handler's return path has run (MQ-P3-test-09).
+	// exited, the handler's return path has run.
 	waitLinkDone(t, l)
 	msgs, err := c.store.All()
 	if err != nil {

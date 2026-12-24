@@ -3,13 +3,12 @@
 
 package mqtt
 
-// Regression tests for the round-1 adversarial-review findings that live in
-// the root package: broker Maximum QoS / Retain Available enforcement on
-// outbound PUBLISH, refusal of a CONNACK advertising a §3.2.2.3 Protocol
-// Error (Receive Maximum / Maximum Packet Size of 0), the send-quota permit
-// staying held across an ack timeout (Receive Maximum honoured), the
-// resumed-session quota seeding that keeps replayed PUBLISHes accounted, the
-// concurrent-Subscribe rollback lost-update guard, and memStore.Contains.
+// What a CONNACK negotiates and what an exchange holds: broker Maximum QoS /
+// Retain Available enforcement on outbound PUBLISH, refusal of a CONNACK
+// advertising a Receive Maximum or Maximum Packet Size of 0 (§3.2.2.3), the
+// send-quota permit staying held across an ack timeout (Receive Maximum
+// honoured), the resumed-session quota seeding that keeps replayed PUBLISHes
+// accounted, the concurrent-Subscribe rollback guard, and memStore.Contains.
 
 import (
 	"context"
@@ -28,7 +27,7 @@ func quotaAvail(q *quota) int {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 1: negotiated Maximum QoS / Retain Available enforced on PUBLISH
+// Negotiated Maximum QoS / Retain Available enforced on PUBLISH
 // ---------------------------------------------------------------------------
 
 // TestPublishRejectsQoSAboveBrokerMaximum proves a broker CONNACK Maximum
@@ -89,7 +88,7 @@ func TestPublishRejectsRetainWhenUnavailable(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 2/10: CONNACK Receive Maximum / Maximum Packet Size of 0 refused
+// CONNACK Receive Maximum / Maximum Packet Size of 0 refused
 // ---------------------------------------------------------------------------
 
 // TestConnectRejectsZeroReceiveMaximum proves a CONNACK advertising Receive
@@ -136,7 +135,7 @@ func TestConnectRejectsZeroMaximumPacketSize(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 3/7: send-quota permit held while an ack-timed-out PUBLISH is still
+// Send-quota permit held while an ack-timed-out PUBLISH is still
 // in flight (no Receive Maximum over-commit)
 // ---------------------------------------------------------------------------
 
@@ -183,7 +182,7 @@ func TestPublishHoldsQuotaPermitOnAckTimeout(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 6/8: resumed-session quota seeded with Receive Maximum minus the
+// Resumed-session quota seeded with Receive Maximum minus the
 // still-in-flight replay set
 // ---------------------------------------------------------------------------
 
@@ -220,7 +219,7 @@ func TestApplySessionSeedsQuotaMinusInflight(t *testing.T) {
 	// Resumed session: 1 PUBLISH in flight -> quota = 2 - 1 = 1. The stored
 	// PUBREL holds no permit on the new connection: its PUBLISH was sent on
 	// an earlier one, and the quota counts the PUBLISHes sent on this one
-	// (§4.9; MQ-P4-sess-101).
+	// (§4.9).
 	resumed := newClient(false)
 	resumed.established = true
 	seedInflight(resumed)
@@ -239,7 +238,7 @@ func TestApplySessionSeedsQuotaMinusInflight(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 9: concurrent-Subscribe rollback must not clobber a succeeding
+// Concurrent-Subscribe rollback must not clobber a succeeding
 // registration for the same filter
 // ---------------------------------------------------------------------------
 
@@ -280,9 +279,9 @@ func TestConcurrentSubscribeRollbackKeepsSucceedingRegistration(t *testing.T) {
 	}
 }
 
-// TestSubscribeRollbackRemovesWhenStillCurrent proves the normal rollback
-// path is unchanged: when no concurrent Subscribe supersedes it, a failed
-// first-time SUBSCRIBE removes its provisional registration entirely.
+// TestSubscribeRollbackRemovesWhenStillCurrent proves the plain rollback:
+// when no concurrent Subscribe supersedes it, a failed first-time SUBSCRIBE
+// removes its provisional registration entirely.
 func TestSubscribeRollbackRemovesWhenStillCurrent(t *testing.T) {
 	t.Parallel()
 
@@ -299,7 +298,7 @@ func TestSubscribeRollbackRemovesWhenStillCurrent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Finding 11: memStore fast-membership path
+// memStore fast-membership path
 // ---------------------------------------------------------------------------
 
 // TestMemStoreContains proves the O(1) Contains membership test the read loop

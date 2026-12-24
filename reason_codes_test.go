@@ -13,9 +13,9 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// r8cLastDisconnect waits for the broker to record a client DISCONNECT and
+// waitDisconnectReason waits for the broker to record a client DISCONNECT and
 // returns its reason code.
-func r8cLastDisconnect(t *testing.T, b *mockBroker) protocol.ReasonCode {
+func waitDisconnectReason(t *testing.T, b *mockBroker) protocol.ReasonCode {
 	t.Helper()
 	var rc protocol.ReasonCode
 	if !lcPoll(2*time.Second, func() bool {
@@ -28,15 +28,15 @@ func r8cLastDisconnect(t *testing.T, b *mockBroker) protocol.ReasonCode {
 	return rc
 }
 
-// MQ-P3-peer-104: a Topic Alias of 0 is a Protocol Error answered with
-// DISCONNECT 0x94 Topic Alias invalid (§3.3.4, Topic Alias rule 1), not
-// with 0x81 Malformed Packet.
+// TestTopicAliasZeroDisconnects0x94: a Topic Alias of 0 is a Protocol Error
+// answered with DISCONNECT 0x94 Topic Alias invalid (§3.3.4, Topic Alias rule
+// 1), not with 0x81 Malformed Packet.
 func TestTopicAliasZeroDisconnects0x94(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r8c-alias-zero")
+	cfg := newIntegrationConfig(b.URL(), "alias-zero")
 	cfg.TopicAliasMaximum = 10
-	c, _ := r7Connected(t, b, cfg)
-	if err := b.InjectRawFrame(r7Publish(1, "r8c/a", 51, []byte{0x23, 0x00, 0x00}, nil)); err != nil {
+	c, _ := connectedSubscriber(t, b, cfg)
+	if err := b.InjectRawFrame(rawPublishV5(1, "test/a", 51, []byte{0x23, 0x00, 0x00}, nil)); err != nil {
 		t.Fatalf("InjectRawFrame: %v", err)
 	}
 	select {
@@ -44,22 +44,23 @@ func TestTopicAliasZeroDisconnects0x94(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a Topic Alias of 0 did not close the connection")
 	}
-	if rc := r8cLastDisconnect(t, b); rc != protocol.TopicAliasInvalid {
+	if rc := waitDisconnectReason(t, b); rc != protocol.TopicAliasInvalid {
 		t.Fatalf("DISCONNECT reason = 0x%02X, want 0x94 Topic Alias invalid (§3.3.4 rule 1: alias 0)", byte(rc))
 	}
 }
 
-// MQ-P3-peer-104: a refused PUBLISH (content error) that uses an alias with
-// no mapping still closes with 0x82, like an accepted one.
+// TestRefusedPublishWithUnknownAliasDisconnects0x82: a refused PUBLISH
+// (content error) that uses an alias with no mapping still closes with 0x82,
+// like an accepted one.
 func TestRefusedPublishWithUnknownAliasDisconnects0x82(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r8c-alias-refused-unknown")
+	cfg := newIntegrationConfig(b.URL(), "alias-refused-unknown")
 	cfg.TopicAliasMaximum = 10
-	c, _ := r7Connected(t, b, cfg)
+	c, _ := connectedSubscriber(t, b, cfg)
 	// A User Property value that is not well-formed UTF-8: a content error
 	// (refusePublish); Topic Alias 3 with an empty topic: never registered.
-	props := append([]byte{0x23, 0x00, 0x03}, r7UserProp("k", "\xC3\x28")...)
-	if err := b.InjectRawFrame(r7Publish(1, "", 52, props, []byte("x"))); err != nil {
+	props := append([]byte{0x23, 0x00, 0x03}, userPropBytes("k", "\xC3\x28")...)
+	if err := b.InjectRawFrame(rawPublishV5(1, "", 52, props, []byte("x"))); err != nil {
 		t.Fatalf("InjectRawFrame: %v", err)
 	}
 	select {
@@ -67,23 +68,23 @@ func TestRefusedPublishWithUnknownAliasDisconnects0x82(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("an unknown topic alias did not close the connection")
 	}
-	if rc := r8cLastDisconnect(t, b); rc != protocol.ProtocolErrorReason {
+	if rc := waitDisconnectReason(t, b); rc != protocol.ProtocolErrorReason {
 		t.Fatalf("DISCONNECT reason = 0x%02X, want 0x82 Protocol Error (§3.3.4 rule 3a)", byte(rc))
 	}
 }
 
-// MQ-P3-sess-15: a PUBCOMP 0x92 Packet Identifier not found after a
-// successful PUBREC completes the Publish successfully: the broker took
-// ownership at the PUBREC ([MQTT-4.3.3-8]) and 0x92 is a session mismatch
-// (§3.7.2.1), not a rejection of the message.
+// TestPubcompErrorAfterSuccessfulPubrecIsDelivered: a PUBCOMP 0x92 Packet
+// Identifier not found after a successful PUBREC completes the Publish
+// successfully: the broker took ownership at the PUBREC ([MQTT-4.3.3-8]) and
+// 0x92 is a session mismatch (§3.7.2.1), not a rejection of the message.
 func TestPubcompErrorAfterSuccessfulPubrecIsDelivered(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r8c-pubcomp92"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "pubcomp92"))
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 	b.DropNextPubcomp(1)
 	errCh := make(chan error, 1)
-	go func() { errCh <- c.Publish(context.Background(), "r8c/q2", []byte("y"), QoS2, false) }()
+	go func() { errCh <- c.Publish(context.Background(), "test/q2", []byte("y"), QoS2, false) }()
 	var id uint16
 	if !lcPoll(2*time.Second, func() bool {
 		for _, a := range b.Acks() {
@@ -110,10 +111,11 @@ func TestPubcompErrorAfterSuccessfulPubrecIsDelivered(t *testing.T) {
 	}
 }
 
-// MQ-P3-doc-69: a 5.0 client against a broker that speaks only 3.1.1 gets
-// the 3.1.1 CONNACK return code 0x01 (3.1.1 [MQTT-3.1.2-2]); Connect reports it as
-// a *ReasonError with 0x84 Unsupported Protocol Version, so the caller can
-// see that ProtocolV311 is the remedy.
+// TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion: a 5.0 client against a
+// broker that speaks only 3.1.1 gets the 3.1.1 CONNACK return code 0x01
+// (3.1.1 [MQTT-3.1.2-2]); Connect reports it as a *ReasonError with 0x84
+// Unsupported Protocol Version, so the caller can see that ProtocolV311 is
+// the remedy.
 func TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion(t *testing.T) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -132,7 +134,7 @@ func TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion(t *testing.T) {
 		_, _ = conn.Write([]byte{0x20, 0x02, 0x00, 0x01})
 		_, _ = conn.Read(buf) // until the client closes
 	}()
-	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://" + ln.Addr().String(), ClientID: "r8c-v311", CleanStart: true})
+	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://" + ln.Addr().String(), ClientID: "v311", CleanStart: true})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err = c.Connect(ctx)
@@ -142,19 +144,19 @@ func TestV5ConnectAgainstV311OnlyBrokerNamesTheVersion(t *testing.T) {
 	}
 }
 
-// MQ-P3-doc-57: WithSubscriptionID is refused on an MQTT 3.1.1 link with an
-// error wrapping protocol.ErrProtocolViolation, as its doc says; it is not
-// silently dropped.
+// TestSubscriptionIDOnV311IsRefused: WithSubscriptionID is refused on an MQTT
+// 3.1.1 link with an error wrapping protocol.ErrProtocolViolation, as its doc
+// says; it is not silently dropped.
 func TestSubscriptionIDOnV311IsRefused(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(TCPConfig{BrokerURL: b.URL(), ClientID: "r8c-subid-v311", CleanStart: true, ProtocolVersion: ProtocolV311})
+	c := NewTCPClient(TCPConfig{BrokerURL: b.URL(), ClientID: "subid-v311", CleanStart: true, ProtocolVersion: ProtocolV311})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := c.Connect(ctx); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	defer func() { _ = c.Disconnect(ctx) }()
-	_, err := c.Subscribe(ctx, "r8c/subid", QoS1, func(*Message) {}, WithSubscriptionID(7))
+	_, err := c.Subscribe(ctx, "test/subid", QoS1, func(*Message) {}, WithSubscriptionID(7))
 	if !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Fatalf("Subscribe = %v, want an error wrapping protocol.ErrProtocolViolation on MQTT 3.1.1", err)
 	}

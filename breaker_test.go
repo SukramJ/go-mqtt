@@ -635,11 +635,11 @@ func TestOnStateChangeSequenceClosedOpenHalfOpenOpen(t *testing.T) {
 func TestBreakerConcurrentPublishNoRace(t *testing.T) {
 	t.Parallel()
 
-	// Blocks of eight failures, then eight successes, in call order: a
-	// strict alternation never opened the breaker on one CPU (each failure
-	// was followed by a success), and MQ-P3-test-12 found the test then
-	// never left Closed. A block longer than FailureThreshold opened it in
-	// every run measured on one, two and four CPUs.
+	// Blocks of eight failures, then eight successes, in call order: a strict
+	// alternation can leave the breaker Closed for the whole run on one CPU,
+	// where a success follows every failure. A block longer than
+	// FailureThreshold opened it in every run measured on one, two and four
+	// CPUs.
 	var toggle atomic.Int64
 	flipping := publisherFunc(func(ctx context.Context, topic string, payload []byte, qos QoS, retain bool, opts ...PublishOption) error {
 		if (toggle.Add(1)/8)%2 == 0 {

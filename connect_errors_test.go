@@ -99,9 +99,10 @@ func TestConnectBadBrokerURLFails(t *testing.T) {
 	}
 }
 
-// TestConnectPasswordWithoutUsernameV311Fails proves the codec's own
-// CONNECT encode validation (password without username is illegal on MQTT
-// 3.1.1) surfaces through Connect as an error, and never dials out.
+// TestConnectPasswordWithoutUsernameV311Fails proves the codec's own CONNECT
+// encode validation (password without username is illegal on MQTT 3.1.1)
+// surfaces through Connect as an error; the socket is dialed, but no CONNECT
+// is sent.
 func TestConnectPasswordWithoutUsernameV311Fails(t *testing.T) {
 	t.Parallel()
 

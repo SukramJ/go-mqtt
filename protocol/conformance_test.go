@@ -14,9 +14,8 @@ import (
 // subscription's filter is "$share/{ShareName}/{TopicFilter}" and the broker
 // delivers PUBLISHes carrying the REAL topic, so matching has to happen
 // against {TopicFilter} with the "$share/{ShareName}/" prefix stripped.
-// Before this was fixed, MatchTopic compared "$share" against the topic's
-// first level and every message for a shared subscription was silently
-// dropped by the root package's dispatch loop.
+// Compared with the prefix in place, no message of a shared subscription
+// would reach its handler.
 func TestMatchTopicSharedSubscription(t *testing.T) {
 	t.Parallel()
 
@@ -56,7 +55,7 @@ func TestMatchTopicSharedSubscription(t *testing.T) {
 		{"literal $SYS wrapped exact", "$share/g/$SYS/x", "$SYS/x", true},
 
 		// Shapes that cannot be a well-formed shared subscription stay
-		// ordinary literal filters (unchanged pre-existing behavior).
+		// ordinary literal filters.
 		{"bare $share literal", "$share", "$share", true},
 		{"bare $share vs topic", "$share", "x", false},
 		{"no third level", "$share/name", "$share/name", true},
@@ -108,8 +107,8 @@ func TestMatchTopicSharedEquivalence(t *testing.T) {
 	}
 }
 
-// TestValidateTopicFilterShared covers the §4.8.2 structural rules the
-// validator now enforces, and pins the borderline shapes documented on
+// TestValidateTopicFilterShared covers the §4.8.2 structural rules of the
+// validator, and pins the borderline shapes documented on
 // ValidateTopicFilter.
 func TestValidateTopicFilterShared(t *testing.T) {
 	t.Parallel()
@@ -177,9 +176,8 @@ func TestValidateTopicFilterShared(t *testing.T) {
 	}
 }
 
-// TestValidateTopicFilterSharedNonSharedUnchanged guards the "keep
-// non-$share behavior byte-for-byte identical" requirement: the shared
-// branch must be reachable only through the exact "$share/" prefix.
+// TestValidateTopicFilterSharedNonSharedUnchanged guards that the shared
+// branch is reachable only through the exact "$share/" prefix.
 func TestValidateTopicFilterSharedNonSharedUnchanged(t *testing.T) {
 	t.Parallel()
 
@@ -241,18 +239,18 @@ func TestSplitShared(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Round 4 spec-conformance audit (F-22..F-34)
+// Conformance of decoders and encoders
 //
-// Every decode-side rejection below is pinned twice: the audit's probe byte
-// vector must be refused, and the nearest still-legal vector must keep
-// decoding, so a future "fix" cannot satisfy the test by rejecting more.
+// Every decode-side rejection below is pinned twice: the illegal byte
+// vector is refused, and the nearest legal vector keeps decoding, so a
+// decoder that rejects too much fails as well.
 // ---------------------------------------------------------------------------
 
 // encodeErr runs enc and returns its error, discarding the bytes.
 func encodeErr(enc func(w io.Writer) error) error { return enc(io.Discard) }
 
 // ---------------------------------------------------------------------------
-// F-22: Topic Alias 0 is a Protocol Error (§3.3.2.3.4)
+// Topic Alias 0 is a Protocol Error (§3.3.2.3.4)
 // ---------------------------------------------------------------------------
 
 func TestTopicAliasZeroRejected(t *testing.T) {
@@ -281,8 +279,7 @@ func TestTopicAliasZeroRejected(t *testing.T) {
 		if _, err := DecodePublish(V50, 0x30, []byte{0x00, 0x01, 't', 0x03, 0x23, 0x00, 0x00}); !errors.Is(err, ErrMalformedPacket) {
 			t.Fatalf("topic + alias 0: got %v, want ErrMalformedPacket", err)
 		}
-		// The empty-topic hole: alias 0 no longer satisfies the "empty topic
-		// needs an alias" guard.
+		// Alias 0 does not satisfy the "empty topic needs an alias" guard.
 		if _, err := DecodePublish(V50, 0x30, []byte{0x00, 0x00, 0x03, 0x23, 0x00, 0x00}); !errors.Is(err, ErrMalformedPacket) {
 			t.Fatalf("empty topic + alias 0: got %v, want ErrMalformedPacket", err)
 		}
@@ -308,7 +305,7 @@ func TestTopicAliasZeroRejected(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-23: DecodePublish rejects an unsupported protocol version
+// DecodePublish rejects an unsupported protocol version
 // ---------------------------------------------------------------------------
 
 func TestDecodePublishUnsupportedVersion(t *testing.T) {
@@ -332,7 +329,7 @@ func TestDecodePublishUnsupportedVersion(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-24: every encoder rejects an unsupported protocol version
+// Every encoder rejects an unsupported protocol version
 // ---------------------------------------------------------------------------
 
 func TestEncodeUnsupportedVersionRejected(t *testing.T) {
@@ -384,7 +381,7 @@ func TestEncodeUnsupportedVersionRejected(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-25: packet identifier 0 is illegal wherever one is carried
+// Packet identifier 0 is illegal wherever one is carried
 // ([MQTT-2.2.1-3] to -6; 3.1.1 [MQTT-2.3.1-1], -6, -7)
 // ---------------------------------------------------------------------------
 
@@ -476,7 +473,7 @@ func TestPacketIdentifierZeroRejectedOnDecode(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-26: DUP must be 0 at QoS 0 ([MQTT-3.3.1-2])
+// No DUP at QoS 0 ([MQTT-3.3.1-2])
 // ---------------------------------------------------------------------------
 
 func TestPublishDupAtQoSZeroRejected(t *testing.T) {
@@ -550,7 +547,7 @@ func TestPublishDupAtQoSZeroRejected(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-27: non-minimal variable byte integers ([MQTT-1.5.5-1])
+// Non-minimal variable byte integers ([MQTT-1.5.5-1])
 // ---------------------------------------------------------------------------
 
 func TestVarintNonMinimalRejected(t *testing.T) {
@@ -636,7 +633,7 @@ func TestVarintNonMinimalRejectedInContext(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-28: at most one Subscription Identifier per SUBSCRIBE (§3.8.2.1.2)
+// At most one Subscription Identifier per SUBSCRIBE (§3.8.2.1.2)
 // ---------------------------------------------------------------------------
 
 func TestSubscriptionIdentifierMultiplicity(t *testing.T) {
@@ -699,7 +696,7 @@ func TestSubscriptionIdentifierMultiplicity(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-29: property values the spec declares a Protocol Error
+// Property values outside the range the standard gives
 // ---------------------------------------------------------------------------
 
 func TestPropertyValueRangesDecode(t *testing.T) {
@@ -728,7 +725,7 @@ func TestPropertyValueRangesDecode(t *testing.T) {
 		// Maximum Packet Size (§3.1.2.11.4 / §3.2.2.3.6): never 0.
 		{"maximum packet size 1", []byte{0x27, 0x00, 0x00, 0x00, 0x01}, tgConnack, true},
 		{"maximum packet size 0", []byte{0x27, 0x00, 0x00, 0x00, 0x00}, tgConnack, false},
-		// Topic Alias (§3.3.2.3.4): never 0 — see also F-22 above.
+		// Topic Alias (§3.3.2.3.4): never 0 — see also TestTopicAliasZeroRejected.
 		{"topic alias 1", []byte{0x23, 0x00, 0x01}, tgPublish, true},
 		{"topic alias 0", []byte{0x23, 0x00, 0x00}, tgPublish, false},
 		// Maximum QoS (§3.2.2.3.4): 0 or 1 only.
@@ -837,7 +834,7 @@ func TestPropertyValueRangesSymmetric(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-30: CONNACK Session Present = 1 with a non-zero reason code
+// CONNACK Session Present = 1 with a non-zero reason code
 // ([MQTT-3.2.2-6] v5 / [MQTT-3.2.2-4] v3.1.1)
 // ---------------------------------------------------------------------------
 
@@ -876,7 +873,7 @@ func TestDecodeConnackSessionPresentWithFailure(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-31: SUBACK / UNSUBACK reason-code ranges (§3.9.3, §3.11.3)
+// SUBACK / UNSUBACK reason-code ranges (§3.9.3, §3.11.3)
 // ---------------------------------------------------------------------------
 
 func TestDecodeSubackReasonCodeRange(t *testing.T) {
@@ -914,14 +911,12 @@ func TestDecodeSubackReasonCodeRange(t *testing.T) {
 	}
 }
 
-// TestDecodeSubackReasonCodeProbes spells out the audit's concrete probes
-// (and the neighbours that must stay legal) so the intent survives a future
-// refactor of the exhaustive loop above.
-func TestDecodeSubackReasonCodeProbes(t *testing.T) {
+// TestDecodeSubackReasonCodeExamples spells out single codes and their legal
+// neighbours, independent of the tables the exhaustive loop above reads.
+func TestDecodeSubackReasonCodeExamples(t *testing.T) {
 	t.Parallel()
 
-	// The reported symptom: 0x03 used to surface as a nonsense "granted
-	// QoS 3" with a nil error.
+	// 0x03 is not a grant: there is no QoS 3.
 	if _, err := DecodeSuback(V311, []byte{0x00, 0x01, 0x03}); !errors.Is(err, ErrMalformedPacket) {
 		t.Errorf("v3 SUBACK granted QoS 3: got %v, want ErrMalformedPacket", err)
 	}
@@ -956,7 +951,7 @@ func TestDecodeSubackReasonCodeProbes(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-34: ReadFrame caps the TOTAL packet size (§2.1.4), not just the
+// ReadFrame caps the TOTAL packet size (§2.1.4), not just the
 // remaining length
 // ---------------------------------------------------------------------------
 
@@ -999,7 +994,7 @@ func TestReadFrameCapsTotalPacketSize(t *testing.T) {
 				t.Fatalf("body = %d bytes, want %d", len(f.Body), tc.bodyLen)
 			}
 			// One byte under: refused, even though the remaining length alone
-			// would still fit (that is the off-by-overhead this fixes).
+			// would still fit.
 			if _, err := ReadFrame(bytes.NewReader(raw), total-1); !errors.Is(err, ErrFrameTooLarge) {
 				t.Fatalf("one under cap: got %v, want ErrFrameTooLarge", err)
 			}

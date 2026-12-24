@@ -172,10 +172,10 @@ func TestPublishRejectedPubrecYieldsReasonError(t *testing.T) {
 		t.Fatal("Publish never returned")
 	}
 
-	// MQ-P3-test-03: a PUBREC of 0x80 or above ends the exchange; the
-	// client sends no PUBREL for it ([MQTT-4.3.3-4]). Two QoS 1 round
-	// trips: the second PUBLISH is written after the read loop finished
-	// handling the PUBREC, so any PUBREL it sent is recorded by then.
+	// A PUBREC of 0x80 or above ends the exchange; the client sends no PUBREL
+	// for it ([MQTT-4.3.3-4]). Two QoS 1 round trips: the second PUBLISH is
+	// written after the read loop finished handling the PUBREC, so any PUBREL
+	// it sent is recorded by then.
 	assertStillConnected(t, c)
 	assertStillConnected(t, c)
 	if _, ok := findAck(b.Acks(), protocol.Pubrel, msgs[0].ID); ok {
@@ -391,8 +391,7 @@ func (s *silentBroker) serve(version protocol.Version) {
 }
 
 // waitReceived blocks until the broker has read a packet of type typ, so a
-// test acts on a request that is on the wire rather than after a fixed
-// sleep (MQ-P0-test-04).
+// test acts on a request that is on the wire rather than after a fixed sleep.
 func (s *silentBroker) waitReceived(t *testing.T, typ protocol.PacketType) {
 	t.Helper()
 	if !lcPoll(2*time.Second, func() bool {

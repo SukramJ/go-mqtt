@@ -176,7 +176,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		// otherwise acknowledgements may sit unread behind the client's own
 		// busy read loop (a handler, an ack write queued behind a large
 		// outbound write, a large frame still arriving), and closing would
-		// blame the broker for it (decision 50).
+		// blame the broker for it.
 		stalled := stall.stalled && l.idleSince(stall.since)
 		if stalled {
 			c.logger.Warn("mqtt.tcp.send_quota_stalled",
@@ -273,13 +273,13 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 			//
 			// The cleanup runs under l.settleMu and re-checks the entry
 			// there, so a read loop acting on an acknowledgement for this
-			// identifier (handlePubrec's rewrite) cannot interleave with it
-			// (MQ-P4-sess-204). It runs on a stopping link too: the
+			// identifier (handlePubrec's rewrite) cannot interleave with it.
+			// It runs on a stopping link too: the
 			// generation check above, not the link, says whose permit it is
 			// (a Publish that acquired after a reconnect's reseed holds the
 			// new session's permit). The guard is that of the link whose
 			// session owns quotaGen: after a reconnect it is the new link's
-			// read loop that acts on this identifier (MQ-P4-sess-302).
+			// read loop that acts on this identifier.
 			g := l
 			if cur := c.link.Load(); cur != nil && cur.quotaGen == quotaGen {
 				g = cur
@@ -382,9 +382,9 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	}
 	if c.version != protocol.V50 && (so.noLocal || so.retainAsPublished || so.retainHandling != SendRetained) &&
 		c.v5OptionsWarned.CompareAndSwap(false, true) {
-		// MQ-P3-api-17: the dialect cannot carry these options (3.1.1
-		// §3.8.3.1), so they have no effect. Said once per client; refusing
-		// them would be a break (decision 46).
+		// The dialect cannot carry these options (3.1.1 §3.8.3), so they
+		// have no effect. Said once per client; refusing them would break
+		// callers that already pass them.
 		c.logger.Warn("mqtt.tcp.subscribe_options_ignored",
 			slog.String("hint", "No Local, Retain As Published and Retain Handling need MQTT 5.0"))
 	}
@@ -426,7 +426,7 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	// it wakes this goroutine: confirmed here instead, a reconnect landing
 	// between the SUBACK and the confirmation would skip the still-pending
 	// filter in its resubscribe, and the new session would hold no
-	// subscription for it (MQ-P4-sess-141).
+	// subscription for it.
 	confirm := func() { c.confirmSubscription(filter, token) }
 	res, err := c.requestAck(ctx, l, "SUBSCRIBE", ackClassSuback, confirm, func(id uint16) frameEncoder {
 		pkt := &protocol.SubscribePacket{

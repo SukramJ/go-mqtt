@@ -29,10 +29,10 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// assertStillConnected proves the read loop processed the last injected
-// frame without tearing the connection down: a QoS 1 round trip's PUBACK
-// follows the injected frame on the same stream, so its arrival means the
-// read loop got past that frame (no fixed grace period, MQ-P0-test-04).
+// assertStillConnected proves the read loop processed the last injected frame
+// without tearing the connection down: a QoS 1 round trip's PUBACK follows
+// the injected frame on the same stream, so its arrival means the read loop
+// got past that frame (no fixed grace period).
 func assertStillConnected(t *testing.T, c *TCPClient) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -107,8 +107,7 @@ func TestUnknownUnsubackIDLogsWarnAndIgnores(t *testing.T) {
 // TestMalformedSubackTearsDownConnection: a SUBACK the codec cannot decode
 // (no packet identifier) is a fatal Malformed Packet — the in-flight
 // Subscribe would otherwise idle out its full AckTimeout against a peer
-// already known to be confused. (Inverted from the pre-hardening
-// warn-and-ignore behavior.)
+// already known to be confused.
 func TestMalformedSubackTearsDownConnection(t *testing.T) {
 	t.Parallel()
 
@@ -137,9 +136,9 @@ func TestMalformedUnsubackTearsDownConnection(t *testing.T) {
 // body the codec cannot decode (a topic length prefix that overruns the
 // remaining bytes) is treated as a fatal Malformed Packet (§4.13.1): the
 // client tears the connection down (signalling ConnectionLost) rather than
-// logging and reading on — which for a QoS 1/2 malformed PUBLISH would
-// livelock on the broker's unbounded retransmits, since the packet id was
-// never decoded and so no PUBACK/PUBREC is ever sent.
+// logging and reading on. For a QoS 1/2 PUBLISH, reading on would leave the
+// broker's exchange open for good: the packet id was never decoded, so no
+// PUBACK/PUBREC can be sent.
 func TestMalformedPublishTearsDownConnection(t *testing.T) {
 	t.Parallel()
 
@@ -155,10 +154,10 @@ func TestMalformedPublishTearsDownConnection(t *testing.T) {
 
 // TestMalformedPubackTearsDownAndKeepsSessionState: a PUBACK whose body the
 // codec rejects (1-byte body: the packet identifier alone needs 2) while a
-// QoS 1 publish is in flight must (a) tear the connection down and (b)
-// leave the stored entry intact — it is the replay state a resumed session
-// needs to complete the exchange. Pre-hardening, the frame was swallowed
-// and the exchange leaked its send-quota permit and packet id forever.
+// QoS 1 publish is in flight must (a) tear the connection down and (b) leave
+// the stored entry intact — it is the replay state a resumed session needs to
+// complete the exchange. A client that swallowed the frame would leak the
+// exchange's send-quota permit and packet id.
 func TestMalformedPubackTearsDownAndKeepsSessionState(t *testing.T) {
 	t.Parallel()
 
@@ -175,8 +174,8 @@ func TestMalformedPubackTearsDownAndKeepsSessionState(t *testing.T) {
 		pubErr <- c.Publish(ctx, "t/1", []byte("x"), QoS1, false)
 	}()
 
-	// Wait until the broker received the PUBLISH: only then is the ack
-	// waiter registered (the store entry comes first, MQ-P0-test-04).
+	// Wait until the broker received the PUBLISH: only then is the ack waiter
+	// registered (the store entry comes first).
 	if !lcPoll(2*time.Second, func() bool { return len(b.Published()) == 1 }) {
 		t.Fatal("in-flight QoS 1 publish never reached the broker")
 	}
@@ -223,12 +222,11 @@ func TestInvalidFixedHeaderFlagsTearsDownConnection(t *testing.T) {
 	assertTearsDown(t, b, c, byte(protocol.Pubrel)<<4, []byte{0x00, 0x01}, "invalid fixed-header flags")
 }
 
-// TestProtocolErrorDisconnectByVersion: on MQTT 5.0 a protocol-error
-// teardown is preceded by a DISCONNECT (0x81); on MQTT 3.1.1 it must NOT
-// be — the v3 DISCONNECT has no reason code and is defined as a CLEAN
-// disconnect that makes the broker discard the Last Will without
-// publishing it ([MQTT-3.14.4-3]). Closing the socket abruptly is the
-// conformant v3 error signal and keeps the LWT armed.
+// TestProtocolErrorDisconnectByVersion: on MQTT 5.0 a protocol-error teardown
+// is preceded by a DISCONNECT (0x81); on MQTT 3.1.1 it must NOT be — the v3
+// DISCONNECT has no reason code and always means a clean end, on which the
+// broker drops the Last Will ([MQTT-3.14.4-3]). Closing the socket abruptly
+// is the conformant v3 error signal and keeps the LWT armed.
 func TestProtocolErrorDisconnectByVersion(t *testing.T) {
 	t.Parallel()
 
@@ -252,9 +250,8 @@ func TestProtocolErrorDisconnectByVersion(t *testing.T) {
 
 			assertTearsDown(t, b, c, byte(protocol.Pubrel)<<4, []byte{0x00, 0x01}, "invalid fixed-header flags")
 
-			// The client closed the socket: once the mock has read it to
-			// its end, every DISCONNECT the client wrote is counted
-			// (MQ-P3-test-09).
+			// The client closed the socket: once the mock has read it to its
+			// end, every DISCONNECT the client wrote is counted.
 			if !lcPoll(2*time.Second, func() bool { return b.ClosedCount() == b.ConnCount() }) {
 				t.Fatal("the client never closed the connection")
 			}

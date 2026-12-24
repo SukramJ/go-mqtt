@@ -3,10 +3,9 @@
 
 package mqtt
 
-// Review phase 2 regressions: a resumed session whose new CONNACK lowers
-// the Receive Maximum. Rows MQ-P2-sess-100 (the replay is paced by the new
-// Receive Maximum) and MQ-P2-sess-101 (absorbs MQ-P2-sess-02: the replay's
-// acknowledgements do not credit the send quota past it).
+// A resumed session whose new CONNACK lowers the Receive Maximum: the replay
+// is paced by the new value, and the replay's acknowledgements do not credit
+// the send quota past it.
 
 import (
 	"context"
@@ -17,14 +16,14 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestReplayHonoursTheNewReceiveMaximum (MQ-P2-sess-100): a resumed
-// session whose CONNACK advertises a smaller Receive Maximum than the
-// number of stored unacknowledged PUBLISHes must not put more than
-// Receive Maximum QoS>0 PUBLISHes on the wire before an acknowledgement
-// comes back ([MQTT-3.3.4-7], [MQTT-4.9.0-2]).
+// TestReplayHonoursTheNewReceiveMaximum: a resumed session whose CONNACK
+// advertises a smaller Receive Maximum than the number of stored
+// unacknowledged PUBLISHes must not put more than Receive Maximum QoS>0
+// PUBLISHes on the wire before an acknowledgement comes back ([MQTT-3.3.4-7],
+// [MQTT-4.9.0-2]).
 func TestReplayHonoursTheNewReceiveMaximum(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r7-replay-rm")
+	cfg := newIntegrationConfig(b.URL(), "replay-rm")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 3600
 	cfg.AckTimeout = 200 * time.Millisecond
@@ -43,26 +42,25 @@ func TestReplayHonoursTheNewReceiveMaximum(t *testing.T) {
 	b.SetSessionPresent(true)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &rm})
 	_ = c.Disconnect(context.Background())
-	before := r8iCountTopic(b, "s/q1")
+	before := countPublished(b, "s/q1")
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
-	// The replay is written before Connect returns; a marker written after
-	// it proves the broker has read all of it (MQ-P3-test-09).
-	r8iMarker(t, b, c)
-	sent := r8iCountTopic(b, "s/q1") - before
+	// The replay is written before Connect returns; a marker written after it
+	// proves the broker has read all of it.
+	publishMarker(t, b, c)
+	sent := countPublished(b, "s/q1") - before
 	if sent > int(rm) {
 		t.Fatalf("replay sent %d unacknowledged QoS 1 PUBLISHes on a link whose Receive Maximum is %d", sent, rm)
 	}
 }
 
-// TestReplayAcksDoNotCreditPastTheNewReceiveMaximum (MQ-P2-sess-101):
-// after a resumed session replays more stored PUBLISHes than the new
-// CONNACK's Receive Maximum, their acknowledgements must not leave the
-// send quota above that Receive Maximum ([MQTT-3.3.4-7]; §4.9 "not
-// incremented if it is already equal to the initial send quota").
+// TestReplayAcksDoNotCreditPastTheNewReceiveMaximum: after a resumed session
+// replays more stored PUBLISHes than the new CONNACK's Receive Maximum, their
+// acknowledgements must not leave the send quota above that Receive Maximum
+// ([MQTT-3.3.4-7]; §4.9 caps the quota at its initial value).
 func TestReplayAcksDoNotCreditPastTheNewReceiveMaximum(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r7-replay-credit")
+	cfg := newIntegrationConfig(b.URL(), "replay-credit")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 3600
 	cfg.AckTimeout = 200 * time.Millisecond
@@ -90,12 +88,12 @@ func TestReplayAcksDoNotCreditPastTheNewReceiveMaximum(t *testing.T) {
 	}
 }
 
-// TestPacedReplayKeepsOrderAheadOfNewTraffic (MQ-P2-sess-100): the entries
-// held back by the lower Receive Maximum are all re-sent, in the order they
-// were first sent, before a Publish made after the reconnect goes out.
+// TestPacedReplayKeepsOrderAheadOfNewTraffic: the entries held back by the
+// lower Receive Maximum are all re-sent, in the order they were first sent,
+// before a Publish made after the reconnect goes out.
 func TestPacedReplayKeepsOrderAheadOfNewTraffic(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r7-replay-order")
+	cfg := newIntegrationConfig(b.URL(), "replay-order")
 	cfg.CleanStart = false
 	cfg.SessionExpirySeconds = 3600
 	cfg.AckTimeout = 200 * time.Millisecond
@@ -130,13 +128,13 @@ func TestPacedReplayKeepsOrderAheadOfNewTraffic(t *testing.T) {
 	}
 }
 
-// TestReconnectDoesNotReplayAnUnacknowledgedSubscription (MQ-P2-sess-109):
-// a registration whose SUBSCRIBE is still in flight is not sent again by a
-// reconnect (its own Subscribe decides); where it replaced an acknowledged
-// registration, the acknowledged one is what the reconnect replays.
+// TestReconnectDoesNotReplayAnUnacknowledgedSubscription: a registration
+// whose SUBSCRIBE is still in flight is not sent again by a reconnect (its
+// own Subscribe decides); where it replaced an acknowledged registration, the
+// acknowledged one is what the reconnect replays.
 func TestReconnectDoesNotReplayAnUnacknowledgedSubscription(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-pending"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "pending"))
 	mustConnect(t, c)
 	if _, err := c.Subscribe(context.Background(), "acked", QoS1, func(*Message) {}); err != nil {
 		t.Fatalf("Subscribe: %v", err)
@@ -152,9 +150,8 @@ func TestReconnectDoesNotReplayAnUnacknowledgedSubscription(t *testing.T) {
 		t.Fatal("the reconnect replayed no subscription")
 	}
 	// Every replayed SUBSCRIBE is written before Connect returns; once a
-	// marker written after them is recorded, all of them are
-	// (MQ-P3-test-09).
-	r8iMarker(t, b, c)
+	// marker written after them is recorded, all of them are.
+	publishMarker(t, b, c)
 	got := b.Subscriptions()[before:]
 	if len(got) != 1 || got[0].Filter != "acked" || got[0].Options.QoS != 1 {
 		t.Fatalf("replayed %+v, want only the acknowledged registration (acked, QoS 1)", got)

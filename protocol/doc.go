@@ -4,9 +4,8 @@
 // Package protocol implements the MQTT wire codec — packet encode/decode
 // for both MQTT 3.1.1 (protocol level 4, [V311]) and MQTT 5.0 (protocol
 // level 5, [V50]) — that the client library builds on. One codebase covers
-// both dialects: every packet type takes a [Version] argument (v5 packets
-// are strict wire supersets of v3.1.1, adding a property block and/or
-// reason codes). It is deliberately pure-Go with zero third-party
+// both dialects: every packet type takes a [Version] argument (v5 keeps
+// the v3.1.1 field order and adds a property block and/or reason codes). It is deliberately pure-Go with zero third-party
 // dependencies, and every decoder is bounds-checked and never panics on
 // arbitrary input (see [ReadFrame] and the cursor decoder in wire.go).
 //
@@ -27,14 +26,15 @@
 //     expiry, content type, response topic, correlation data, topic alias,
 //     subscription identifiers, user properties) and a reason code +
 //     property block on every ack in the QoS 2 handshake, including the
-//     spec's short forms (empty body = success, 2-byte body = reason only).
+//     short forms of §3.4.2 (identifier alone = success; identifier and
+//     reason code = no properties).
 //   - SUBSCRIBE (encode only) and UNSUBSCRIBE (encode only), each carrying
 //     one or more topic filters per frame — [V50] adds the subscription
 //     options (No Local, Retain As Published, Retain Handling) beyond the
 //     QoS bits [V311] carries, plus a property block (subscription
 //     identifier, user properties). SUBACK / UNSUBACK decode for both
 //     versions, one reason code per filter (a [V311] UNSUBACK carries none
-//     — an empty body is the whole packet).
+//     — its body is the packet identifier alone).
 //   - PINGREQ / PINGRESP heartbeat, identical on both versions.
 //   - DISCONNECT (encode and decode, both versions, including the [V50]
 //     reason code + property block and its short forms) and AUTH (decode

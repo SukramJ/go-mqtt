@@ -28,49 +28,51 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// Review round 5: regressions for the confirmed phase-0 findings of the
-// November 2026 review (notes/review/2026-11-28/).
+// What a broker can send and what the client reveals: oversized and malformed
+// frames, panicking handlers, unknown identifiers, the inbound Receive
+// Maximum, redaction of secrets in errors, logs and formatted configurations,
+// and the error sentinels.
 
-// r5Log is a goroutine-safe log sink.
-type r5Log struct {
+// countingLog is a goroutine-safe log sink.
+type countingLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
 }
 
-func (s *r5Log) Write(p []byte) (int, error) {
+func (s *countingLog) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buf.Write(p)
 }
 
-func (s *r5Log) String() string {
+func (s *countingLog) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.buf.String()
 }
 
-func (s *r5Log) count(key string) int { return strings.Count(s.String(), "msg="+key) }
+func (s *countingLog) count(key string) int { return strings.Count(s.String(), "msg="+key) }
 
-// r5Session is a client over a bare link reading a fixed inbound stream
+// streamSession is a client over a bare link reading a fixed inbound stream
 // and recording what it writes.
-type r5Session struct {
+type streamSession struct {
 	c   *TCPClient
 	l   *link
 	out *bytes.Buffer
-	log *r5Log
+	log *countingLog
 }
 
-const r5MaxPacket = 256
+const streamMaxPacket = 256
 
-func newR5(t *testing.T, v protocol.Version, mod func(*TCPConfig), stream []byte) *r5Session {
+func newStreamSession(t *testing.T, v protocol.Version, mod func(*TCPConfig), stream []byte) *streamSession {
 	t.Helper()
-	logs := &r5Log{}
+	logs := &countingLog{}
 	cfg := TCPConfig{
 		BrokerURL:         "tcp://127.0.0.1:1",
-		ClientID:          "r5",
+		ClientID:          "stream",
 		ProtocolVersion:   v,
 		CleanStart:        true,
-		MaximumPacketSize: r5MaxPacket,
+		MaximumPacketSize: streamMaxPacket,
 		TopicAliasMaximum: 4,
 		Logger:            slog.New(slog.NewTextHandler(logs, nil)),
 	}
@@ -80,21 +82,21 @@ func newR5(t *testing.T, v protocol.Version, mod func(*TCPConfig), stream []byte
 	c := NewTCPClient(cfg)
 	c.applySession(ConnectResult{ReceiveMaximum: 16})
 	out := &bytes.Buffer{}
-	l := r8iLink(t, c, bytes.NewReader(stream), out)
+	l := newPipeLink(t, c, bytes.NewReader(stream), out)
 	l.quotaGen = c.quota.generation()
 	l.idGen = c.ids.generation()
 	c.link.Store(l)
-	return &r5Session{c: c, l: l, out: out, log: logs}
+	return &streamSession{c: c, l: l, out: out, log: logs}
 }
 
 // run drives the production read loop to the end of the stream.
-func (s *r5Session) run() {
+func (s *streamSession) run() {
 	s.l.wg.Add(1)
 	s.c.readLoop(s.l)
 }
 
 // written decodes every frame the client wrote.
-func (s *r5Session) written(t *testing.T) []protocol.Frame {
+func (s *streamSession) written(t *testing.T) []protocol.Frame {
 	t.Helper()
 	r := bufio.NewReader(bytes.NewReader(s.out.Bytes()))
 	var frames []protocol.Frame
@@ -111,7 +113,7 @@ func (s *r5Session) written(t *testing.T) []protocol.Frame {
 }
 
 // acks lists the acknowledgements the client wrote as "PUBACK 10" etc.
-func (s *r5Session) acks(t *testing.T, v protocol.Version) []string {
+func (s *streamSession) acks(t *testing.T, v protocol.Version) []string {
 	t.Helper()
 	var out []string
 	for _, f := range s.written(t) {
@@ -133,7 +135,7 @@ func (s *r5Session) acks(t *testing.T, v protocol.Version) []string {
 	return out
 }
 
-func r5Publish(t *testing.T, p *protocol.PublishPacket) []byte {
+func publishFrame(t *testing.T, p *protocol.PublishPacket) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	if err := p.Encode(&b); err != nil {
@@ -142,7 +144,7 @@ func r5Publish(t *testing.T, p *protocol.PublishPacket) []byte {
 	return b.Bytes()
 }
 
-func r5Ack(t *testing.T, v protocol.Version, typ protocol.PacketType, id uint16) []byte {
+func ackFrame(t *testing.T, v protocol.Version, typ protocol.PacketType, id uint16) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	if err := (&protocol.AckPacket{Version: v, Type: typ, PacketID: id}).Encode(&b); err != nil {
@@ -151,10 +153,10 @@ func r5Ack(t *testing.T, v protocol.Version, typ protocol.PacketType, id uint16)
 	return b.Bytes()
 }
 
-func r5Stream(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+func joinFrames(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 // recorder subscribes on filter and records the topics delivered.
-func (s *r5Session) recorder(filter string, subID uint32) *[]string {
+func (s *streamSession) recorder(filter string, subID uint32) *[]string {
 	got := &[]string{}
 	s.c.subs = append(s.c.subs, subscription{
 		filter: filter, subID: subID, token: uint64(len(s.c.subs) + 1),
@@ -163,18 +165,19 @@ func (s *r5Session) recorder(filter string, subID uint32) *[]string {
 	return got
 }
 
-// MQ-P0-bound-20: on MQTT 3.1.1 a PUBLISH above the client's limit is read
-// past and acknowledged; the connection stays up and no handler sees it.
+// TestOversizedPublishV311SkippedAndAcknowledged: on MQTT 3.1.1 a PUBLISH
+// above the client's limit is read past and acknowledged; the connection
+// stays up and no handler sees it.
 func TestOversizedPublishV311SkippedAndAcknowledged(t *testing.T) {
 	v := protocol.V311
-	big := bytes.Repeat([]byte{'x'}, 4*r5MaxPacket)
-	s := newR5(t, v, nil, r5Stream(
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "big/1", QoS: 1, PacketID: 10, Payload: big, Retain: true}),
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "big/2", QoS: 2, PacketID: 11, Payload: big}),
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "big/2", QoS: 2, PacketID: 11, Payload: big, Dup: true}),
-		r5Ack(t, v, protocol.Pubrel, 11),
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "big/0", Payload: big}),
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "ok", QoS: 1, PacketID: 12, Payload: []byte("y")}),
+	big := bytes.Repeat([]byte{'x'}, 4*streamMaxPacket)
+	s := newStreamSession(t, v, nil, joinFrames(
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "big/1", QoS: 1, PacketID: 10, Payload: big, Retain: true}),
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "big/2", QoS: 2, PacketID: 11, Payload: big}),
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "big/2", QoS: 2, PacketID: 11, Payload: big, Dup: true}),
+		ackFrame(t, v, protocol.Pubrel, 11),
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "big/0", Payload: big}),
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "ok", QoS: 1, PacketID: 12, Payload: []byte("y")}),
 	))
 	got := s.recorder("#", 0)
 	var pingsAfterSkip []int32
@@ -202,16 +205,17 @@ func TestOversizedPublishV311SkippedAndAcknowledged(t *testing.T) {
 	}
 }
 
-// MQ-P0-bound-20: anything but a PUBLISH above the limit, and a PUBLISH
-// whose variable header does not fit its length, still ends the link.
+// TestOversizedNonPublishV311TearsDown: anything but a PUBLISH above the
+// limit, and a PUBLISH whose variable header does not fit its length, still
+// ends the link.
 func TestOversizedNonPublishV311TearsDown(t *testing.T) {
 	v := protocol.V311
 	suback := append([]byte{0x90, 0x88, 0x04}, make([]byte, 0x208)...) // SUBACK, 520 bytes
 	badHeader := []byte{0x32, 0x88, 0x04, 0xFF, 0xFF}                  // topic length 65535 > remaining
 	for name, stream := range map[string][]byte{"suback": suback, "publish header overruns": badHeader} {
 		t.Run(name, func(t *testing.T) {
-			s := newR5(t, v, nil, r5Stream(stream,
-				r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "after", Payload: []byte("y")})))
+			s := newStreamSession(t, v, nil, joinFrames(stream,
+				publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "after", Payload: []byte("y")})))
 			got := s.recorder("#", 0)
 			s.run()
 			if len(*got) != 0 {
@@ -224,14 +228,14 @@ func TestOversizedNonPublishV311TearsDown(t *testing.T) {
 	}
 }
 
-// MQ-P0-bound-20, -peer-20: on MQTT 5.0 an oversized packet is a Protocol
-// Error answered with DISCONNECT 0x95, a malformed remaining length with
-// 0x81 (§3.1.2.11.4, §4.13.1).
+// TestOversizedAndMalformedLengthV5SendDisconnect: on MQTT 5.0 an oversized
+// packet is a Protocol Error answered with DISCONNECT 0x95, a malformed
+// remaining length with 0x81 (§3.1.2.11.4, §4.13.1).
 func TestOversizedAndMalformedLengthV5SendDisconnect(t *testing.T) {
 	v := protocol.V50
-	big := r5Publish(t, &protocol.PublishPacket{
+	big := publishFrame(t, &protocol.PublishPacket{
 		Version: v, Topic: "big", QoS: 1, PacketID: 3,
-		Payload: bytes.Repeat([]byte{'x'}, 4*r5MaxPacket),
+		Payload: bytes.Repeat([]byte{'x'}, 4*streamMaxPacket),
 	})
 	for name, tc := range map[string]struct {
 		stream []byte
@@ -241,7 +245,7 @@ func TestOversizedAndMalformedLengthV5SendDisconnect(t *testing.T) {
 		"malformed length": {[]byte{0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0x01}, "DISCONNECT 0x81"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newR5(t, v, nil, tc.stream)
+			s := newStreamSession(t, v, nil, tc.stream)
 			got := s.recorder("#", 0)
 			s.run()
 			if acks := s.acks(t, v); fmt.Sprint(acks) != fmt.Sprint([]string{tc.want}) {
@@ -254,13 +258,13 @@ func TestOversizedAndMalformedLengthV5SendDisconnect(t *testing.T) {
 	}
 }
 
-// MQ-P0-data-23: a handler that panics is contained; the message is
-// acknowledged and the next one is delivered.
+// TestHandlerPanicIsContained: a handler that panics is contained; the
+// message is acknowledged and the next one is delivered.
 func TestHandlerPanicIsContained(t *testing.T) {
 	v := protocol.V50
-	s := newR5(t, v, nil, r5Stream(
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "boom", QoS: 1, PacketID: 1, Payload: []byte("x")}),
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "ok", QoS: 1, PacketID: 2, Payload: []byte("y")}),
+	s := newStreamSession(t, v, nil, joinFrames(
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "boom", QoS: 1, PacketID: 1, Payload: []byte("x")}),
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "ok", QoS: 1, PacketID: 2, Payload: []byte("y")}),
 	))
 	var seen []string
 	s.c.subs = []subscription{{filter: "#", token: 1, handler: func(m *Message) {
@@ -285,9 +289,9 @@ func TestHandlerPanicIsContained(t *testing.T) {
 	}
 }
 
-// MQ-P3-test-10 (carried MQ-P0-log-60): after the first peerNoiseBurst
-// handler panics, each logged with its stack, only one line without a
-// stack is written per peerNoiseEvery panics, carrying the running count.
+// TestHandlerPanicLogRate: after the first peerNoiseBurst handler panics,
+// each logged with its stack, only one line without a stack is written per
+// peerNoiseEvery panics, carrying the running count.
 func TestHandlerPanicLogRate(t *testing.T) {
 	var buf bytes.Buffer
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", Logger: slog.New(slog.NewTextHandler(&buf, nil))})
@@ -314,17 +318,17 @@ func TestHandlerPanicLogRate(t *testing.T) {
 	}
 }
 
-// MQ-P0-data-22: a PUBLISH stamped with a subscription's identifier
-// reaches that subscription only if its topic matches the filter.
+// TestStampedPublishMustMatchFilter: a PUBLISH stamped with a subscription's
+// identifier reaches that subscription only if its topic matches the filter.
 func TestStampedPublishMustMatchFilter(t *testing.T) {
 	v := protocol.V50
 	stamp := func(topic string) []byte {
-		return r5Publish(t, &protocol.PublishPacket{
+		return publishFrame(t, &protocol.PublishPacket{
 			Version: v, Topic: topic, Payload: []byte("x"),
 			Properties: &protocol.Properties{SubscriptionIdentifiers: []uint32{7}},
 		})
 	}
-	s := newR5(t, v, nil, r5Stream(stamp("x/y"), stamp("cmd/a/set")))
+	s := newStreamSession(t, v, nil, joinFrames(stamp("x/y"), stamp("cmd/a/set")))
 	got := s.recorder("cmd/+/set", 7)
 	s.run()
 	if fmt.Sprint(*got) != "[cmd/a/set]" {
@@ -335,15 +339,15 @@ func TestStampedPublishMustMatchFilter(t *testing.T) {
 	}
 }
 
-// MQ-P0-bound-23: acknowledgements for unknown identifiers are answered
-// as before but logged at a bounded rate.
+// TestUnknownAckWarningsAreRateLimited: acknowledgements for unknown
+// identifiers are answered as before but logged at a bounded rate.
 func TestUnknownAckWarningsAreRateLimited(t *testing.T) {
 	v := protocol.V50
 	var parts [][]byte
 	for id := uint16(1); id <= 1500; id++ {
-		parts = append(parts, r5Ack(t, v, protocol.Puback, id))
+		parts = append(parts, ackFrame(t, v, protocol.Puback, id))
 	}
-	s := newR5(t, v, nil, r5Stream(parts...))
+	s := newStreamSession(t, v, nil, joinFrames(parts...))
 	s.run()
 	if n := s.log.count("mqtt.tcp.ack_unknown_id"); n != peerNoiseBurst+1 {
 		t.Fatalf("ack_unknown_id logged %d times for 1500 frames, want %d", n, peerNoiseBurst+1)
@@ -353,15 +357,16 @@ func TestUnknownAckWarningsAreRateLimited(t *testing.T) {
 	}
 }
 
-// MQ-P0-bound-19: on MQTT 5.0 with a configured Receive Maximum, a QoS 2
-// exchange beyond it is answered with DISCONNECT 0x93 (§3.3.4).
+// TestInboundQoS2BeyondReceiveMaximum: on MQTT 5.0 with a configured Receive
+// Maximum, a QoS 2 exchange beyond it is answered with DISCONNECT 0x93
+// (§3.3.4).
 func TestInboundQoS2BeyondReceiveMaximum(t *testing.T) {
 	v := protocol.V50
 	var parts [][]byte
 	for id := uint16(1); id <= 3; id++ {
-		parts = append(parts, r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "q2", QoS: 2, PacketID: id, Payload: []byte("x")}))
+		parts = append(parts, publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "q2", QoS: 2, PacketID: id, Payload: []byte("x")}))
 	}
-	s := newR5(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 }, r5Stream(parts...))
+	s := newStreamSession(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 }, joinFrames(parts...))
 	got := s.recorder("#", 0)
 	s.run()
 	if want := "[PUBREC 1 PUBREC 2 DISCONNECT 0x93]"; fmt.Sprint(s.acks(t, v)) != want {
@@ -372,22 +377,22 @@ func TestInboundQoS2BeyondReceiveMaximum(t *testing.T) {
 	}
 
 	// A PUBREL frees the slot again.
-	parts = append(parts[:2:2], r5Ack(t, v, protocol.Pubrel, 1), parts[2])
-	s = newR5(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 }, r5Stream(parts...))
+	parts = append(parts[:2:2], ackFrame(t, v, protocol.Pubrel, 1), parts[2])
+	s = newStreamSession(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 }, joinFrames(parts...))
 	s.run()
 	if want := "[PUBREC 1 PUBREC 2 PUBCOMP 1 PUBREC 3]"; fmt.Sprint(s.acks(t, v)) != want {
 		t.Fatalf("client wrote %v, want %s", s.acks(t, v), want)
 	}
 }
 
-// MQ-P0-conc-20: a watchdog that fires while a handler runs names the
-// handler, not the network.
+// TestWatchdogNamesBlockedHandler: a watchdog that fires while a handler runs
+// names the handler, not the network.
 //
-// The handler runs through the read loop, so the test fails if dispatch
-// stops marking the link.
+// The handler runs through the read loop, so the test fails if dispatch stops
+// marking the link.
 func TestWatchdogNamesBlockedHandler(t *testing.T) {
 	v := protocol.V50
-	s := newR5(t, v, nil, r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "slow", Payload: []byte("x")}))
+	s := newStreamSession(t, v, nil, publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "slow", Payload: []byte("x")}))
 	s.l.pingInterval = 5 * time.Millisecond
 	s.l.outstandingPings.Store(pingTimeoutThreshold)
 	s.c.subs = []subscription{{filter: "#", token: 1, handler: func(*Message) {
@@ -406,8 +411,8 @@ func TestWatchdogNamesBlockedHandler(t *testing.T) {
 	}
 }
 
-// MQ-P0-leak-18: a BrokerURL that does not parse never puts its userinfo
-// into the error text; the parser's error stays reachable.
+// TestBrokerURLErrorRedactsUserinfo: a BrokerURL that does not parse never
+// puts its userinfo into the error text; the parser's error stays reachable.
 func TestBrokerURLErrorRedactsUserinfo(t *testing.T) {
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://user:s3cr%zzet@broker:1883", ClientID: "x"})
 	err := c.Connect(context.Background())
@@ -432,8 +437,9 @@ func TestBrokerURLErrorRedactsUserinfo(t *testing.T) {
 	}
 }
 
-// MQ-P0-leak-21: formatting a TCPConfig, by value or pointer, through fmt
-// or slog, never prints the password or the URL's userinfo password.
+// TestTCPConfigFormattingRedactsSecrets: formatting a TCPConfig, by value or
+// pointer, through fmt or slog, never prints the password or the URL's
+// userinfo password.
 func TestTCPConfigFormattingRedactsSecrets(t *testing.T) {
 	cfg := TCPConfig{
 		BrokerURL: "tcp://u:urlpw@broker:1883", ClientID: "c", Username: "u", Password: "pw-secret",
@@ -474,8 +480,8 @@ func TestTCPConfigFormattingRedactsSecrets(t *testing.T) {
 	}
 }
 
-// MQ-P0-data-20: a broker's Reason String appears quoted and bounded in
-// ReasonError's text, and unchanged in the field.
+// TestReasonErrorTextEscapesPeerReason: a broker's Reason String appears
+// quoted and bounded in ReasonError's text, and unchanged in the field.
 func TestReasonErrorTextEscapesPeerReason(t *testing.T) {
 	reason := "line\nforged=1 \x1b[31m" + strings.Repeat("é", 40_000)
 	e := &ReasonError{Packet: "PUBLISH", Code: protocol.NotAuthorized, Reason: reason}
@@ -491,7 +497,7 @@ func TestReasonErrorTextEscapesPeerReason(t *testing.T) {
 	}
 }
 
-// MQ-P0-tls-20, -tls-21: a password over a plain scheme and a TLS
+// TestCredentialTransportWarnings: a password over a plain scheme and a TLS
 // configuration without verification each leave a warning, without the
 // password.
 func TestCredentialTransportWarnings(t *testing.T) {
@@ -516,7 +522,7 @@ func TestCredentialTransportWarnings(t *testing.T) {
 		{"tcp", "mqtt.tcp.plaintext_credentials", false},
 		{"tls", "mqtt.tcp.tls_verification_disabled", true},
 	} {
-		logs := &r5Log{}
+		logs := &countingLog{}
 		cfg := TCPConfig{
 			BrokerURL: tc.scheme + "://" + ln.Addr().String(), ClientID: "x", Username: "u", Password: "pw-secret",
 			DialTimeout: time.Second, Logger: slog.New(slog.NewTextHandler(logs, nil)),
@@ -531,13 +537,13 @@ func TestCredentialTransportWarnings(t *testing.T) {
 	}
 }
 
-// MQ-P0-flow-60: the inbound Receive Maximum counts the exchanges that
-// began on this connection (§4.9), not the duplicate records a resumed
-// session carried over.
+// TestInboundReceiveMaximumIgnoresCarriedOverRecords: the inbound Receive
+// Maximum counts the exchanges that began on this connection (§4.9), not the
+// duplicate records a resumed session carried over.
 func TestInboundReceiveMaximumIgnoresCarriedOverRecords(t *testing.T) {
 	v := protocol.V50
-	s := newR5(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 },
-		r5Publish(t, &protocol.PublishPacket{Version: v, Topic: "q2", QoS: 2, PacketID: 9, Payload: []byte("x")}))
+	s := newStreamSession(t, v, func(c *TCPConfig) { c.ReceiveMaximum = 2 },
+		publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "q2", QoS: 2, PacketID: 9, Payload: []byte("x")}))
 	for _, id := range []uint16{1, 2} { // records of the previous connection
 		_ = s.c.store.Save(StoredMessage{ID: id, Kind: StoredInboundID})
 	}
@@ -547,11 +553,11 @@ func TestInboundReceiveMaximumIgnoresCarriedOverRecords(t *testing.T) {
 	}
 }
 
-// MQ-P0-err-09: the standing guard for the error contract. Every error
-// the module builds with fmt.Errorf wraps something with %w, so a caller
-// can match it with errors.Is or errors.As instead of reading its text,
-// and every errors.New is a package-level sentinel. Test files (the mock
-// broker among them, mock_broker_test.go) are not checked.
+// TestEveryErrorfWrapsASentinel guards the error contract. Every error the
+// module builds with fmt.Errorf wraps something with %w, so a caller can
+// match it with errors.Is or errors.As instead of reading its text, and every
+// errors.New is a package-level sentinel. Test files (the mock broker among
+// them, mock_broker_test.go) are not checked.
 func TestEveryErrorfWrapsASentinel(t *testing.T) {
 	var files []string
 	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
@@ -631,9 +637,10 @@ func TestEveryErrorfWrapsASentinel(t *testing.T) {
 	}
 }
 
-// MQ-P0-err-09: the errors this phase gave a sentinel.
-func TestPhase0Sentinels(t *testing.T) {
-	l := NewLifecycle(LifecycleConfig{Logger: slog.New(slog.DiscardHandler)}, &fakeR5Connector{})
+// TestLifecycleAndCAFileSentinels: a second Start and a CA file without a
+// certificate are matchable with errors.Is.
+func TestLifecycleAndCAFileSentinels(t *testing.T) {
+	l := NewLifecycle(LifecycleConfig{Logger: slog.New(slog.DiscardHandler)}, &okConnector{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := l.Start(ctx); err != nil {
@@ -643,17 +650,17 @@ func TestPhase0Sentinels(t *testing.T) {
 	if err := l.Start(ctx); !errors.Is(err, ErrLifecycleStarted) {
 		t.Fatalf("second Start: %v, want ErrLifecycleStarted", err)
 	}
-	if _, err := NewClientTLSConfigWithCA("b", writeR5File(t, "no pem here"), false); !errors.Is(err, ErrInvalidCAFile) {
+	if _, err := NewClientTLSConfigWithCA("b", writeCAPEM(t, "no pem here"), false); !errors.Is(err, ErrInvalidCAFile) {
 		t.Fatalf("CA without PEM: %v, want ErrInvalidCAFile", err)
 	}
 }
 
-type fakeR5Connector struct{}
+type okConnector struct{}
 
-func (*fakeR5Connector) Connect(context.Context) error    { return nil }
-func (*fakeR5Connector) Disconnect(context.Context) error { return nil }
+func (*okConnector) Connect(context.Context) error    { return nil }
+func (*okConnector) Disconnect(context.Context) error { return nil }
 
-func writeR5File(t *testing.T, content string) string {
+func writeCAPEM(t *testing.T, content string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
@@ -662,7 +669,8 @@ func writeR5File(t *testing.T, content string) string {
 	return p
 }
 
-// MQ-P0-sup-20: the analyser barrier is the identity.
+// TestKnownReasonCodeIsIdentity: knownReasonCode, the barrier for the static
+// analyser, changes no code.
 func TestKnownReasonCodeIsIdentity(t *testing.T) {
 	for c := range 256 {
 		if got := knownReasonCode(protocol.ReasonCode(c)); got != protocol.ReasonCode(c) {

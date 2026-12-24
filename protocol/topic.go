@@ -166,17 +166,14 @@ func ValidateTopicName(s string) error {
 //   - "$share" — does not start with "$share/", so it is not a shared
 //     subscription at all [MQTT-4.8.2-1]. Accepted as the ordinary,
 //     literal one-level filter it is on the wire.
-//   - "$share/" — starts with the prefix but has no ShareName and no
-//     separator after it. Rejected [MQTT-4.8.2-1].
-//   - "$share//f" — empty ShareName, which must be at least one
-//     character. Rejected [MQTT-4.8.2-1].
-//   - "$share/name" — the ShareName must be followed by a '/'. Rejected
-//     [MQTT-4.8.2-2].
-//   - "$share/name/" — that '/' must be followed by a Topic Filter, and
-//     an empty topic filter is invalid per §4.7. Rejected
-//     [MQTT-4.8.2-2].
-//   - "$share/na+me/f", "$share/na#me/f" — a ShareName must contain
-//     neither '+' nor '#'. Rejected [MQTT-4.8.2-2]. (A '/' cannot occur
+//   - "$share/" — the prefix with nothing after it, so no ShareName.
+//     Rejected [MQTT-4.8.2-1].
+//   - "$share//f" — the ShareName is empty. Rejected [MQTT-4.8.2-1].
+//   - "$share/name" — no third level. Rejected [MQTT-4.8.2-2].
+//   - "$share/name/" — the third level is there but empty, and no filter
+//     is empty (§4.7.3). Rejected [MQTT-4.8.2-2].
+//   - "$share/na+me/f", "$share/na#me/f" — a wildcard character in the
+//     ShareName. Rejected [MQTT-4.8.2-2]. (A '/' cannot occur
 //     inside a ShareName by construction: it terminates it.)
 //   - "$share/name/a/#", "$share/name/+/b" — well-formed; the wrapped
 //     filter is validated exactly like a standalone one, so

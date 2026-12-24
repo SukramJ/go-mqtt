@@ -3,28 +3,17 @@
 
 package mqtt
 
-// Regression tests for the round-4 (full-codebase audit) findings: the
-// teardown/Connect race that poisoned a healthy new session's quota
-// (F-01), the undamped event-driven reconnect storm against a flapping
-// broker (F-02), the circuit breaker counting client-side validation
-// errors as broker failures (F-03), the read loop crediting a stale
-// session's identifier and send quota (F-05), the read/keep-alive loops
-// signalling a lost connection during a graceful Disconnect (F-06), the
-// breaker booking straggler outcomes against a state they were never
-// admitted in (F-07), and the jitter that collapsed the reconnect backoff
-// to an immediate retry (F-08).
+// Link teardown, reconnect pacing, the breaker's bookkeeping and the answers
+// to unexpected packets: a teardown that races a Connect, reconnects against
+// a flapping broker, the breaker's neutral and countable errors and its late
+// outcomes, the read loop booking against its own session, a graceful
+// Disconnect that signals no loss, and the bounds of the reconnect jitter.
 //
-// The second batch covers the round-4 low-severity findings: a CONNACK
-// reporting Session Present = 1 against a Clean Start being accepted
-// (F-11), unknown-identifier PUBREC/PUBREL left unanswered or wrongly
-// answered with Success (F-12), a Server Keep Alive of 0 being read as
-// "absent" instead of "keep-alive off" (F-13), the PINGRESP watchdog
-// counter incremented after the write (F-14), a failed connect publishing
-// its ConnectResult (F-15), server-to-client-illegal packets being
-// warn-logged instead of tearing the connection down (F-16), a stale
-// connection-lost token parking the reconnect backoff at MaxBackoff
-// (F-17), the session store aliasing the caller's payload buffer (F-19),
-// and OnStateChange callbacks firing out of transition order (F-21).
+// Below them: Session Present = 1 against a Clean Start, PUBREC/PUBREL for
+// unknown identifiers, a Server Keep Alive of 0, the order of the PINGRESP
+// watchdog's counter and its write, a failed connect and its ConnectResult,
+// packets only a client may send, a stale connection-lost token, the session
+// store's copy of the payload, and the order of OnStateChange callbacks.
 
 import (
 	"bytes"
@@ -41,13 +30,12 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestTeardownPoisonsSharedStateBeforeClearingLink proves teardownLink
-// keeps the link pointer published until the shared waiter table and send
-// quota are failed. Before the fix the pointer was cleared first, so a
-// Connect landing in the window established a healthy new session whose
-// quota the stale teardown then marked failed — every subsequent QoS>0
-// publish returned ErrConnectionLost forever while IsConnected reported
-// true, and no reconnect could repair it.
+// TestTeardownPoisonsSharedStateBeforeClearingLink proves teardownLink keeps
+// the link pointer published until the shared waiter table and send quota are
+// failed. With the pointer cleared first, a Connect landing in the window
+// would establish a healthy new session whose quota the stale teardown then
+// marks failed: every later QoS>0 publish would return ErrConnectionLost
+// while IsConnected reports true.
 func TestTeardownPoisonsSharedStateBeforeClearingLink(t *testing.T) {
 	t.Parallel()
 
@@ -65,8 +53,8 @@ func TestTeardownPoisonsSharedStateBeforeClearingLink(t *testing.T) {
 		t.Fatal("no link after connect")
 	}
 
-	// Park the teardown inside failAllWaiters — which the fix moves BEFORE
-	// the link-pointer clear — by holding the waiter mutex from the test.
+	// Park the teardown inside failAllWaiters, which runs before the
+	// link-pointer clear, by holding the waiter mutex from the test.
 	c.waitersMu.Lock()
 	b.InjectTCPReset()
 
@@ -141,17 +129,16 @@ func (f *flappyConnector) Disconnect(context.Context) error { return nil }
 
 func (f *flappyConnector) ConnectionLost() <-chan struct{} { return f.lost }
 
-// TestLifecycleFlappingBrokerIsDamped proves the event-driven reconnect
-// path applies a growing delay when connections die within FlapWindow of
-// coming up. Before the fix the lost-event branch reset the backoff and
-// reconnected with no delay at all, producing thousands of full
-// dial+CONNECT cycles per second against a flapping broker.
+// TestLifecycleFlappingBrokerIsDamped proves the event-driven reconnect path
+// applies a growing delay when connections die within FlapWindow of coming
+// up. Without it a broker that accepts and drops at once is dialed thousands
+// of times per second.
 func TestLifecycleFlappingBrokerIsDamped(t *testing.T) {
 	t.Parallel()
 
-	// MQ-P3-test-08: in a synctest bubble the clock only moves when every
-	// goroutine waits, so the count after 300 ms is exact, not a window
-	// a slow runner can miss.
+	// In a synctest bubble the clock only moves when every goroutine waits,
+	// so the count after 300 ms is exact, not a window a slow runner can
+	// miss.
 	synctest.Test(t, func(t *testing.T) {
 		f := newFlappyConnector()
 		lc := NewLifecycle(LifecycleConfig{
@@ -169,8 +156,7 @@ func TestLifecycleFlappingBrokerIsDamped(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		synctest.Wait()
 		// Connects at 0, 50 and 150 ms: flap delays of 50 and 100 ms; the
-		// next one (200 ms) is due at 350 ms. The undamped loop measured
-		// six-digit connect counts in this window.
+		// next one (200 ms) is due at 350 ms.
 		if got := f.connects.Load(); got != 3 {
 			t.Fatalf("flapping connector was connected %d times in 300 ms, want 3 (connects at 0, 50, 150 ms)", got)
 		}
@@ -232,9 +218,8 @@ func (p *validationErrPublisher) Publish(context.Context, string, []byte, QoS, b
 }
 
 // TestBreakerIgnoresLocalValidationErrors proves client-side validation
-// failures never trip the circuit — the documented contract. Before the
-// fix any protocol.ErrProtocolViolation fell through countableFailure's
-// final catch-all and opened the circuit for every healthy publish.
+// failures never trip the circuit — the documented contract. Counted, a
+// caller's invalid topics would open the circuit for every healthy publish.
 func TestBreakerIgnoresLocalValidationErrors(t *testing.T) {
 	t.Parallel()
 
@@ -277,10 +262,10 @@ func TestCountableFailureClassification(t *testing.T) {
 	}{
 		{"ack timeout", ErrAckTimeout, true},
 		{"connection lost", ErrConnectionLost, true},
-		// MQ-P1-api-100 (decision 32): a pre-wire fail-fast while the link
+		// A pre-wire fail-fast while the link
 		// is down is neutral.
 		{"not connected", ErrNotConnected, false},
-		// MQ-P1-api-101 (decision 33): only 0x80, 0x83 and 0x97 count.
+		// Only 0x80, 0x83 and 0x97 count.
 		{"broker reject not authorized", &ReasonError{Packet: "PUBLISH", Code: protocol.NotAuthorized}, false},
 		{"broker reject topic invalid", &ReasonError{Packet: "PUBLISH", Code: protocol.TopicNameInvalid}, false},
 		{"broker reject packet id in use", &ReasonError{Packet: "PUBLISH", Code: protocol.PacketIdentifierInUse}, false},
@@ -345,12 +330,11 @@ func idHeld(a *idAllocator, id uint16) bool {
 
 // TestCompleteOutboundBooksAgainstItsOwnSession proves the read loop frees
 // the packet identifier and the send-quota permit of a terminal
-// acknowledgement against the generations its OWN link was established
-// under. Before the fix completeOutbound used the unguarded
-// idAllocator.Release / quota.release, so a read loop stalled inside
-// store.Delete across a teardown + reconnect freed an identifier the new
-// session had already handed to another exchange and credited that
-// session's quota one permit past the negotiated Receive Maximum.
+// acknowledgement against the generations its OWN link was established under.
+// Unguarded, a read loop stalled inside store.Delete across a teardown +
+// reconnect would free an identifier the new session has already handed to
+// another exchange and credit that session's quota one permit past the
+// negotiated Receive Maximum.
 func TestCompleteOutboundBooksAgainstItsOwnSession(t *testing.T) {
 	t.Parallel()
 
@@ -361,7 +345,7 @@ func TestCompleteOutboundBooksAgainstItsOwnSession(t *testing.T) {
 
 	// Session A: a single permit, one in-flight QoS 1 PUBLISH holding it.
 	c.quota.reset(1)
-	l := r8iLink(t, c, nil, nil)
+	l := newPipeLink(t, c, nil, nil)
 	l.quotaGen, l.idGen = c.quota.generation(), c.ids.generation()
 	id, _, err := c.ids.Acquire()
 	if err != nil {
@@ -418,12 +402,11 @@ func TestCompleteOutboundBooksAgainstItsOwnSession(t *testing.T) {
 }
 
 // TestGracefulTeardownFromReadLoopDoesNotSignalLost proves a socket drop
-// observed by the read loop while a Disconnect is in flight is treated as
-// the graceful shutdown it is. A broker closes the connection the moment it
-// reads the DISCONNECT, so the read error routinely beats Disconnect's own
-// teardown; before the fix that path hardcoded graceful=false and raised
-// the connection-lost signal, driving a [Lifecycle] into a spurious
-// reconnect right after an intentional shutdown.
+// observed by the read loop while a Disconnect is in flight is treated as the
+// graceful shutdown it is. A broker closes the connection the moment it reads
+// the DISCONNECT, so the read error routinely beats Disconnect's own
+// teardown; a connection-lost signal from that path would drive a [Lifecycle]
+// into a reconnect right after an intentional shutdown.
 func TestGracefulTeardownFromReadLoopDoesNotSignalLost(t *testing.T) {
 	t.Parallel()
 
@@ -449,9 +432,9 @@ func TestGracefulTeardownFromReadLoopDoesNotSignalLost(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// The lost signal is raised after the link pointer is cleared; once
-	// the read and keep-alive loops have exited, every path that could
-	// raise it has run (MQ-P3-test-09).
+	// The lost signal is raised after the link pointer is cleared; once the
+	// read and keep-alive loops have exited, every path that could raise it
+	// has run.
 	waitLinkDone(t, l)
 	select {
 	case <-c.ConnectionLost():
@@ -531,11 +514,9 @@ func newEpochBreaker(p Publisher) *Breaker {
 }
 
 // TestBreakerStragglerNeutralOutcomeDoesNotFreeAProbeSlot proves a neutral
-// outcome from a publish admitted while the circuit was closed cannot
-// release a half-open probe slot it never held. Before the epoch guard it
-// decremented b.probes unconditionally, so more than HalfOpenMax probes
-// reached the wrapped Publisher concurrently — exactly the stampede
-// half-open exists to prevent.
+// outcome from a publish admitted while the circuit was closed cannot release
+// a half-open probe slot it never held. Without the epoch guard more than
+// HalfOpenMax probes could reach the wrapped Publisher concurrently.
 func TestBreakerStragglerNeutralOutcomeDoesNotFreeAProbeSlot(t *testing.T) {
 	t.Parallel()
 
@@ -589,10 +570,9 @@ func TestBreakerStragglerNeutralOutcomeDoesNotFreeAProbeSlot(t *testing.T) {
 }
 
 // TestBreakerStragglerSuccessDoesNotCloseHalfOpen proves a success from a
-// publish admitted before the circuit tripped cannot close it again while
-// the real probe is still outstanding. Before the epoch guard that stale
-// success ran recordSuccess against the half-open state and closed the
-// circuit on evidence that predated the failures which opened it.
+// publish admitted before the circuit tripped cannot close it again while the
+// real probe is still outstanding: it is evidence that predates the failures
+// which opened the circuit.
 func TestBreakerStragglerSuccessDoesNotCloseHalfOpen(t *testing.T) {
 	t.Parallel()
 
@@ -637,10 +617,9 @@ func TestBreakerStragglerSuccessDoesNotCloseHalfOpen(t *testing.T) {
 }
 
 // TestLifecycleJitterNeverCollapsesBackoff proves a Jitter at or above the
-// nominal delay still yields a usable wait. Before the clamp the draw was
-// d+delta with delta in [-Jitter, +Jitter), so ~40% of the draws at
-// d=100ms/Jitter=500ms were zero or negative — time.After fired instantly
-// and the reconnect loop hammered the broker with no backoff at all.
+// nominal delay still yields a usable wait. An unclamped draw of d+delta,
+// delta in [-Jitter, +Jitter), is zero or negative for ~40% of the draws at
+// d=100ms/Jitter=500ms, and time.After then fires at once.
 func TestLifecycleJitterNeverCollapsesBackoff(t *testing.T) {
 	t.Parallel()
 
@@ -714,17 +693,16 @@ func TestNewLifecycleValidatesNegativeAndInvertedConfig(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-11: CleanStart = 1 + CONNACK Session Present = 1 must close the link
+// CleanStart = 1 + CONNACK Session Present = 1 must close the link
 // ---------------------------------------------------------------------------
 
 // TestConnectRefusesSessionPresentAfterCleanStart proves a broker that
-// answers a Clean Start CONNECT with Session Present = 1 is refused, on
-// both dialects. 5.0 [MQTT-3.2.2-4] makes that combination one the client
-// MUST close the connection over; on 3.1.1 (§3.2.2.2, [MQTT-3.2.2-1])
-// closing is the client's choice, and this client makes it; before the fix
-// the client accepted it and ran on a session whose broker-side QoS>0
-// state it had itself just discarded. On MQTT 5.0 the refusal is preceded
-// by a DISCONNECT(0x82) so the broker learns why.
+// answers a Clean Start CONNECT with Session Present = 1 is refused, on both
+// dialects. On 5.0 closing is mandatory ([MQTT-3.2.2-4]); on 3.1.1, where
+// only the server is bound ([MQTT-3.2.2-1], §3.2.2.2), closing is this
+// client's choice: it would otherwise run on a session whose broker-side
+// QoS>0 state it has itself just discarded. On MQTT 5.0 the refusal is
+// preceded by a DISCONNECT(0x82) so the broker learns why.
 func TestConnectRefusesSessionPresentAfterCleanStart(t *testing.T) {
 	t.Parallel()
 
@@ -772,10 +750,10 @@ func TestConnectRefusesSessionPresentAfterCleanStart(t *testing.T) {
 				}
 				return
 			}
-			// MQTT 3.1.1's DISCONNECT is defined as a CLEAN disconnect that
-			// disarms the will, so an abrupt close is the conformant signal.
-			// Once the mock has read the connection to its end, every
-			// DISCONNECT the client wrote is counted (MQ-P3-test-09).
+			// MQTT 3.1.1's DISCONNECT always means a clean end that disarms
+			// the will, so an abrupt close is the conformant signal. Once the
+			// mock has read the connection to its end, every DISCONNECT the
+			// client wrote is counted.
 			if !lcPoll(2*time.Second, func() bool { return b.ClosedCount() == b.ConnCount() }) {
 				t.Fatal("the client never closed the refused connection")
 			}
@@ -787,7 +765,7 @@ func TestConnectRefusesSessionPresentAfterCleanStart(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-12: unknown-identifier PUBREC / PUBREL answers
+// Unknown-identifier PUBREC / PUBREL answers
 // ---------------------------------------------------------------------------
 
 // injectAckVersion encodes a PUBACK/PUBREC/PUBREL/PUBCOMP for version v
@@ -815,12 +793,11 @@ func findAck(acks []mockAck, typ protocol.PacketType, id uint16) (mockAck, bool)
 	return mockAck{}, false
 }
 
-// TestUnknownPubrecIsAnsweredWithPubrel proves a PUBREC for an identifier
-// the client holds no state for is answered with a PUBREL — carrying 0x92
-// Packet Identifier not found on MQTT 5.0 (§3.6.2.1), bare on MQTT 3.1.1.
-// Before the fix the branch only warn-logged, so the broker's QoS 2
-// exchange stayed in flight and it retransmitted the PUBREC forever, one
-// warn line per retry, with nothing on either side able to end it.
+// TestUnknownPubrecIsAnsweredWithPubrel proves a PUBREC for an identifier the
+// client holds no state for is answered with a PUBREL — carrying 0x92 Packet
+// Identifier not found on MQTT 5.0 (§3.6.2.1), bare on MQTT 3.1.1. Left
+// unanswered, the broker's QoS 2 exchange would stay in flight with nothing
+// on either side able to end it.
 func TestUnknownPubrecIsAnsweredWithPubrel(t *testing.T) {
 	t.Parallel()
 
@@ -911,15 +888,12 @@ func TestUnknownPubrelIsAnsweredWithNotFound(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-13: Server Keep Alive = 0 switches the keep-alive mechanism off
+// Server Keep Alive = 0 switches the keep-alive mechanism off
 // ---------------------------------------------------------------------------
 
-// TestServerKeepAliveZeroDisablesPings proves a CONNACK carrying Server
-// Keep Alive = 0 stops the client pinging at all (§3.1.2.10), rather than
-// being read as "the broker did not override anything". Before the fix
-// ConnectResult.ServerKeepAlive was a bare duration, so a present zero was
-// indistinguishable from an absent property and the client kept pinging a
-// broker that had explicitly switched the mechanism off.
+// TestServerKeepAliveZeroDisablesPings proves a CONNACK carrying Server Keep
+// Alive = 0 stops the client pinging at all (§3.1.2.10): a present zero
+// switches the mechanism off and is not the same as an absent property.
 func TestServerKeepAliveZeroDisablesPings(t *testing.T) {
 	t.Parallel()
 
@@ -953,9 +927,9 @@ func TestServerKeepAliveZeroDisablesPings(t *testing.T) {
 	defer func() { _ = ctrl.Disconnect(context.Background()) }()
 
 	time.Sleep(10 * interval)
-	// The control's ping is polled for, so a stalled runner cannot fail
-	// the positive half; the window above stays the minimum for the
-	// negative half (MQ-P0-test-04).
+	// The control's ping is polled for, so a stalled runner cannot fail the
+	// positive half; the window above stays the minimum for the negative
+	// half.
 	lcPoll(5*time.Second, func() bool { return ctrlBroker.PingCount() > 0 })
 
 	if got := b.PingCount(); got != 0 {
@@ -975,7 +949,7 @@ func TestServerKeepAliveZeroDisablesPings(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-14: the PINGRESP watchdog counts the ping before it hits the wire
+// The PINGRESP watchdog counts the ping before it hits the wire
 // ---------------------------------------------------------------------------
 
 // pingRaceWriter answers every PINGREQ from inside the write itself — the
@@ -994,23 +968,21 @@ func (w *pingRaceWriter) Write(p []byte) (int, error) {
 }
 
 // TestPingCounterIsIncrementedBeforeTheWrite proves a PINGRESP that lands
-// while the PINGREQ is still being written is not lost. Before the fix the
-// counter was incremented after the flush, so the read loop's Store(0) was
-// immediately overwritten by an Add(1) for a ping that had already been
-// answered — silently halving the watchdog's documented tolerance of one
-// lost PINGRESP, and tripping ping_timeout on a healthy but slow link.
+// while the PINGREQ is still being written is not lost. Counted after the
+// flush, the ping would be booked as outstanding once it had already been
+// answered, which halves the watchdog's documented tolerance of one lost
+// PINGRESP.
 //
 // It runs in a synctest bubble: synctest.Wait returns once the keep-alive
-// loop is durably blocked on its next tick, so the sample is taken after
-// any late Add and before the next ping, whatever the runner's load
-// (MQ-P0-test-04: a fixed 10 ms sample could cross the next tick).
+// loop is durably blocked on its next tick, so the sample is taken after any
+// late Add and before the next ping, whatever the runner's load.
 func TestPingCounterIsIncrementedBeforeTheWrite(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
 		c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "ping-order"})
 		w := &pingRaceWriter{fired: make(chan struct{})}
-		l := r8iLink(t, c, nil, w)
+		l := newPipeLink(t, c, nil, w)
 		l.pingInterval = 50 * time.Millisecond
 		w.l = l
 
@@ -1036,7 +1008,7 @@ func TestPingCounterIsIncrementedBeforeTheWrite(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-15: a connect that dies during session replay publishes no ConnectResult
+// A connect that dies during session replay publishes no ConnectResult
 // ---------------------------------------------------------------------------
 
 // killOnAllStore severs the broker connection the first time the client
@@ -1061,11 +1033,9 @@ func (s *killOnAllStore) All() ([]StoredMessage, error) {
 
 // TestFailedReplayKeepsPreviousConnectResult proves a connect that fails
 // during the pre-publish session replay does not overwrite the negotiated
-// session state of the connection that is (or was) actually live. Before
-// the fix c.result was stored right after the CONNACK, so a connect that
-// unwound later left ConnectResult() — and with it the Maximum QoS and
-// Retain Available gates Publish consults — describing a session that
-// never existed.
+// session state of the connection that is (or was) actually live.
+// ConnectResult() — and with it the Maximum QoS and Retain Available gates
+// Publish consults — would otherwise describe a session that never existed.
 func TestFailedReplayKeepsPreviousConnectResult(t *testing.T) {
 	t.Parallel()
 
@@ -1124,7 +1094,7 @@ func TestFailedReplayKeepsPreviousConnectResult(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-16: server-to-client-illegal packets are a protocol error, not a warning
+// Server-to-client-illegal packets are a protocol error, not a warning
 // ---------------------------------------------------------------------------
 
 // TestServerSentClientOnlyPacketIsFatal proves a packet only a client may
@@ -1172,22 +1142,21 @@ func TestServerSentClientOnlyPacketIsFatal(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-17: a stale connection-lost token must not drive the first reconnect
+// A stale connection-lost token must not drive the first reconnect
 // ---------------------------------------------------------------------------
 
-// TestLifecycleDrainsStaleConnectionLostToken proves a token buffered
-// before Start — left by a caller-managed connect, or by a previous
-// Lifecycle over the same client — is discarded instead of firing the
-// lost branch on the loop's first select. Before the fix that spurious
-// reconnect hit the connector's idempotency short-circuit and parked the
-// backoff at MaxBackoff, so the next genuine drop waited out the full
-// ceiling.
+// TestLifecycleDrainsStaleConnectionLostToken proves a token buffered before
+// Start — left by a caller-managed connect, or by a previous Lifecycle over
+// the same client — is discarded instead of firing the lost branch on the
+// loop's first select. The spurious reconnect would hit the connector's
+// idempotency short-circuit and park the backoff at MaxBackoff, so the next
+// genuine drop would wait out the full ceiling.
 func TestLifecycleDrainsStaleConnectionLostToken(t *testing.T) {
 	t.Parallel()
 
-	// MQ-P3-test-09: in a synctest bubble, synctest.Wait returns once the
-	// loop is idle in its select, so "no reconnect" is read at a point
-	// where none can still be on its way, not after a window.
+	// In a synctest bubble, synctest.Wait returns once the loop is idle in
+	// its select, so "no reconnect" is read at a point where none can still
+	// be on its way, not after a window.
 	synctest.Test(t, func(t *testing.T) {
 		s := &stableConnector{lost: make(chan struct{}, 1)}
 		s.lost <- struct{}{} // buffered before Start: a session this Lifecycle never owned
@@ -1219,16 +1188,15 @@ func TestLifecycleDrainsStaleConnectionLostToken(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-19: the session store must own its copy of the payload
+// The session store must own its copy of the payload
 // ---------------------------------------------------------------------------
 
-// TestStoredPublishDoesNotAliasCallerPayload proves a QoS>0 message kept
-// for session replay is stored as a private copy: a caller that reuses its
+// TestStoredPublishDoesNotAliasCallerPayload proves a QoS>0 message kept for
+// session replay is stored as a private copy: a caller that reuses its
 // scratch buffer after Publish returns cannot rewrite the bytes the DUP
-// resend puts on the wire. Before the fix the stored packet was a shallow
-// copy, so the replayed PUBLISH carried whatever the caller's buffer held
-// at reconnect time — a wrong payload under the original packet
-// identifier, invisible to every acknowledgement.
+// resend puts on the wire. A shallow copy would replay whatever the buffer
+// holds at reconnect time under the original packet identifier, invisible to
+// every acknowledgement.
 func TestStoredPublishDoesNotAliasCallerPayload(t *testing.T) {
 	t.Parallel()
 
@@ -1296,17 +1264,16 @@ func TestStoredPublishDoesNotAliasCallerPayload(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// F-21: OnStateChange callbacks are delivered in transition order
+// OnStateChange callbacks are delivered in transition order
 // ---------------------------------------------------------------------------
 
-// TestOnStateChangeCallbacksKeepTransitionOrder proves two transitions
-// whose callbacks are invoked in the wrong order still reach OnStateChange
-// as an unbroken chain. The invocation order below is exactly what two
-// goroutines produce when the one that transitioned first is descheduled
-// between changing the state (under b.mu) and running its callback (after
-// the unlock): before the fix each closure carried its own captured pair
-// and fired it blindly, so a metrics gauge was left showing a state the
-// breaker had already left.
+// TestOnStateChangeCallbacksKeepTransitionOrder proves two transitions whose
+// callbacks are invoked in the wrong order still reach OnStateChange as an
+// unbroken chain. The invocation order below is exactly what two goroutines
+// produce when the one that transitioned first is descheduled between
+// changing the state (under b.mu) and running its callback (after the
+// unlock); a callback that fired its own captured pair blindly would leave a
+// metrics gauge showing a state the breaker has already left.
 func TestOnStateChangeCallbacksKeepTransitionOrder(t *testing.T) {
 	t.Parallel()
 
@@ -1330,8 +1297,8 @@ func TestOnStateChangeCallbacksKeepTransitionOrder(t *testing.T) {
 		t.Fatal("transitionLocked returned no callback for a real transition")
 	}
 
-	// The later transition reports first — the interleaving the fix must
-	// absorb.
+	// The later transition reports first — the interleaving the ordered
+	// delivery must absorb.
 	fireHalfOpen()
 	fireOpen()
 
@@ -1367,17 +1334,17 @@ func (p *togglePublisher) Publish(context.Context, string, []byte, QoS, bool, ..
 
 // TestOnStateChangeChainUnderConcurrency drives a breaker through many
 // transitions from several goroutines at once and asserts the observed
-// callback sequence is chain-consistent: every from equals the previous
-// to, with no duplicate or skipped state. This is the probabilistic
-// counterpart to the deterministic ordering test above.
+// callback sequence is chain-consistent: every from equals the previous to,
+// with no duplicate or skipped state. This is the probabilistic counterpart
+// to the deterministic ordering test above.
 //
-// It runs in a synctest bubble, in rounds: per round the publisher's
-// outcome flips, eight workers publish concurrently, the round waits for
-// all of them, then sleeps RecoveryTimeout on the virtual clock so an
-// open circuit is due for a probe in the next round. The concurrency
-// stays inside each round; the number of rounds no longer depends on the
-// host's monotonic clock granularity (MQ-P0-test-01: on Windows the clock
-// did not move during the whole run, so only one transition was seen).
+// It runs in a synctest bubble, step by step: per step the publisher's
+// outcome flips, eight workers publish concurrently, the step waits for all
+// of them, then sleeps RecoveryTimeout on the virtual clock so an open
+// circuit is due for a probe in the next step. The concurrency stays inside
+// each step; the number of transitions does not depend on the host's
+// monotonic clock granularity (the Windows clock can stand still for the
+// whole run).
 func TestOnStateChangeChainUnderConcurrency(t *testing.T) {
 	t.Parallel()
 

@@ -102,7 +102,7 @@ fi
 # commit contains the formatted versions instead of failing the user. A
 # file staged in part (git add -p) is never re-staged: that would put its
 # unstaged hunks into the commit; it fails instead when it needs
-# formatting (MQ-P3-sup-51).
+# formatting.
 # ---------------------------------------------------------------------------
 if [[ $NO_GO -eq 0 ]]; then
     step "gofumpt + goimports"

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 The go-mqtt Authors.
+
 name: codeql
 
 # CodeQL static analysis (SAST). Complements gosec/govulncheck with
@@ -35,7 +38,7 @@ jobs:
           go-version-file: go.mod
           # No module cache in the one job that holds a write scope
           # (security-events: write): a cache restored here could be
-          # poisoned by any job that writes it (CR-P1-sup-03 class).
+          # poisoned by any job that writes it.
           cache: false
       - name: Initialize CodeQL
         uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

@@ -95,8 +95,8 @@ func (e *FrameTooLargeError) Is(target error) bool { return target == ErrFrameTo
 //
 // Together with this error [DecodePublish] returns the decoded packet,
 // whose packet identifier, QoS and Topic Alias are reliable: a receiver can
-// refuse the one Application Message with a PUBACK or PUBREC reason code of
-// 0x80 or higher (§5.4.9.2) and keep its topic-alias table in step, instead
+// refuse the one Application Message with a failure code in its PUBACK or
+// PUBREC, as §5.4.9.2 describes for disallowed code points, and keep its topic-alias table in step, instead
 // of closing a connection that every other publisher's messages share.
 // Reason names the rule that failed; it carries no bytes of the packet.
 type PublishContentError struct {

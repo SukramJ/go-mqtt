@@ -3,11 +3,10 @@
 
 package protocol
 
-// Regression tests for the round-1 adversarial-review findings in the codec:
-// inbound MQTT UTF-8 strings (topic names and string properties) must be
-// rejected as Malformed Packets when they are not well-formed UTF-8 or carry
-// U+0000 (§1.5.4), and DecodeSuback must reject an unknown protocol version
-// like its four sibling decoders instead of returning a bogus success.
+// Inbound MQTT UTF-8 strings (topic names and string properties) that are
+// not valid UTF-8 or carry U+0000 make the packet malformed (§1.5.4), and
+// DecodeSuback rejects an unknown protocol version as its four sibling
+// decoders do.
 
 import (
 	"errors"

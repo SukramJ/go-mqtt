@@ -10,16 +10,16 @@ import (
 	"testing"
 )
 
-func r7Str(s string) []byte {
+func lenPrefixed(s string) []byte {
 	b := make([]byte, 2, 2+len(s))
 	binary.BigEndian.PutUint16(b, uint16(len(s))) //nolint:gosec // test strings are short
 	return append(b, s...)
 }
 
-// r7Body builds a QoS 1 PUBLISH body (topic, identifier 7, then on V50 a
+// qos1Body builds a QoS 1 PUBLISH body (topic, identifier 7, then on V50 a
 // property block) for DecodePublish.
-func r7Body(v Version, topic string, props []byte) []byte {
-	b := append(r7Str(topic), 0, 7)
+func qos1Body(v Version, topic string, props []byte) []byte {
+	b := append(lenPrefixed(topic), 0, 7)
 	if v == V50 {
 		b = append(b, byte(len(props)))
 		b = append(b, props...)
@@ -27,13 +27,13 @@ func r7Body(v Version, topic string, props []byte) []byte {
 	return append(b, 'p')
 }
 
-// MQ-P2-peer-50: on V50 a content failure yields the decoded packet with a
+// TestDecodePublishContentErrors: on V50 a content failure yields the decoded packet with a
 // *PublishContentError that matches ErrMalformedPacket and names no peer
 // bytes; a structural failure after it, and every failure on V311, yields
 // a nil packet and a plain error.
 func TestDecodePublishContentErrors(t *testing.T) {
 	t.Parallel()
-	badUP := append(append([]byte{0x26}, r7Str("k")...), r7Str("\xC3\x28")...)
+	badUP := append(append([]byte{0x26}, lenPrefixed("k")...), lenPrefixed("\xC3\x28")...)
 	alias := []byte{0x23, 0x00, 0x03}
 	cases := []struct {
 		name    string
@@ -44,8 +44,8 @@ func TestDecodePublishContentErrors(t *testing.T) {
 		plain   bool // want nil packet + plain error
 	}{
 		{"user property ill-formed", V50, "a/b", badUP, true, false},
-		{"content type U+0000", V50, "a/b", append([]byte{0x03}, r7Str("x\x00")...), true, false},
-		{"response topic ill-formed", V50, "a/b", append([]byte{0x08}, r7Str("\xFF")...), true, false},
+		{"content type U+0000", V50, "a/b", append([]byte{0x03}, lenPrefixed("x\x00")...), true, false},
+		{"response topic ill-formed", V50, "a/b", append([]byte{0x08}, lenPrefixed("\xFF")...), true, false},
 		{"payload format 2", V50, "a/b", []byte{0x01, 0x02}, true, false},
 		{"topic wildcard", V50, "a/#", nil, true, false},
 		{"topic ill-formed with alias", V50, "a/\xFF", alias, true, false},
@@ -58,7 +58,7 @@ func TestDecodePublishContentErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body := r7Body(tc.v, tc.topic, tc.props)
+			body := qos1Body(tc.v, tc.topic, tc.props)
 			p, err := DecodePublish(tc.v, 0x32, body)
 			if !errors.Is(err, ErrMalformedPacket) {
 				t.Fatalf("err = %v, want one matching ErrMalformedPacket", err)

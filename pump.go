@@ -111,9 +111,8 @@ func (c *TCPClient) readLoop(l *link) {
 // PUBACK and PUBREC — and discards it without a handler seeing it; the
 // QoS 2 duplicate and PUBREL rules of [MQTT-4.3.3-2] still apply. This
 // reads the limit as a permanent policy, not the Transient Error that
-// [MQTT-4.8.0-2] says MUST close the connection (owner decision 24 of the
-// November 2026 review). Any other oversized 3.1.1 packet still ends the
-// connection.
+// [MQTT-4.8.0-2] says MUST close the connection. Any other oversized 3.1.1
+// packet still ends the connection.
 func (c *TCPClient) readFrameError(l *link, err error) bool {
 	var tooLarge *protocol.FrameTooLargeError
 	switch {
@@ -241,8 +240,8 @@ func (c *TCPClient) handleFrame(l *link, frame protocol.Frame) bool {
 		c.protocolError(l, protocol.ProtocolErrorReason)
 		return false
 	default:
-		// CONNECT/CONNACK/SUBSCRIBE/UNSUBSCRIBE/PINGREQ are client→server
-		// only, and a CONNACK is additionally forbidden after the first one
+		// CONNECT/SUBSCRIBE/UNSUBSCRIBE/PINGREQ are client→server only, and
+		// a second CONNACK on a connection is forbidden
 		// (5.0 [MQTT-3.2.0-2]; 3.1.1 has no numbered statement). Receiving
 		// any of them is a Protocol Error (5.0 §4.13; 3.1.1 §4.8,
 		// [MQTT-4.8.0-1]), not a frame to log and read past: the peer's state machine is
@@ -542,8 +541,8 @@ func (c *TCPClient) handleAck(l *link, frame protocol.Frame, t protocol.PacketTy
 			if signalled {
 				c.warnPeerNoise(l, "mqtt.tcp.pubcomp_error", slog.Uint64("packet_id", uint64(ack.PacketID)), code)
 			} else {
-				// A replayed PUBREL has no waiter: §3.7.2.1 calls 0x92 "not an
-				// error during recovery".
+				// A replayed PUBREL has no waiter, and after a reconnect 0x92
+				// is expected (§3.7.2.1): debug, not a warning.
 				c.logger.Debug("mqtt.tcp.pubcomp_error", slog.Uint64("packet_id", uint64(ack.PacketID)), code)
 			}
 		}
@@ -628,7 +627,7 @@ func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackR
 // l is not stopping, and reports whether it ran. teardownLink closes
 // l.stop under the same lock, so the update either lands before the
 // teardown or not at all — never in the store of the session a reconnect
-// establishes after it (MQ-P2-sess-167, MQ-P4-sess-103). Writes to the
+// establishes after it. Writes to the
 // socket stay outside: a failed write tears the link down, which takes
 // that lock.
 func (c *TCPClient) underLink(l *link, update func()) bool {
@@ -664,15 +663,15 @@ func (c *TCPClient) handlePubrec(l *link, ack *protocol.AckPacket, reason string
 		// NOT released here — it carries over to the StoredPubrel and is freed
 		// only when the terminal PUBCOMP arrives (completeOutbound). A
 		// PUBLISH still waiting in the replay queue held none: it leaves the
-		// queue and its PUBREL is permit-less (MQ-P4-sess-102). The rewrite
+		// queue and its PUBREL is permit-less. The rewrite
 		// runs under the link guard, so a teardown cannot let it land in the
-		// next session's store (MQ-P2-sess-167).
+		// next session's store.
 		rewritten := false
 		if !c.underLink(l, func() {
 			// Re-checked under the guard: a Publish whose write failed
 			// before the PUBLISH reached the broker may have dropped the
 			// entry and freed its identifier and permit since the check
-			// above (MQ-P4-sess-204).
+			// above.
 			if !c.storeContains(id, StoredPublish) {
 				return
 			}
@@ -757,7 +756,7 @@ func (c *TCPClient) handleServerDisconnect(l *link, frame protocol.Frame) {
 	}
 	// Everything read off the connection is, to a static analyser, tainted
 	// by the password written to it during CONNECT (CodeQL
-	// go/clear-text-logging, MQ-P0-sup-20), and the taint follows the byte
+	// go/clear-text-logging), and the taint follows the byte
 	// through a conversion or a table lookup. knownReasonCode returns a
 	// constant equal to the peer's code instead, so the query stays on for
 	// the whole repository and this line does not trip it.
@@ -782,9 +781,9 @@ func knownReasonCode(r protocol.ReasonCode) protocol.ReasonCode {
 
 // protocolError tears the connection down as lost, preceded on MQTT 5.0 by
 // a best-effort DISCONNECT carrying reason. On MQTT 3.1.1 no DISCONNECT is
-// sent: the v3 packet has no reason code and is defined as a CLEAN
-// disconnect that makes the broker discard the Last Will without
-// publishing it ([MQTT-3.14.4-3]) — abruptly closing the socket is the
+// sent: the v3 packet has no reason code and always means a CLEAN
+// disconnect, on which the broker drops the Last Will
+// ([MQTT-3.14.4-3]) — abruptly closing the socket is the
 // conformant error signal and keeps the LWT armed for this abnormal
 // teardown.
 func (c *TCPClient) protocolError(l *link, reason protocol.ReasonCode) {
@@ -871,8 +870,8 @@ func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
 // registered filter, which is all a v3.1.1 link or an identifier-less
 // subscription offers.
 //
-// The distinction is not cosmetic. A broker sends one copy of a PUBLISH per
-// matching subscription, so a client holding two overlapping filters gets
+// The distinction is not cosmetic. A broker may send one copy of a PUBLISH
+// per matching subscription, so a client holding two overlapping filters gets
 // two copies — and re-matching each copy against every filter invokes both
 // handlers twice over, running a handler twice per published message. That
 // was measured against Mosquitto 2.1.2 on both dialects, and for a consumer
@@ -1031,7 +1030,7 @@ func (l *link) readProgress() uint64 {
 // the broker has been sending, and nothing it sent is still unread. Only
 // then can a missing acknowledgement be the broker's doing; a read loop
 // inside a frame, a handler or an acknowledgement write may be holding the
-// acknowledgements back itself (MQ-P4-bound-201).
+// acknowledgements back itself.
 func (l *link) idleSince(since int64) bool {
 	idle := l.idleRead.Load()
 	return idle != 0 && l.readProgress()+1 == idle && l.frameAt.Load() > since

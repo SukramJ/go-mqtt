@@ -160,7 +160,7 @@ var signs = map[string][2]string{
 	".go": {"// "}, ".ts": {"// "}, ".js": {"// "}, ".mjs": {"// "},
 	".sh": {"# "}, ".py": {"# "}, ".yaml": {"# "}, ".yml": {"# "}, ".service": {"# "}, ".txt": {"# "},
 	".svelte": {"<!-- ", " -->"}, ".html": {"<!-- ", " -->"}, ".css": {"/* ", " */"},
-	"Dockerfile": {"# "}, "Makefile": {"# "},
+	"Dockerfile": {"# "}, "Makefile": {"# "}, ".conf": {"# "}, "pre-commit": {"# "},
 }
 
 func signOf(name string) (sign [2]string, ok bool) {
@@ -260,7 +260,12 @@ var (
 // sentence. A test has something of every work it names.
 func (tr *tree) claims(name, text string) (map[string]string, error) {
 	// Without the head, which a comment may follow without a line between.
-	lines := slices.DeleteFunc(strings.SplitAfter(text, "\n"), func(l string) bool { return strings.Contains(l, spdx) || strings.Contains(l, own) })
+	lines := strings.SplitAfter(text, "\n")
+	for i := range min(len(lines), 6) {
+		if strings.Contains(lines[i], spdx) || strings.Contains(lines[i], own) {
+			lines[i] = "\n"
+		}
+	}
 	blocks, err := comments(name, strings.Join(lines, ""))
 	if err != nil {
 		return nil, err
@@ -455,7 +460,7 @@ func TestNotices(t *testing.T) {
 // label is a number of a working paper: of a brief, a report, a decision, a
 // question or a finding. The text says what holds and why instead.
 var label = regexp.MustCompile(`\b[A-Z]{2}-P\d+-[A-Za-z0-9]+-?\d+|` +
-	`(?i:\b(?:briefs?|reports?|bundles?|waves?|decisions?|questions?|findings?|review)[ -](?:v?\d{1,3}(?:\.\d+)?|[A-Z]{1,2}\d{1,2}[a-z]?|[A-Z]\.\d+)\b)|` +
+	`(?i:\b(?:briefs?|report|bundles?|waves?|decisions?|questions?|findings?|review)[ -](?:v?\d{1,3}(?:\.\d+)?|[A-Z]{1,2}\d{1,2}[a-z]?|[A-Z]\.\d+)\b)|` +
 	`\b[Cc]oncept (?:v\d+|[A-Z]\d)|\bnotes/(?:briefs|reads|review|handover|lift)/(?:\d|[\w-]+\.md)|\bdocs/reports/[A-Z0-9]`)
 
 // checkLabels holds every file without a row of labelled.tsv to have no label,

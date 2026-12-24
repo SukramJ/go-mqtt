@@ -303,10 +303,8 @@ func FuzzPublishRoundTrip(f *testing.F) {
 		if flags&0x10 != 0 {
 			version = V50
 		}
-		// The decoder rejects spec-malformed topics (wildcards; an empty
-		// topic without a v5 topic alias) that the encoder — which trusts
-		// its caller; the client pre-validates via ValidateTopicName —
-		// happily writes. Those combinations cannot round-trip by design.
+		// Encoder and decoder both refuse a topic with a wildcard and an
+		// empty topic without a v5 Topic Alias: nothing to round-trip.
 		if strings.ContainsAny(topic, "+#") {
 			t.Skip()
 		}
@@ -402,7 +400,7 @@ func FuzzPublishDecodeRoundTrip(f *testing.F) {
 		}
 		// The decoder takes a Response Topic as the string it is; the
 		// encoder also applies the topic-name rules to it
-		// ([MQTT-3.3.2-14], MQ-P1-wire-04). Rejecting it inbound would let
+		// ([MQTT-3.3.2-14]). Rejecting it inbound would let
 		// one publisher end every subscriber's connection, so the two stay
 		// apart and such a packet has no round trip.
 		if p1.Properties != nil && p1.Properties.ResponseTopic != "" && ValidateTopicName(p1.Properties.ResponseTopic) != nil {
@@ -495,7 +493,7 @@ func FuzzPropertiesRoundTrip(f *testing.F) {
 }
 
 // FuzzPublishContentErrorContract pins DecodePublish's contract for a
-// content failure (MQ-P3-test-07): on V50 a *PublishContentError comes
+// content failure: on V50 a *PublishContentError comes
 // with a non-nil packet whose QoS, packet identifier and Topic Alias are
 // the ones on the wire, and it matches ErrMalformedPacket; any other
 // error comes with a nil packet; on V311 no failure is a content error.

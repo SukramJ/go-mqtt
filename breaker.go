@@ -359,9 +359,9 @@ func (b *Breaker) recordFailure(adm admission) func() {
 	case BreakerOpen:
 		// Unreachable while the epoch matches: no publish is admitted in
 		// the open state except the one that transitions it to half-open,
-		// which bumps the epoch. Kept as the exhaustive-switch arm — and as
-		// the historical straggler case, which the epoch guard above now
-		// filters out before it can restart the recovery window.
+		// which bumps the epoch. A straggler from an earlier state is
+		// filtered out by the epoch guard above, before it can restart the
+		// recovery window. Kept as the exhaustive-switch arm.
 		return nil
 	default:
 		return nil
@@ -496,8 +496,7 @@ func countableFailure(ctx context.Context, err error, slow bool) bool {
 	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		// The caller's own deadline/cancellation surfaced — not a
 		// statement about broker health, unless the caller opted in with
-		// SlowPublish and the deadline cut a publish that waited that long
-		// (MQ-P4-api-140).
+		// SlowPublish and the deadline cut a publish that waited that long.
 		return slow && errors.Is(err, context.DeadlineExceeded)
 	}
 	if re, ok := errors.AsType[*ReasonError](err); ok {

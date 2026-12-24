@@ -3,11 +3,10 @@
 
 package mqtt
 
-// Inbound QoS 1 through a TCPClient (MQ-P0-test-06): a broker-originated
-// QoS 1 PUBLISH reaches the subscriber's handler and is acknowledged with
-// a PUBACK only after the handler has returned; an unknown inbound topic
-// alias closes the connection with DISCONNECT 0x94 instead of being
-// dispatched.
+// Inbound QoS 1 through a TCPClient: a broker-originated QoS 1 PUBLISH
+// reaches the subscriber's handler and is acknowledged with a PUBACK only
+// after the handler has returned; an unknown inbound topic alias closes the
+// connection with DISCONNECT 0x82 instead of being dispatched.
 
 import (
 	"bytes"
@@ -102,10 +101,9 @@ func TestInboundQoS1DispatchesThenAcks(t *testing.T) {
 
 // TestInboundUnknownTopicAliasDisconnects0x82 sends a QoS 1 PUBLISH with an
 // empty topic and an alias inside the advertised maximum that was never
-// registered: the client must not dispatch or acknowledge it, and must
-// close the connection with DISCONNECT 0x82 Protocol Error (§3.3.4, Topic
-// Alias rule 3a; MQ-P3-peer-104 — 0x94 is for an alias of 0 or above the
-// maximum).
+// registered: the client must not dispatch or acknowledge it, and must close
+// the connection with DISCONNECT 0x82 Protocol Error (§3.3.4, Topic Alias
+// rule 3a; 0x94 is for an alias of 0 or above the maximum).
 func TestInboundUnknownTopicAliasDisconnects0x82(t *testing.T) {
 	t.Parallel()
 

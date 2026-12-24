@@ -19,35 +19,35 @@ type PacketType byte
 
 // MQTT control packet types (MQTT 5.0 §2.1.2, MQTT 3.1.1 §2.2.1).
 const (
-	// Connect is the client request to connect to a server.
+	// Connect opens the session; only a client sends it.
 	Connect PacketType = 1
-	// Connack is the server's connect acknowledgment.
+	// Connack answers a CONNECT.
 	Connack PacketType = 2
-	// Publish transports an application message.
+	// Publish carries one message, in either direction.
 	Publish PacketType = 3
-	// Puback acknowledges a QoS 1 PUBLISH.
+	// Puback ends a QoS 1 delivery.
 	Puback PacketType = 4
-	// Pubrec is the first response to a QoS 2 PUBLISH (publish received).
+	// Pubrec is step two of a QoS 2 delivery, after the PUBLISH.
 	Pubrec PacketType = 5
-	// Pubrel is the second QoS 2 handshake packet (publish release).
+	// Pubrel is step three, sent by the publisher.
 	Pubrel PacketType = 6
-	// Pubcomp is the final QoS 2 handshake packet (publish complete).
+	// Pubcomp ends a QoS 2 delivery.
 	Pubcomp PacketType = 7
-	// Subscribe is the client subscribe request.
+	// Subscribe asks for one or more topic filters.
 	Subscribe PacketType = 8
-	// Suback is the server's subscribe acknowledgment.
+	// Suback answers a SUBSCRIBE, one code per filter.
 	Suback PacketType = 9
-	// Unsubscribe is the client unsubscribe request.
+	// Unsubscribe gives topic filters up.
 	Unsubscribe PacketType = 10
-	// Unsuback is the server's unsubscribe acknowledgment.
+	// Unsuback answers an UNSUBSCRIBE.
 	Unsuback PacketType = 11
-	// Pingreq is the client keep-alive ping request.
+	// Pingreq is the client's sign of life.
 	Pingreq PacketType = 12
-	// Pingresp is the server keep-alive ping response.
+	// Pingresp answers a PINGREQ.
 	Pingresp PacketType = 13
-	// Disconnect notifies the peer that the connection is closing.
+	// Disconnect announces an orderly close.
 	Disconnect PacketType = 14
-	// Auth carries enhanced-authentication exchange (MQTT 5.0 only).
+	// Auth is a step of enhanced authentication (MQTT 5.0 only).
 	Auth PacketType = 15
 )
 
@@ -110,8 +110,8 @@ func (f Frame) PacketType() PacketType { return PacketType(f.Header >> 4) }
 // ValidateFlags checks the reserved fixed-header flag bits (the low
 // nibble) against the packet type, per MQTT 5.0 §2.1.3 / 3.1.1 §2.2.2.
 // PUBREL, SUBSCRIBE and UNSUBSCRIBE require the bit pattern 0b0010;
-// PUBLISH carries DUP/QoS/RETAIN bits but QoS 3 is illegal and DUP must be
-// 0 at QoS 0 [MQTT-3.3.1-2]; every other packet requires all flag bits
+// PUBLISH carries DUP/QoS/RETAIN bits, but QoS 3 is illegal and so is DUP
+// at QoS 0 [MQTT-3.3.1-2]; every other packet requires all flag bits
 // clear. A malformed nibble (or an unknown/reserved packet type) yields an
 // error wrapping [ErrMalformedPacket].
 func (f Frame) ValidateFlags() error {
@@ -122,8 +122,8 @@ func (f Frame) ValidateFlags() error {
 		if qos == 0x03 {
 			return wrapMalformed("PUBLISH with QoS 3")
 		}
-		// [MQTT-3.3.1-2]: the DUP flag MUST be 0 for a QoS 0 PUBLISH —
-		// there is no redelivery at QoS 0, so header 0x38 is malformed.
+		// [MQTT-3.3.1-2]: nothing is redelivered at QoS 0, so DUP stays
+		// clear there and header 0x38 is malformed.
 		if qos == 0 && flags&0x08 != 0 {
 			return wrapMalformed("PUBLISH with DUP set at QoS 0")
 		}
@@ -287,9 +287,9 @@ func appendVarint(buf *bytes.Buffer, v uint32) {
 // appendString appends s to buf as an MQTT UTF-8 string (two-byte length
 // prefix + bytes). It returns [ErrStringTooLong] rather than silently
 // truncating a string longer than 65535 bytes, and enforces the same
-// §1.5.4 well-formedness rules [readString] checks on decode — well-formed
-// UTF-8 [MQTT-1.5.4-1] (3.1.1 [MQTT-1.5.3-1]) and no embedded U+0000
-// [MQTT-1.5.4-2] (3.1.1 [MQTT-1.5.3-2]) — wrapping
+// §1.5.4 rules [cursor.readString] checks on decode — valid UTF-8
+// ([MQTT-1.5.4-1], 3.1.1 [MQTT-1.5.3-1]), U+0000 nowhere
+// ([MQTT-1.5.4-2], 3.1.1 [MQTT-1.5.3-2]) — wrapping
 // [ErrProtocolViolation] so encode never silently produces wire bytes this
 // codec's own decoder (or any conformant peer) would then reject as a
 // Malformed Packet.
@@ -414,12 +414,11 @@ func (c *cursor) readVarint() (uint32, error) {
 	return 0, wrapMalformed("variable byte integer too long")
 }
 
-// readString reads a two-byte-prefixed MQTT UTF-8 string and enforces the
-// well-formedness rules every MQTT UTF-8 encoded string must satisfy
-// (§1.5.4): the bytes MUST be well-formed UTF-8 [MQTT-1.5.4-1] (3.1.1
-// [MQTT-1.5.3-1]) and MUST NOT contain U+0000 [MQTT-1.5.4-2] (3.1.1
-// [MQTT-1.5.3-2]). A receiver treats a violation as a
-// Malformed Packet (§4.13), so both are surfaced wrapping
+// readString reads a two-byte-prefixed MQTT UTF-8 string and applies the
+// rules of §1.5.4: invalid UTF-8 ([MQTT-1.5.4-1], 3.1.1 [MQTT-1.5.3-1])
+// and U+0000 anywhere in the string ([MQTT-1.5.4-2], 3.1.1
+// [MQTT-1.5.3-2]) are refused. Either makes the packet
+// malformed (§4.13), so both are surfaced wrapping
 // [ErrMalformedPacket] rather than handed on as a corrupt topic/property.
 func (c *cursor) readString() (string, error) {
 	n, err := c.readUint16()

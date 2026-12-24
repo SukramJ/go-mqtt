@@ -18,16 +18,17 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// Regression tests for the findings of review phase 1 (2026-11-29,
-// notes/review/2026-11-28/phase-1-*.md).
+// What the public calls promise across a connection's end: the bounded wait
+// for a send permit, contexts, the breaker during an outage, resubscribe and
+// replay after a reconnect, clean and resumed sessions, and
+// Lifecycle.ConnectWithRetry and its callbacks.
 
-// TestSendPermitWaitIsBoundedAndRecovers (MQ-P1-bound-105): a QoS 1
-// Publish waits for a send permit at most AckTimeout and returns
-// [ErrAckTimeout]; when no permit came back during the wait, the client
-// closes the connection so the reconnect re-seeds the quota. Since
-// decision 38 (MQ-P2-peer-03) that needs the read loop to have read during
-// the wait; the PINGRESPs supply the bytes, as they do at the defaults
-// (ping interval below AckTimeout).
+// TestSendPermitWaitIsBoundedAndRecovers: a QoS 1 Publish waits for a send
+// permit at most AckTimeout and returns [ErrAckTimeout]; when no permit came
+// back during the wait, the client closes the connection so the reconnect
+// re-seeds the quota. That needs the read loop to have read during the wait;
+// the PINGRESPs supply the bytes, as they do at the defaults (ping interval
+// below AckTimeout).
 func TestSendPermitWaitIsBoundedAndRecovers(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
@@ -121,10 +122,9 @@ func (g *saveGatedStore) Save(m StoredMessage) error {
 	return err
 }
 
-// TestEarlyAckDoesNotStrandPublish (MQ-P0-peer-03): an acknowledgement for
-// the identifier that arrives while Save is still running must resolve the
-// Publish, not leave it waiting out AckTimeout for an exchange already
-// completed.
+// TestEarlyAckDoesNotStrandPublish: an acknowledgement for the identifier
+// that arrives while Save is still running must resolve the Publish, not
+// leave it waiting out AckTimeout for an exchange already completed.
 func TestEarlyAckDoesNotStrandPublish(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "p1-early-ack")
@@ -154,8 +154,8 @@ func TestEarlyAckDoesNotStrandPublish(t *testing.T) {
 	}
 }
 
-// TestDoneContextWritesNothing (MQ-P1-api-150): a ctx that is done before
-// the call returns its error and puts no packet on the wire.
+// TestDoneContextWritesNothing: a ctx that is done before the call returns
+// its error and puts no packet on the wire.
 func TestDoneContextWritesNothing(t *testing.T) {
 	b := newMockBroker(t)
 	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-done-ctx"))
@@ -192,7 +192,7 @@ func TestDoneContextWritesNothing(t *testing.T) {
 	}
 }
 
-// TestNonPositiveTimeoutsSelectDefaults (MQ-P1-api-151).
+// TestNonPositiveTimeoutsSelectDefaults: a negative timeout counts as unset.
 func TestNonPositiveTimeoutsSelectDefaults(t *testing.T) {
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", AckTimeout: -time.Second, DialTimeout: -time.Second})
 	if c.cfg.AckTimeout != defaultAckTimeout || c.cfg.DialTimeout != defaultDialTimeout {
@@ -200,9 +200,9 @@ func TestNonPositiveTimeoutsSelectDefaults(t *testing.T) {
 	}
 }
 
-// TestUnsubscribeWhileDisconnectedIsNotReplayed (MQ-P1-sess-102): the
-// caller's Unsubscribe fails with ErrNotConnected, but the registration is
-// gone, so the reconnect does not subscribe the filter again.
+// TestUnsubscribeWhileDisconnectedIsNotReplayed: the caller's Unsubscribe
+// fails with ErrNotConnected, but the registration is gone, so the reconnect
+// does not subscribe the filter again.
 func TestUnsubscribeWhileDisconnectedIsNotReplayed(t *testing.T) {
 	b := newMockBroker(t)
 	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-unsub-down"))
@@ -230,11 +230,11 @@ func TestUnsubscribeWhileDisconnectedIsNotReplayed(t *testing.T) {
 	}
 }
 
-// TestBreakerRidesOutAnOutage (MQ-P1-api-100): publishes refused with
-// ErrNotConnected during an outage do not open the circuit, so the first
-// publish after the reconnect goes through.
+// TestBreakerRidesOutAnOutage: publishes refused with ErrNotConnected during
+// an outage do not open the circuit, so the first publish after the reconnect
+// goes through.
 func TestBreakerRidesOutAnOutage(t *testing.T) {
-	fp := &r6FakePublisher{}
+	fp := &settablePublisher{}
 	b := NewBreaker(fp, BreakerConfig{FailureThreshold: 2, RecoveryTimeout: time.Hour})
 	fp.set(ErrNotConnected)
 	for range 10 {
@@ -254,7 +254,7 @@ func TestBreakerRidesOutAnOutage(t *testing.T) {
 // TestBreakerReset closes an open circuit, reports the transition and
 // retires failures booked before it.
 func TestBreakerReset(t *testing.T) {
-	fp := &r6FakePublisher{}
+	fp := &settablePublisher{}
 	var mu sync.Mutex
 	var seen []BreakerState
 	b := NewBreaker(fp, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Hour, OnStateChange: func(_, to BreakerState) {
@@ -281,7 +281,7 @@ func TestBreakerReset(t *testing.T) {
 	// failure, booked after the reset, does not count.
 	gate := make(chan struct{})
 	entered := make(chan struct{})
-	slow := r6PublisherFunc(func() error { close(entered); <-gate; return ErrAckTimeout })
+	slow := errPublisherFunc(func() error { close(entered); <-gate; return ErrAckTimeout })
 	b2 := NewBreaker(slow, BreakerConfig{FailureThreshold: 1, RecoveryTimeout: time.Hour})
 	done := make(chan struct{})
 	go func() { _ = b2.Publish(context.Background(), "t", nil, QoS1, false); close(done) }()
@@ -294,28 +294,28 @@ func TestBreakerReset(t *testing.T) {
 	}
 }
 
-type r6PublisherFunc func() error
+type errPublisherFunc func() error
 
-func (f r6PublisherFunc) Publish(context.Context, string, []byte, QoS, bool, ...PublishOption) error {
+func (f errPublisherFunc) Publish(context.Context, string, []byte, QoS, bool, ...PublishOption) error {
 	return f()
 }
 
-type r6FakePublisher struct {
+type settablePublisher struct {
 	mu  sync.Mutex
 	err error
 }
 
-func (p *r6FakePublisher) set(err error) { p.mu.Lock(); p.err = err; p.mu.Unlock() }
+func (p *settablePublisher) set(err error) { p.mu.Lock(); p.err = err; p.mu.Unlock() }
 
-func (p *r6FakePublisher) Publish(context.Context, string, []byte, QoS, bool, ...PublishOption) error {
+func (p *settablePublisher) Publish(context.Context, string, []byte, QoS, bool, ...PublishOption) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.err
 }
 
-// TestRejectedResubscribeReachesTheCaller (MQ-P0-err-07): a SUBACK
-// failure for a replayed subscription is handed to OnResubscribeError with
-// a *ReasonError; the registration stays and the link stays up.
+// TestRejectedResubscribeReachesTheCaller: a SUBACK failure for a replayed
+// subscription is handed to OnResubscribeError with a *ReasonError; the
+// registration stays and the link stays up.
 func TestRejectedResubscribeReachesTheCaller(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "p1-resub-reject")
@@ -352,10 +352,10 @@ func TestRejectedResubscribeReachesTheCaller(t *testing.T) {
 	}
 }
 
-// TestReplaySkipsSubscriptionTheBrokerCannotCarry (MQ-P1-peer-54): after a
-// reconnect to a broker that advertises Subscription Identifier Available =
-// 0, a subscription with an identifier is not sent (it would cost the
-// link a DISCONNECT 0xA1), the caller is told, and a new Subscribe with an
+// TestReplaySkipsSubscriptionTheBrokerCannotCarry: after a reconnect to a
+// broker that advertises Subscription Identifier Available = 0, a
+// subscription with an identifier is not sent (it would cost the link a
+// DISCONNECT 0xA1), the caller is told, and a new Subscribe with an
 // identifier is refused locally.
 func TestReplaySkipsSubscriptionTheBrokerCannotCarry(t *testing.T) {
 	b := newMockBroker(t)
@@ -406,9 +406,9 @@ func TestReplaySkipsSubscriptionTheBrokerCannotCarry(t *testing.T) {
 	}
 }
 
-// TestFailedResubscribeRestoresTheIdentifier (MQ-P1-sess-108): a failed
-// re-Subscribe with a new identifier rolls the registration back
-// completely, so stamped deliveries for the live identifier still arrive.
+// TestFailedResubscribeRestoresTheIdentifier: a failed re-Subscribe with a
+// new identifier rolls the registration back completely, so stamped
+// deliveries for the live identifier still arrive.
 func TestFailedResubscribeRestoresTheIdentifier(t *testing.T) {
 	b := newMockBroker(t)
 	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-subid-rollback"))
@@ -433,11 +433,11 @@ func TestFailedResubscribeRestoresTheIdentifier(t *testing.T) {
 	}
 }
 
-// TestFirstConnectStartsClean (MQ-P1-sess-50, decision 34): the first
-// connect of a client sends Clean Start 1 even with CleanStart=false, so a
-// broker's Session Present = 1 is refused; once connected, a reconnect
-// asks to resume. With an MQTT 5.0 Session Expiry of 0 there is nothing to
-// resume and every connect starts clean.
+// TestFirstConnectStartsClean: the first connect of a client sends Clean
+// Start 1 even with CleanStart=false, so a broker's Session Present = 1 is
+// refused; once connected, a reconnect asks to resume. With an MQTT 5.0
+// Session Expiry of 0 there is nothing to resume and every connect starts
+// clean.
 func TestFirstConnectStartsClean(t *testing.T) {
 	for _, exp := range []uint32{3600, 0} {
 		b := newMockBroker(t)
@@ -465,10 +465,10 @@ func TestFirstConnectStartsClean(t *testing.T) {
 	}
 }
 
-// TestEmptyClientIDAlwaysStartsClean (MQ-P1-sess-56, -wire-13, -sess-160):
-// a client with an empty ClientID and no Assigned Client Identifier — every
-// MQTT 3.1.1 client — has no identity to resume under, so every connect
-// starts clean ([MQTT-3.1.3-7] on 3.1.1) instead of failing.
+// TestEmptyClientIDAlwaysStartsClean: a client with an empty ClientID and no
+// Assigned Client Identifier — every MQTT 3.1.1 client — has no identity to
+// resume under, so every connect starts clean ([MQTT-3.1.3-7] on 3.1.1)
+// instead of failing.
 func TestEmptyClientIDAlwaysStartsClean(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "")
@@ -484,9 +484,9 @@ func TestEmptyClientIDAlwaysStartsClean(t *testing.T) {
 	}
 }
 
-// TestReplayDropDoesNotOverCreditTheQuota (MQ-P1-flow-164): with more
-// messages in flight than the resumed session's Receive Maximum, dropping
-// an uncarriable one must not hand the quota a permit it never had.
+// TestReplayDropDoesNotOverCreditTheQuota: with more messages in flight than
+// the resumed session's Receive Maximum, dropping an uncarriable one must not
+// hand the quota a permit it never had.
 func TestReplayDropDoesNotOverCreditTheQuota(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "p1-replay-quota")
@@ -515,8 +515,8 @@ func TestReplayDropDoesNotOverCreditTheQuota(t *testing.T) {
 	}
 }
 
-// TestAckOfTheWrongQoSIsAProtocolError (MQ-P1-peer-52): a PUBACK for a
-// QoS 2 PUBLISH does not complete it as delivered.
+// TestAckOfTheWrongQoSIsAProtocolError: a PUBACK for a QoS 2 PUBLISH does not
+// complete it as delivered.
 func TestAckOfTheWrongQoSIsAProtocolError(t *testing.T) {
 	b := newMockBroker(t)
 	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-ack-qos"))
@@ -545,10 +545,9 @@ func TestAckOfTheWrongQoSIsAProtocolError(t *testing.T) {
 	}
 }
 
-// TestReplayDropsWhatTheNewSessionCannotCarry (MQ-P1-sess-51): a stored
-// PUBLISH larger than the resumed session's Maximum Packet Size is
-// dropped, with its identifier and send permit, instead of being kept
-// unsent across every reconnect.
+// TestReplayDropsWhatTheNewSessionCannotCarry: a stored PUBLISH larger than
+// the resumed session's Maximum Packet Size is dropped, with its identifier
+// and send permit, instead of being kept unsent across every reconnect.
 func TestReplayDropsWhatTheNewSessionCannotCarry(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "p1-replay-drop")
@@ -576,7 +575,8 @@ func TestReplayDropsWhatTheNewSessionCannotCarry(t *testing.T) {
 	}
 }
 
-// TestTinyBrokerPacketSizeIsRefused (MQ-P1-bound-58).
+// TestTinyBrokerPacketSizeIsRefused: a Maximum Packet Size too small to work
+// with fails Connect.
 func TestTinyBrokerPacketSizeIsRefused(t *testing.T) {
 	for _, size := range []uint32{1, minBrokerPacketSize - 1} {
 		ack := &protocol.ConnackPacket{Properties: &protocol.Properties{MaximumPacketSize: &size}}
@@ -590,7 +590,8 @@ func TestTinyBrokerPacketSizeIsRefused(t *testing.T) {
 	}
 }
 
-// TestKeepAliveIsClampedToTheCONNECTField (MQ-P1-peer-55).
+// TestKeepAliveIsClampedToTheCONNECTField: the CONNECT Keep Alive is a
+// two-byte number of seconds.
 func TestKeepAliveIsClampedToTheCONNECTField(t *testing.T) {
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", KeepAlive: 100 * time.Hour})
 	if c.cfg.KeepAlive != keepAliveCeiling {
@@ -598,9 +599,9 @@ func TestKeepAliveIsClampedToTheCONNECTField(t *testing.T) {
 	}
 }
 
-// TestResumableConnectReusesTheAssignedClientID (MQ-P1-sess-56): a client
-// configured without a ClientID resumes under the identifier the broker
-// assigned, and a clean connect still sends none.
+// TestResumableConnectReusesTheAssignedClientID: a client configured without
+// a ClientID resumes under the identifier the broker assigned, and a clean
+// connect still sends none.
 func TestResumableConnectReusesTheAssignedClientID(t *testing.T) {
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", SessionExpirySeconds: 3600})
 	c.established, c.assignedID = true, "auto-1"
@@ -613,9 +614,9 @@ func TestResumableConnectReusesTheAssignedClientID(t *testing.T) {
 	}
 }
 
-// r6Conn is a Connector that fails its first failFirst connects and can
-// signal a connection loss.
-type r6Conn struct {
+// failFirstConnector is a Connector that fails its first failFirst connects
+// and can signal a connection loss.
+type failFirstConnector struct {
 	failFirst int32
 	failErr   error
 	calls     atomic.Int32
@@ -623,7 +624,7 @@ type r6Conn struct {
 	lost      chan struct{}
 }
 
-func (g *r6Conn) Connect(context.Context) error {
+func (g *failFirstConnector) Connect(context.Context) error {
 	n := g.calls.Add(1)
 	if g.connected.Load() {
 		return ErrAlreadyConnected
@@ -638,13 +639,14 @@ func (g *r6Conn) Connect(context.Context) error {
 	return nil
 }
 
-func (g *r6Conn) Disconnect(context.Context) error { g.connected.Store(false); return nil }
+func (g *failFirstConnector) Disconnect(context.Context) error { g.connected.Store(false); return nil }
 
-func (g *r6Conn) ConnectionLost() <-chan struct{} { return g.lost }
+func (g *failFirstConnector) ConnectionLost() <-chan struct{} { return g.lost }
 
-// TestConnectWithRetryGivesUpOnPermanentErrors (MQ-P1-err-106).
+// TestConnectWithRetryGivesUpOnPermanentErrors: an error no further attempt
+// can cure ends the retries.
 func TestConnectWithRetryGivesUpOnPermanentErrors(t *testing.T) {
-	conn := &r6Conn{}
+	conn := &failFirstConnector{}
 	lc := NewLifecycle(LifecycleConfig{FlapWindow: -1}, conn)
 	if err := lc.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -656,7 +658,7 @@ func TestConnectWithRetryGivesUpOnPermanentErrors(t *testing.T) {
 	}
 
 	for _, perm := range []error{ErrBadBrokerURL, ErrInvalidConfig} {
-		c := &r6Conn{failFirst: 100, failErr: fmt.Errorf("x: %w", perm)}
+		c := &failFirstConnector{failFirst: 100, failErr: fmt.Errorf("x: %w", perm)}
 		err := ConnectWithRetry(context.Background(), NewLifecycle(LifecycleConfig{FlapWindow: -1}, c),
 			RetryConfig{InitialBackoff: time.Millisecond})
 		if !errors.Is(err, perm) || c.calls.Load() != 1 {
@@ -673,11 +675,10 @@ func TestConnectWithRetryGivesUpOnPermanentErrors(t *testing.T) {
 	}
 }
 
-// TestStopEndsConnectWithRetry (MQ-P1-conc-107): a Stop while
-// ConnectWithRetry waits between attempts ends it with
-// ErrLifecycleStopped; the lifecycle stays down.
+// TestStopEndsConnectWithRetry: a Stop while ConnectWithRetry waits between
+// attempts ends it with ErrLifecycleStopped; the lifecycle stays down.
 func TestStopEndsConnectWithRetry(t *testing.T) {
-	conn := &r6Conn{failFirst: 1}
+	conn := &failFirstConnector{failFirst: 1}
 	lc := NewLifecycle(LifecycleConfig{FlapWindow: -1}, conn)
 	done := make(chan error, 1)
 	go func() {
@@ -697,9 +698,10 @@ func TestStopEndsConnectWithRetry(t *testing.T) {
 	}
 }
 
-// TestLifecycleReportsDropsAndFailedReconnects (MQ-P1-api-109).
+// TestLifecycleReportsDropsAndFailedReconnects: OnDisconnect and
+// OnConnectError fire for a drop and for a failed reconnect.
 func TestLifecycleReportsDropsAndFailedReconnects(t *testing.T) {
-	conn := &r6Conn{lost: make(chan struct{}, 1)}
+	conn := &failFirstConnector{lost: make(chan struct{}, 1)}
 	connErrs := make(chan error, 4)
 	lc := NewLifecycle(LifecycleConfig{
 		FlapWindow: -1, InitialBackoff: 10 * time.Millisecond, MaxBackoff: 20 * time.Millisecond,
@@ -733,9 +735,9 @@ func TestLifecycleReportsDropsAndFailedReconnects(t *testing.T) {
 	}
 }
 
-// TestDisconnectFromHandlerReleasesConnect (MQ-P1-conc-53, -err-113): a
-// handler's Disconnect with a bounded ctx returns that ctx's error (it
-// cannot wait for its own goroutine), and Connect is not blocked meanwhile.
+// TestDisconnectFromHandlerReleasesConnect: a handler's Disconnect with a
+// bounded ctx returns that ctx's error (it cannot wait for its own
+// goroutine), and Connect is not blocked meanwhile.
 func TestDisconnectFromHandlerReleasesConnect(t *testing.T) {
 	b := newMockBroker(t)
 	c := NewTCPClient(newIntegrationConfig(b.URL(), "p1-disc-handler"))
@@ -774,8 +776,8 @@ func TestDisconnectFromHandlerReleasesConnect(t *testing.T) {
 	}
 }
 
-// TestReservedPacketTypeOn311 (MQ-P1-wire-07): packet type 15 does not
-// exist in MQTT 3.1.1 and ends the connection.
+// TestReservedPacketTypeOn311: packet type 15 does not exist in MQTT 3.1.1
+// and ends the connection.
 func TestReservedPacketTypeOn311(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "p1-type15")
@@ -809,9 +811,9 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// TestUnsubscribeTimeoutDropsTheRegistration (MQ-P1-sess-102): an
-// UNSUBSCRIBE whose UNSUBACK never comes returns ErrAckTimeout, and the
-// filter is not subscribed again on the next reconnect.
+// TestUnsubscribeTimeoutDropsTheRegistration: an UNSUBSCRIBE whose UNSUBACK
+// never comes returns ErrAckTimeout, and the filter is not subscribed again
+// on the next reconnect.
 func TestUnsubscribeTimeoutDropsTheRegistration(t *testing.T) {
 	b := newMockBroker(t)
 	cfg := newIntegrationConfig(b.URL(), "p1-unsub-timeout")

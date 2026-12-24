@@ -34,10 +34,9 @@ upgrade path and [CHANGELOG.md](./CHANGELOG.md) for what changed.
   // SPDX-License-Identifier: MIT
   // Copyright (C) 2026 The go-mqtt Authors.
   ```
-  Keep that header and attribution as-is on files carried over from
-  openccu-loom / the bridges — do not switch it to a `SukramJ`
-  copyright line or an LGPL header; this module's license lineage is
-  independent of the LGPL bridges that import it.
+  `AUTHORS` names them. A file with a portion of another project names it
+  on the second line; `docs/provenance.md` has the rules,
+  `script/headercheck` the check.
 - **No deployment artifacts**: this is a library. There is no `cmd/`,
   no `Makefile build`/`run`/`release` target, no add-on packaging. The
   only thing CI produces is a green test/lint/fuzz/e2e run. The `e2e/`
@@ -80,7 +79,7 @@ protocol/fuzz_test.go    native go test Fuzz targets (FuzzReadFrame, FuzzDecodeP
 fuzz_client_test.go      root Fuzz targets: the client read loop over hostile frames (FuzzClientReadLoop, FuzzClientFrameSequence; FuzzClientBrokerStream, FuzzClientConnack open a socket and run only in `make fuzz`)
 e2e/                     env-gated scenario tests against real mosquitto + EMQX brokers over Docker; no build tag (always compiled)
 e2e/gencert/             standalone `go run` program generating the e2e CA + server TLS cert
-*_test.go                colocated tests (root + protocol), incl. review_round*_test.go (adversarial-review regressions)
+*_test.go                colocated tests (root + protocol), one file per subject
 .github/workflows/       ci.yml (lint, test matrix, fuzz-smoke, e2e), codeql.yml, release-on-tag.yml, dependabot-auto-merge.yml
 .githooks/               pre-commit hook: blocks direct commits on main/master, formats, vets, builds, lints and tests the staged packages
 ```
@@ -205,8 +204,8 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     not ignored, on a v3.1.1 link and for a value outside
     `1..268435455`. Read `README.md`'s *Subscription identifiers*
     section and the v1.5.0/v1.5.1 CHANGELOG entries before touching
-    `dispatch`; `review_round*_test.go` and the v1.5.1 regression pin
-    both paths.
+    `dispatch`; `replay_receive_maximum_test.go`, `dispatch_test.go` and the
+    other root tests pin both paths.
   - **`ConnectionLost()`** exposes a buffered, non-blocking channel so
     `Lifecycle` reacts immediately instead of polling `IsConnected()`.
   - **Fail-fast**: `Publish`/`Subscribe`/`Unsubscribe` return
@@ -311,10 +310,9 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   `InjectRawFrame` (server-initiated traffic and malformed frames),
   `InjectTCPReset` (simulated abrupt TCP close), and
   `DropPings`/`DropNextPings` (half-open socket simulation exercising
-  the PINGRESP watchdog). `review_round*_test.go` (root and
-  `protocol/`, currently rounds 1-9) are regression tests for confirmed
-  adversarial-review findings — read them before touching the code
-  paths they cover.
+  the PINGRESP watchdog). The files beside them (root and
+  `protocol/`, one per subject) are regression tests for confirmed
+  defects — read them before touching the code paths they cover.
 - **E2E** (`e2e/`, no build tag — always compiled and vetted/linted,
   just skipped at runtime): scenario tests against real mosquitto and
   EMQX brokers over Docker, gated by `MQTT_E2E_MOSQUITTO`/
@@ -342,8 +340,7 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
 ## Code Conventions Observed
 
 - **License header** on every `.go` file: `SPDX-License-Identifier:
-  MIT` + `Copyright (C) 2026 The go-mqtt Authors.` (see above — do
-  not change this to an LGPL header or a `SukramJ` copyright line).
+  MIT` + `Copyright (C) 2026 The go-mqtt Authors.` (see above).
 - **Formatting**: `gofumpt` (stricter gofmt) + `goimports -local
   sukramj.dev/go-mqtt` for import grouping.
 - **Structured logging**: `log/slog` (enforced by `sloglint`).
@@ -443,7 +440,7 @@ implications:
   or the `MessageHandler` synchronous-dispatch contract — consider that
   every consumer relies on the current behavior implicitly, often
   without a direct test of its own for that behavior. Check this
-  module's own tests first (especially `review_round*_test.go` and the
+  module's own tests first (the root and `protocol/` ones and the
   `e2e/` scenarios); they are the closest thing to a compatibility
   contract.
 - New functionality should default to being additive (new exported

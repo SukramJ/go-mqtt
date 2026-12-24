@@ -59,8 +59,7 @@ func WithCorrelationData(data []byte) PublishOption {
 }
 
 // WithPayloadFormatUTF8 sets the MQTT 5.0 Payload Format Indicator
-// property (0x01) to "UTF-8 encoded character data", declaring the
-// payload a valid UTF-8 string.
+// property (0x01) to 1, declaring the payload valid UTF-8 text.
 func WithPayloadFormatUTF8() PublishOption {
 	return func(o *publishOptions) { o.payloadFormatUTF8 = true }
 }
@@ -80,8 +79,8 @@ const (
 	// SendRetained delivers retained messages when the subscription is
 	// established (the MQTT 3.1.1 behaviour, and the default).
 	SendRetained RetainHandling = 0
-	// SendRetainedIfNew delivers retained messages only if the
-	// subscription did not already exist.
+	// SendRetainedIfNew delivers retained messages only for a new
+	// subscription, not when a SUBSCRIBE renews an existing one.
 	SendRetainedIfNew RetainHandling = 1
 	// DontSendRetained never delivers retained messages at subscribe
 	// time.

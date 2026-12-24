@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026 The go-mqtt Authors.
+#
 # go-mqtt — developer Makefile
 #
 # Tabs are required by GNU make. The whitespace rules below pin sane
@@ -105,14 +107,13 @@ FUZZ_FOR ?= 10s
 FUZZ_EXCLUDE ?=
 # Go minimises each new interesting input for up to 60 s by default, and the
 # exec counter stands still meanwhile; a target that finds coverage often
-# (FuzzTopicMatch) then fuzzes for a fraction of FUZZ_FOR (MQ-P3-test-06).
+# (FuzzTopicMatch) then fuzzes for a fraction of FUZZ_FOR.
 FUZZ_MINIMIZE ?= 5s
 
 # The two socket-backed client targets open a real TCP connection per
 # execution and fail on wall-clock bounds, so a scheduling stall on a
 # shared runner reads as a crasher. The required fuzz-smoke gate runs the
-# in-process targets only; `make fuzz` runs all of them (decision 29,
-# MQ-P0-test-50).
+# in-process targets only; `make fuzz` runs all of them.
 FUZZ_SOCKET_TARGETS := FuzzClientBrokerStream FuzzClientConnack
 
 .PHONY: fuzz-run
@@ -139,9 +140,9 @@ fuzz: ## run every Fuzz target of every package for FUZZTIME (default 5m)
 	@$(MAKE) --no-print-directory fuzz-run FUZZ_FOR=$(FUZZTIME) FUZZ_EXCLUDE=
 
 .PHONY: cover-check
-cover-check: ## per-package coverage gate (COVER_MIN percent, default 90); NOT part of `check`
+cover-check: ## per-package coverage gate (COVER_MIN percent, default 90); NOT part of `check`; the tests alone of e2e and script have no code to cover
 	@status=0; \
-	for pkg in $$($(GO) list ./... | grep -v '/e2e'); do \
+	for pkg in $$($(GO) list ./... | grep -vE '/(e2e|script/)'); do \
 	  profile=$$(mktemp); \
 	  log=$$(mktemp); \
 	  if ! CGO_ENABLED=1 $(GO) test -race -covermode=atomic -coverprofile="$$profile" "$$pkg" >"$$log" 2>&1; then \
@@ -227,3 +228,8 @@ clean: ## remove build artefacts and generated e2e assets (certs, passwd, covera
 	rm -f coverage.out coverage.* *.coverprofile profile.cov
 	rm -rf e2e/testdata/certs
 	rm -f e2e/testdata/passwd
+
+.PHONY: spectext-check
+spectext-check: ## compare the tracked text with the MQTT standards, whose text files MQTT_SPEC_TEXT names
+	@test -n "$$MQTT_SPEC_TEXT" || { echo "spectext-check: MQTT_SPEC_TEXT names no directory with the text of the standards: not compared"; exit 2; }
+	$(GO) test -count=1 -v -run TestSpecificationText ./script/headercheck

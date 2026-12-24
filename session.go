@@ -20,14 +20,14 @@ import (
 //
 // Deprecated: no configuration accepts a [SessionStore]; the client's
 // session state is internal, and these identifiers will be removed in the
-// next major version (MQ-P1-api-110).
+// next major version.
 type StoredKind uint8
 
 // Stored message kinds.
 //
 // Deprecated: no configuration accepts a [SessionStore]; the client's
 // session state is internal, and these identifiers will be removed in the
-// next major version (MQ-P1-api-110).
+// next major version.
 const (
 	// StoredPublish is an outbound QoS 1 or QoS 2 PUBLISH that has been
 	// sent but not yet fully acknowledged (awaiting PUBACK, or PUBREC
@@ -67,7 +67,7 @@ func (k StoredKind) String() string {
 //
 // Deprecated: no configuration accepts a [SessionStore]; the client's
 // session state is internal, and these identifiers will be removed in the
-// next major version (MQ-P1-api-110).
+// next major version.
 type StoredMessage struct {
 	Publish *protocol.PublishPacket
 	Seq     uint64
@@ -88,7 +88,7 @@ type StoredMessage struct {
 //
 // Deprecated: no configuration accepts a [SessionStore]; the client's
 // session state is internal, and these identifiers will be removed in the
-// next major version (MQ-P1-api-110).
+// next major version.
 type SessionStore interface {
 	// Save inserts or replaces the entry keyed by (m.ID, m.Kind). The
 	// store owns the sequence number: a new key is assigned the next
@@ -410,7 +410,7 @@ func (q *quota) releaseAt(gen uint64) bool {
 // then held by an exchange whose terminal acknowledgement has been
 // outstanding for at least limit. The verdict is judged on the quota's
 // clock, not on this waiter's wait, so a caller whose ctx deadline is
-// shorter than limit sees it too (MQ-P4-bound-180). The caller recovers
+// shorter than limit sees it too. The caller recovers
 // those permits the only way the protocol allows, by closing the connection
 // so the reconnect re-seeds the quota (5.0 §4.4 forbids resending on the
 // same connection, [MQTT-4.4.0-1]; 3.1.1 makes the reconnect the only

@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// TestTopicAliasZeroWrapsItsSentinel (MQ-P3-peer-172): a Topic Alias of 0
-// wraps ErrTopicAliasInvalid next to the two sentinels it wrapped before.
+// TestTopicAliasZeroWrapsItsSentinel: a Topic Alias of 0 wraps
+// ErrTopicAliasInvalid next to ErrMalformedPacket and ErrProtocolViolation.
 func TestTopicAliasZeroWrapsItsSentinel(t *testing.T) {
 	_, err := DecodePublish(V50, 0x30, []byte{0x00, 0x01, 't', 0x03, 0x23, 0x00, 0x00})
 	for _, want := range []error{ErrTopicAliasInvalid, ErrMalformedPacket, ErrProtocolViolation} {
@@ -24,8 +24,8 @@ func TestTopicAliasZeroWrapsItsSentinel(t *testing.T) {
 	}
 }
 
-// TestAckPacketEncodeMatchesEncodeAck (MQ-P3-api-18): Encode is the new
-// name; the deprecated EncodeAck writes the same bytes.
+// TestAckPacketEncodeMatchesEncodeAck: the deprecated EncodeAck
+// writes the same bytes as Encode.
 func TestAckPacketEncodeMatchesEncodeAck(t *testing.T) {
 	p := &AckPacket{Version: V50, Type: Pubrec, PacketID: 7, ReasonCode: 0x10}
 	var a, b bytes.Buffer

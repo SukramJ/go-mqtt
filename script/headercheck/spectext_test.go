@@ -57,10 +57,19 @@ func eachRun(text string, f func(run string, line int)) {
 				numbers++
 			}
 		}
-		if numbers <= specNumbers {
+		if numbers <= specNumbers && !onlyNames(run) {
 			f(strings.Join(run, " "), lines[i])
 		}
 	}
+}
+
+// packets are the names of the control packets, which any text on MQTT lists.
+var packets = strings.Fields("connect connack publish puback pubrec pubrel pubcomp subscribe suback unsubscribe unsuback pingreq pingresp disconnect auth and")
+
+// onlyNames reports whether a run lists the packets or repeats one word.
+func onlyNames(run []string) bool {
+	return !slices.ContainsFunc(run, func(w string) bool { return !slices.Contains(packets, w) }) ||
+		!slices.ContainsFunc(run, func(w string) bool { return w != run[0] })
 }
 
 // specIndex is the place in the specification of every run of its words.
@@ -137,12 +146,13 @@ func TestSpecificationText(t *testing.T) {
 // TestSpecificationTextFinds plants a sentence of a stand-in text.
 func TestSpecificationTextFinds(t *testing.T) {
 	x := specIndex{}
-	x.add("Doc", "1.2. Lamps\n\nThe lamp turns green when seven\nbirds have crossed the old bridge.\n")
+	x.add("Doc", "1.2. Lamps\n\nThe lamp turns green when seven\nbirds have crossed the old bridge.\n\nCONNECT CONNACK PUBLISH PUBACK PUBREC PUBREL PUBCOMP AUTH\n")
 	for text, want := range map[string]int{
-		"// The lamp turns green when\n// seven birds have crossed it.\n": 1,
-		"var s = \"the lamp turns green when seven birds have\"\n":        1,
-		"// Seven birds cross, and the lamp is green (1.2).\n":            0,
-		"// The lamp turns green when seven birds.\n":                     0,
+		"// The lamp turns green when\n// seven birds have crossed it.\n":          1,
+		"var s = \"the lamp turns green when seven birds have\"\n":                 1,
+		"// Seven birds cross, and the lamp is green (1.2).\n":                     0,
+		"// The lamp turns green when seven birds.\n":                              0,
+		"// CONNECT, CONNACK, PUBLISH, PUBACK, PUBREC, PUBREL, PUBCOMP and AUTH\n": 0,
 	} {
 		got := x.find("a.go", text)
 		if len(got) != want || want > 0 && got[0] != "a.go:1: 8 words or more of Doc §1.2" {

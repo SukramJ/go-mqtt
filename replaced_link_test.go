@@ -3,7 +3,8 @@
 
 package mqtt
 
-// Review phase 2 regressions: error values on the write path.
+// A link that is torn down, or replaced, under a caller: the error a Publish
+// reports and the warning about a handler that still blocks an earlier link.
 
 import (
 	"context"
@@ -16,13 +17,12 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestPublishOnATornDownLinkReportsConnectionLost (MQ-P2-err-105): a
-// Publish that loaded the link just before a teardown closed it reports
-// ErrConnectionLost, not the raw socket error, and leaves no stored entry,
-// identifier or permit behind.
+// TestPublishOnATornDownLinkReportsConnectionLost: a Publish that loaded the
+// link just before a teardown closed it reports ErrConnectionLost, not the
+// raw socket error, and leaves no stored entry, identifier or permit behind.
 func TestPublishOnATornDownLinkReportsConnectionLost(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r7-stale-link"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "stale-link"))
 	mustConnect(t, c)
 	l := c.link.Load()
 	c.teardownLink(l, false)
@@ -47,12 +47,12 @@ func TestPublishOnATornDownLinkReportsConnectionLost(t *testing.T) {
 	}
 }
 
-// TestReconnectBehindABlockedHandlerIsLogged (MQ-P2-conc-103): a connect
-// while an earlier link's read loop is still inside a handler says so.
+// TestReconnectBehindABlockedHandlerIsLogged: a connect while an earlier
+// link's read loop is still inside a handler says so.
 func TestReconnectBehindABlockedHandlerIsLogged(t *testing.T) {
 	b := newMockBroker(t)
-	logs := &r7Logs{}
-	cfg := newIntegrationConfig(b.URL(), "r7-blocked")
+	logs := &syncLog{}
+	cfg := newIntegrationConfig(b.URL(), "blocked")
 	cfg.Logger = slog.New(slog.NewTextHandler(logs, nil))
 	c := NewTCPClient(cfg)
 	c.pingInterval = 40 * time.Millisecond

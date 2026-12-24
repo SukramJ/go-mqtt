@@ -5,6 +5,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The heads of the files name "The go-mqtt Authors" (`AUTHORS`), and
+  the work a file has portions of; `THIRD-PARTY-NOTICES.md` lists the works;
+  `docs/provenance.md` has the rules and `script/headercheck` checks them.
+- Doc comments on properties, acknowledgements and teardown follow the MQTT
+  standards' statements more closely. No API and no behaviour changed.
+
 ## [1.9.1] - 2026-12-13
 
 ### Changed
@@ -506,7 +514,7 @@ No code changes: nothing exported moves and nothing on the wire changes.
   The topic is deliberately not logged. Everything read off the
   connection is, to a static analyser, indistinguishable from the
   password this client wrote to the same connection during CONNECT, so
-  logging any of it raises a clear-text-logging finding a reader then
+  logging any of it raises a clear-text-logging alert a reader then
   has to re-derive. The count alone still names the condition, and a
   consumer that wants the topic has its own handlers to log from.
 
@@ -588,13 +596,9 @@ existed in four or five near-identical copies. No behavior changes.
 
 ## [1.3.0] - 2026-08-16
 
-Audit release: a full-codebase adversarial review (four parallel
-reviewers over the wire codec, the connection core, the supporting
-components and the test/CI infrastructure, each finding substantiated
-by a failing test, a byte trace or a probe, plus read-only verification
-against a production mosquitto broker) produced 42 findings — 3 high,
-7 medium, 32 low. All are fixed or documented below. Exported API
-changes are purely additive.
+Fixes across the wire codec, the connection core, the supporting
+components and the test/CI infrastructure, by severity below. Exported
+API changes are purely additive.
 
 ### Added
 
@@ -694,10 +698,9 @@ changes are purely additive.
 
 ## [1.2.0] - 2026-07-07
 
-Hardening release: a multi-agent adversarial audit across seven
-dimensions (concurrency, decoder robustness, resource exhaustion,
-spec conformance, error handling, TLS/trust boundaries, test gaps)
-produced 28 verified findings, all fixed below. No exported signatures
+Hardening release: fixes in concurrency, decoder robustness, resource
+exhaustion, spec conformance, error handling, TLS/trust boundaries and
+test coverage. No exported signatures
 changed; the behavior changes are confined to inputs/states that were
 already broken (malformed frames, misconfiguration, races).
 
@@ -881,7 +884,7 @@ See [MIGRATION.md](./MIGRATION.md) for the upgrade guide.
   zero-valued on a v3.1.1 link.
   Dispatch now delivers to **every** matching subscription in
   registration order (previously the first match only, non-deterministic
-  under Go's map iteration — see Fixed/B4 below).
+  under Go's map iteration — see Fixed below).
 - **`TCPConfig.CleanSession` renamed to `CleanStart`** (same wire bit).
 - **`TCPConfig.WillTopic`/`WillPayload`/`WillRetain` replaced by
   `TCPConfig.Will *Will`**, which adds a configurable `QoS` (previously
@@ -901,7 +904,7 @@ See [MIGRATION.md](./MIGRATION.md) for the upgrade guide.
   `Publish`/`Subscribe` return `ErrNotConnected` immediately when
   disconnected, and every in-flight call fails immediately with
   `ErrConnectionLost` the moment a drop is detected (previously it
-  waited out the full ack timeout — see Fixed/B5 below).
+  waited out the full ack timeout — see Fixed below).
 - **Broker-advertised limits are enforced client-side**: a `Publish`
   above the negotiated Maximum QoS, or a retained `Publish` when
   Retain Available = 0, now fails locally with a wrapped
@@ -980,7 +983,7 @@ Two additional issues surfaced after the initial rewrite:
   double-freed identifier or an over-credited quota. The read loop now
   checks the stop signal before dispatching a decoded frame.
 
-Adversarial-review fixes (two rounds, each with regression tests):
+Further fixes, each with regression tests:
 
 - Broker-advertised Maximum QoS / Retain Available were not enforced on
   outbound `Publish` (now checked locally, see Changed above).

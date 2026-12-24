@@ -16,8 +16,8 @@ import (
 // [TCPConfig.TLSConfig] for a tls:// broker connection.
 //
 // serverName is mandatory: tls.Client(conn, cfg) does NOT infer
-// ServerName from the dialed address, so a config built without it
-// fails certificate-hostname verification for every broker — a gap
+// ServerName from the dialed address, so a verifying config built
+// without it fails the handshake with every broker — a gap
 // that is easy to "fix" by reaching for InsecureSkipVerify instead of
 // setting ServerName. Making it a required parameter (it is copied
 // verbatim into the returned config) is what keeps that trap out of

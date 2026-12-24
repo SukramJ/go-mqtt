@@ -3,8 +3,8 @@
 
 package mqtt
 
-// Review phase 4, run 3: guards for the two clauses of link.idleSince
-// (MQ-P4-test-305), lifted from the run-3 probes.
+// The two clauses of link.idleSince: a frame that is still arriving, and a
+// broker that sends nothing.
 
 import (
 	"bufio"
@@ -19,11 +19,11 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestIdleGapThenSlowFrameIsNotAStall (MQ-P4-test-305): a small frame
-// completes after the quota's last progress, the read loop goes idle on an
-// empty buffer, and only then a large frame starts trickling in, slower than
-// AckTimeout, before the PUBACK. Only the byte-count clause of idleSince
-// keeps this from a stall verdict. Expected: no DISCONNECT.
+// TestIdleGapThenSlowFrameIsNotAStall: a small frame completes after the
+// quota's last progress, the read loop goes idle on an empty buffer, and only
+// then a large frame starts trickling in, slower than AckTimeout, before the
+// PUBACK. Only the byte-count clause of idleSince keeps this from a stall
+// verdict: the client sends no DISCONNECT.
 func TestIdleGapThenSlowFrameIsNotAStall(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -49,7 +49,7 @@ func TestIdleGapThenSlowFrameIsNotAStall(t *testing.T) {
 				if err != nil {
 					return
 				}
-				switch f.PacketType() { //nolint:exhaustive // probe
+				switch f.PacketType() { //nolint:exhaustive // the mock answers only what the scenario needs
 				case protocol.Publish:
 					p, err := protocol.DecodePublish(protocol.V50, f.Header, f.Body)
 					if err == nil && p.QoS == 1 {
@@ -83,7 +83,7 @@ func TestIdleGapThenSlowFrameIsNotAStall(t *testing.T) {
 		_, _ = conn.Write([]byte{0x40, 0x02, byte(id >> 8), byte(id)})
 		time.Sleep(2 * time.Second)
 	}()
-	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "r9c-3050")
+	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "idle-then-slow")
 	cfg.AckTimeout = 600 * time.Millisecond
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -95,19 +95,18 @@ func TestIdleGapThenSlowFrameIsNotAStall(t *testing.T) {
 	<-errA
 	time.Sleep(200 * time.Millisecond)
 	if sawDisconnect.Load() || errors.Is(errB, ErrConnectionLost) {
-		t.Fatalf("MQ-P4-test-305: B = %v; stall verdict while a frame that began after an idle gap was still arriving; want none", errB)
+		t.Fatalf("B = %v; stall verdict while a frame that began after an idle gap was still arriving; want none", errB)
 	}
 }
 
-// TestSilentWithholderIsNotJudged (MQ-P4-test-305): the documented
-// half of the stall rule — a broker that sends nothing after the quota's
-// last progress is not judged (AckTimeout doc). Only the frameAt clause of
-// idleSince holds it. Expected: no DISCONNECT, the link stays up.
+// TestSilentWithholderIsNotJudged: a broker that sends nothing after the
+// quota's last progress is not judged (AckTimeout doc). Only the frameAt
+// clause of idleSince holds it: no DISCONNECT, the link stays up.
 func TestSilentWithholderIsNotJudged(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &one})
-	cfg := newIntegrationConfig(b.URL(), "r9c-3051")
+	cfg := newIntegrationConfig(b.URL(), "silent-withholder")
 	cfg.AckTimeout = 200 * time.Millisecond
 	c := NewTCPClient(cfg)
 	c.pingInterval = time.Hour
@@ -121,7 +120,7 @@ func TestSilentWithholderIsNotJudged(t *testing.T) {
 		cancel()
 	}
 	if b.DisconnectCount() != 0 || !c.IsConnected() {
-		t.Fatalf("MQ-P4-test-305: a broker that sent nothing since the quota's last progress was judged stalled "+
+		t.Fatalf("a broker that sent nothing since the quota's last progress was judged stalled "+
 			"(DISCONNECTs %d); want it not judged, as the AckTimeout doc says", b.DisconnectCount())
 	}
 }

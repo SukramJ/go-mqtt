@@ -89,7 +89,7 @@ func (r *rawV5) close() {
 	_ = r.conn.Close()
 }
 
-// TestE2EPublishContentRefusedKeepsTheSubscriber (MQ-P2-peer-50): a
+// TestE2EPublishContentRefusedKeepsTheSubscriber: a
 // retained message with a User Property that is not well-formed UTF-8, if
 // the broker forwards it, is refused by an MQTT 5.0 subscriber on its own;
 // the subscriber stays connected and the next message is delivered.

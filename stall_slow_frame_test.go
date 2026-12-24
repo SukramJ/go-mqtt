@@ -3,8 +3,8 @@
 
 package mqtt
 
-// Review phase 4, run 2: MQ-P4-bound-201 and MQ-P4-test-280 regressions,
-// lifted from the R and verifier probes (decision 50).
+// A PUBACK queued behind a slow inbound frame: bytes that arrive are
+// progress, so the stall rule keeps the connection.
 
 import (
 	"bufio"
@@ -19,12 +19,11 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestSlowInboundFrameIsNotAStall (MQ-P4-bound-201): a healthy broker
-// whose PUBACK is queued behind a large inbound frame that takes longer than
-// AckTimeout to arrive is judged to withhold permits: bytes arrive (the frame
-// trickles in), no handler runs, so the stall rule closes the link with
-// DISCONNECT 0x80 although the PUBACK follows the frame. The keep-alive
-// watchdog treats the same bytes as liveness.
+// TestSlowInboundFrameIsNotAStall: a healthy broker's PUBACK is queued behind
+// a large inbound frame that takes longer than AckTimeout to arrive. No
+// permit comes back and no handler runs meanwhile, but bytes arrive (the
+// frame trickles in), so the stall rule must not close the link with
+// DISCONNECT 0x80; the keep-alive watchdog treats the same bytes as liveness.
 func TestSlowInboundFrameIsNotAStall(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -84,7 +83,7 @@ func TestSlowInboundFrameIsNotAStall(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	}()
 
-	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "r9c-201")
+	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "slow-frame")
 	cfg.AckTimeout = 600 * time.Millisecond
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -97,19 +96,18 @@ func TestSlowInboundFrameIsNotAStall(t *testing.T) {
 	<-errA
 	time.Sleep(200 * time.Millisecond)
 	if sawDisconnect.Load() || errors.Is(errB, ErrConnectionLost) {
-		t.Fatalf("MQ-P4-bound-201: B = %v; the client sent DISCONNECT (stall verdict) while the broker's PUBACK "+
+		t.Fatalf("B = %v; the client sent DISCONNECT (stall verdict) while the broker's PUBACK "+
 			"was queued behind a slowly arriving inbound frame (PUBACK sent: %v); want no stall verdict while a frame is still arriving",
 			errB, pubackSent.Load() != 0)
 	}
 }
 
-// TestSlowInboundFrameDoesNotLoopReconnects (MQ-P4-bound-201, verifier):
-// a broker that, like a real broker for an unacknowledged QoS 1 message of a
-// persistent session, re-sends the same large inbound PUBLISH on every
-// connection, trickled slower than AckTimeout before the PUBACK. Under a
-// steady QoS 1 publish load with Receive Maximum 1, does the stall rule cut
-// every connection mid-frame (the large message is never delivered, no
-// client publish is acknowledged) — a reconnect livelock?
+// TestSlowInboundFrameDoesNotLoopReconnects: a broker re-sends the same large
+// inbound PUBLISH on every connection, as one does for an unacknowledged QoS
+// 1 message of a persistent session, trickled slower than AckTimeout before
+// the PUBACK. Under a steady QoS 1 publish load with Receive Maximum 1 the
+// stall rule must not cut every connection mid-frame: the large message would
+// never be delivered and no client publish acknowledged.
 func TestSlowInboundFrameDoesNotLoopReconnects(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -177,7 +175,7 @@ func TestSlowInboundFrameDoesNotLoopReconnects(t *testing.T) {
 		}
 	}()
 
-	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "r9c-201-loop")
+	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "slow-frame-loop")
 	cfg.AckTimeout = 600 * time.Millisecond
 	c := NewTCPClient(cfg)
 	lc := NewLifecycle(LifecycleConfig{InitialBackoff: 50 * time.Millisecond, MaxBackoff: 50 * time.Millisecond, FlapWindow: -1}, c)
@@ -201,17 +199,14 @@ func TestSlowInboundFrameDoesNotLoopReconnects(t *testing.T) {
 	t.Logf("connections=%d client DISCONNECTs=%d big PUBLISH acked=%d client PUBLISHes acked=%d",
 		conns.Load(), disconnects.Load(), bigAcked.Load(), pubacks.Load())
 	if conns.Load() > 2 && bigAcked.Load() == 0 {
-		t.Fatalf("MQ-P4-bound-201: %d connections, each cut by the stall verdict mid-frame; the re-sent large message was never "+
+		t.Fatalf("%d connections, each cut by the stall verdict mid-frame; the re-sent large message was never "+
 			"delivered (want: a frame still arriving is not a stall, the message completes and the link stays up)", conns.Load())
 	}
 }
 
-// TestSmallFrameThenSlowFrameIsNotAStall (MQ-P4-bound-201): a healthy broker
-// whose PUBACK is queued behind a large inbound frame that takes longer than
-// AckTimeout to arrive is judged to withhold permits: bytes arrive (the frame
-// trickles in), no handler runs, so the stall rule closes the link with
-// DISCONNECT 0x80 although the PUBACK follows the frame. The keep-alive
-// watchdog treats the same bytes as liveness.
+// TestSmallFrameThenSlowFrameIsNotAStall is TestSlowInboundFrameIsNotAStall
+// with a small complete frame ahead of the large one: the slow frame still
+// counts as progress after another frame has been read.
 func TestSmallFrameThenSlowFrameIsNotAStall(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -275,7 +270,7 @@ func TestSmallFrameThenSlowFrameIsNotAStall(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	}()
 
-	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "r9c-201b")
+	cfg := newIntegrationConfig("tcp://"+ln.Addr().String(), "small-then-slow")
 	cfg.AckTimeout = 600 * time.Millisecond
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -288,7 +283,7 @@ func TestSmallFrameThenSlowFrameIsNotAStall(t *testing.T) {
 	<-errA
 	time.Sleep(200 * time.Millisecond)
 	if sawDisconnect.Load() || errors.Is(errB, ErrConnectionLost) {
-		t.Fatalf("MQ-P4-bound-201: B = %v; the client sent DISCONNECT (stall verdict) while the broker's PUBACK "+
+		t.Fatalf("B = %v; the client sent DISCONNECT (stall verdict) while the broker's PUBACK "+
 			"was queued behind a slowly arriving inbound frame (PUBACK sent: %v); want no stall verdict while a frame is still arriving",
 			errB, pubackSent.Load() != 0)
 	}

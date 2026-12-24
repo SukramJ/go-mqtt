@@ -130,9 +130,8 @@ type TCPConfig struct {
 	// A broker that sends nothing in that time, that keeps a packet
 	// half-sent, that never lets the read buffer run empty, or that
 	// acknowledges some messages and withholds others, is not judged this
-	// way (MQ-P4-bound-301, decision 53): the withheld
-	// messages keep their permits until the connection ends, and Publish
-	// returns ErrAckTimeout.
+	// way: the withheld messages keep their permits until the connection
+	// ends, and Publish returns ErrAckTimeout.
 	AckTimeout time.Duration
 	// MaxInflight caps concurrent in-flight outbound QoS>0 sends on an MQTT
 	// 3.1.1 link (which has no Receive Maximum). Zero selects 65535.
@@ -496,7 +495,7 @@ type TCPClient struct {
 // newLink builds the per-connection state over one socket. Connect and the
 // package tests that drive the loops on a hand-made link both build it
 // here, so no link reaches the read loop without its stop channel, alias
-// table or inbound QoS 2 set (MQ-P3-test-04); Connect adds the negotiated
+// table or inbound QoS 2 set; Connect adds the negotiated
 // limits and the session generations.
 func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *link {
 	return &link{
@@ -654,7 +653,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	if !supportedScheme(u.Scheme) {
 		if strings.Contains(c.cfg.BrokerURL, "@") {
 			// "user:password@host" parses with the user name as its
-			// scheme: name no part of it (MQ-P4-api-303).
+			// scheme: name no part of it.
 			return fmt.Errorf("mqtt/tcp: %w: unsupported scheme (userinfo redacted)", ErrBadBrokerURL)
 		}
 		return fmt.Errorf("mqtt/tcp: %w: unsupported scheme %q", ErrBadBrokerURL, u.Scheme)
@@ -722,8 +721,8 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	}
 	if c.version == protocol.V50 && len(frame.Body) == 2 && frame.Body[0] == 0 && frame.Body[1] == 0x01 {
 		// A broker that speaks only MQTT 3.1.1 answers a level-5 CONNECT
-		// with the 3.1.1 CONNACK return code 0x01, unacceptable protocol
-		// level (3.1.1 [MQTT-3.1.2-2]). A 5.0 CONNACK is never 2 bytes long (its
+		// with the 3.1.1 CONNACK return code 0x01, which refuses the level
+		// (3.1.1 [MQTT-3.1.2-2]). A 5.0 CONNACK is never 2 bytes long (its
 		// property length follows the reason code), so this frame is
 		// unambiguous: report it as the 5.0 code with the same meaning
 		// rather than as a malformed packet.
@@ -917,9 +916,9 @@ func connectAbortCause(ctx context.Context, err error) error {
 // scratch. Otherwise the store and identifiers are kept for replay.
 //
 // The quota is seeded with the negotiated ceiling minus the number of
-// QoS>0 messages still in flight: on a resumed session those are exactly
-// the StoredPublish/StoredPubrel entries replaySession is about to put back
-// on the wire, and they must keep counting against Receive Maximum until
+// PUBLISHes still in flight: on a resumed session those are exactly the
+// StoredPublish entries replaySession is about to put back on the wire
+// (see [TCPClient.inflightPermits]), and they must keep counting against Receive Maximum until
 // their acks arrive (§4.9). On a reset session the store was just cleared,
 // so the in-flight count is zero and the quota starts at the full ceiling.
 //
@@ -986,7 +985,7 @@ func (c *TCPClient) inflightPermits() int {
 // What the new session cannot carry was dropped before (see
 // [TCPClient.dropUncarriable]). Every stored PUBREL is written: it holds no
 // permit on this connection (l.permitless), and [MQTT-3.3.4-8] forbids
-// delaying anything but a PUBLISH for the quota (MQ-P4-sess-101). PUBLISHes
+// delaying anything but a PUBLISH for the quota. PUBLISHes
 // beyond the new Receive Maximum (the quota's queued count, see
 // [TCPClient.applySession]) are not written here: they wait in
 // l.replayQueue, in Seq order, for the read loop to send each as a permit
@@ -1530,7 +1529,7 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 			// Before the waiter leaves the table, under waitersMu: a
 			// teardown fails the waiters under the same lock, so a reconnect
 			// sees either the waiter failed or its hook run, never the gap
-			// between (MQ-P4-sess-202). Lock order waitersMu → subsMu.
+			// between. Lock order waitersMu → subsMu.
 			w.onSuccess()
 		}
 	}
@@ -1931,8 +1930,6 @@ func reasonStringOf(p *protocol.Properties) string {
 	return p.ReasonString
 }
 
-// dial opens the TCP (optionally TLS) connection for u, defaulting the port
-// to 1883 (plain) or 8883 (TLS) when the URL omits it.
 // supportedScheme reports whether dial knows the BrokerURL scheme.
 func supportedScheme(s string) bool {
 	switch s {
@@ -1942,6 +1939,8 @@ func supportedScheme(s string) bool {
 	return false
 }
 
+// dial opens the TCP (optionally TLS) connection for u, defaulting the port
+// to 1883 (plain) or 8883 (TLS) when the URL omits it.
 func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 	host := u.Host
 	tlsScheme := false

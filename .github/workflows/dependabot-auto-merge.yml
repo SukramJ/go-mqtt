@@ -1,12 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 The go-mqtt Authors.
+
 name: Dependabot auto-merge
 
 # Auto-merge for a Dependabot patch or minor update, once the required checks
-# pass (decision 9 of the 2026-11-28 library review): Go modules outside the
-# family and GitHub Actions. Never for a major update, never for a module
-# under thingfabric.dev/ or sukramj.dev/ (go-ha-catalog stays in v0.x, so a
-# release that drops a constant arrives as a minor bump; see openccu-loom
-# ADR 0070), never for a grouped update that contains one. Everything else
-# waits for the owner's review.
+# pass: Go modules outside the family and GitHub Actions. Never for a major
+# update, never for a module under thingfabric.dev/ or sukramj.dev/
+# (go-ha-catalog stays in v0.x, so a release that drops a constant arrives as
+# a minor bump; see its script/next-version.sh), never for a grouped update
+# that contains one. Everything else waits for the owner's review.
 
 # pull_request, not pull_request_target: since 2026-12-02 GitHub Actions
 # blocks pull_request_target in public repositories by default, and every

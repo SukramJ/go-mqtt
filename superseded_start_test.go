@@ -20,18 +20,17 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// Regression tests for the findings of review phase 4, run 2, that the
-// implementer wave fixed (notes/review/2026-11-28/phase-4-run2-C.md).
-// Helpers carry the r9j prefix.
+// A Lifecycle restarted while an earlier Start still unwinds, and a Subscribe
+// whose first message follows the SUBACK in the same segment.
 
-// TestSupersededStartLeavesTheRestartConnected (MQ-P4-conc-240): Start A
-// connects a real TCPClient and is still in its first OnConnect callback
-// when Stop runs; an explicit Start B (the restart Stop documents) connects
-// a fresh session and starts its loop. When A unwinds it must leave B's
-// session alone: B's Start returned nil and no Stop followed it.
+// TestSupersededStartLeavesTheRestartConnected: Start A connects a real
+// TCPClient and is still in its first OnConnect callback when Stop runs; an
+// explicit Start B (the restart Stop documents) connects a fresh session and
+// starts its loop. When A unwinds it must leave B's session alone: B's Start
+// returned nil and no Stop followed it.
 func TestSupersededStartLeavesTheRestartConnected(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9j-c240"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "superseded-start"))
 	lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour, MaxBackoff: time.Hour, FlapWindow: -1}, c)
 	entered := make(chan struct{})
 	hold := make(chan struct{})
@@ -62,23 +61,23 @@ func TestSupersededStartLeavesTheRestartConnected(t *testing.T) {
 		t.Fatalf("A: %v, want ErrLifecycleStopped (Stop ran during its first connect)", err)
 	}
 	if !c.IsConnected() {
-		t.Fatal("MQ-P4-conc-240: the unwinding Start A disconnected the session of the restart B " +
+		t.Fatal("the unwinding Start A disconnected the session of the restart B " +
 			"(B's Start returned nil, no Stop followed); want B's session left alone")
 	}
 }
 
-// r9jGatedConnector blocks each Connect on the gate of its call number and
+// gatedCallConnector blocks each Connect on the gate of its call number and
 // answers with the error stored for that call (nil: connected), whatever
 // the ctx; it counts Disconnects.
-type r9jGatedConnector struct {
+type gatedCallConnector struct {
 	calls       atomic.Int32
 	disconnects atomic.Int32
 	gates       [4]chan error
 	entered     [4]chan struct{}
 }
 
-func newR9jGatedConnector() *r9jGatedConnector {
-	g := &r9jGatedConnector{}
+func newGatedCallConnector() *gatedCallConnector {
+	g := &gatedCallConnector{}
 	for i := range g.gates {
 		g.gates[i] = make(chan error, 1)
 		g.entered[i] = make(chan struct{})
@@ -86,27 +85,27 @@ func newR9jGatedConnector() *r9jGatedConnector {
 	return g
 }
 
-func (g *r9jGatedConnector) Connect(context.Context) error {
+func (g *gatedCallConnector) Connect(context.Context) error {
 	n := g.calls.Add(1) - 1
 	close(g.entered[n])
 	return <-g.gates[n]
 }
 
-func (g *r9jGatedConnector) Disconnect(context.Context) error {
+func (g *gatedCallConnector) Disconnect(context.Context) error {
 	g.disconnects.Add(1)
 	return nil
 }
 
-// r9jStartAsync runs lc.Start on its own goroutine and waits until it is in
+// startAsync runs lc.Start on its own goroutine and waits until it is in
 // Connect call n.
-func r9jStartAsync(lc *Lifecycle, g *r9jGatedConnector, n int) <-chan error {
+func startAsync(lc *Lifecycle, g *gatedCallConnector, n int) <-chan error {
 	errc := make(chan error, 1)
 	go func() { errc <- lc.Start(context.Background()) }()
 	<-g.entered[n]
 	return errc
 }
 
-// TestSupersededStartSucceedsBehindTheRestart (MQ-P4-conc-240): the
+// TestSupersededStartSucceedsBehindTheRestart: the
 // gated-connector form of TestRestartBehindAnUnwindingStart where A's first
 // connect succeeds. Stop runs while A connects, and then:
 //   - a restart B is live: A returns ErrLifecycleStopped without
@@ -118,21 +117,21 @@ func r9jStartAsync(lc *Lifecycle, g *r9jGatedConnector, n int) <-chan error {
 //     disconnects its orphaned session.
 func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
 	t.Run("restart live", func(t *testing.T) {
-		g := newR9jGatedConnector()
+		g := newGatedCallConnector()
 		lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
-		errA := r9jStartAsync(lc, g, 0)
+		errA := startAsync(lc, g, 0)
 		_ = lc.Stop(context.Background())
-		errB := r9jStartAsync(lc, g, 1)
+		errB := startAsync(lc, g, 1)
 		g.gates[1] <- nil
 		if err := <-errB; err != nil {
 			t.Fatalf("B: %v, want nil", err)
 		}
 		g.gates[0] <- nil
 		if err := <-errA; !errors.Is(err, ErrLifecycleStopped) {
-			t.Fatalf("MQ-P4-conc-240: A returned %v after B took over; want ErrLifecycleStopped, B's loop left alone", err)
+			t.Fatalf("A returned %v after B took over; want ErrLifecycleStopped, B's loop left alone", err)
 		}
 		if n := g.disconnects.Load(); n != 1 {
-			t.Fatalf("MQ-P4-conc-240: %d Disconnects after A unwound, want 1 (Stop's only; A must not tear down B's session)", n)
+			t.Fatalf("%d Disconnects after A unwound, want 1 (Stop's only; A must not tear down B's session)", n)
 		}
 		if err := lc.Start(context.Background()); !errors.Is(err, ErrLifecycleStarted) {
 			t.Fatalf("Start after B: %v, want ErrLifecycleStarted", err)
@@ -140,7 +139,7 @@ func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
 		if err := lc.Stop(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		errC := r9jStartAsync(lc, g, 2)
+		errC := startAsync(lc, g, 2)
 		g.gates[2] <- nil
 		if err := <-errC; err != nil {
 			t.Fatalf("restart after the second Stop: %v, want nil", err)
@@ -151,9 +150,9 @@ func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
 		}
 	})
 	t.Run("no restart", func(t *testing.T) {
-		g := newR9jGatedConnector()
+		g := newGatedCallConnector()
 		lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
-		errA := r9jStartAsync(lc, g, 0)
+		errA := startAsync(lc, g, 0)
 		_ = lc.Stop(context.Background())
 		g.gates[0] <- nil
 		if err := <-errA; !errors.Is(err, ErrLifecycleStopped) {
@@ -164,11 +163,11 @@ func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
 		}
 	})
 	t.Run("restart failed", func(t *testing.T) {
-		g := newR9jGatedConnector()
+		g := newGatedCallConnector()
 		lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
-		errA := r9jStartAsync(lc, g, 0)
+		errA := startAsync(lc, g, 0)
 		_ = lc.Stop(context.Background())
-		errB := r9jStartAsync(lc, g, 1)
+		errB := startAsync(lc, g, 1)
 		g.gates[1] <- ErrAlreadyConnected
 		if err := <-errB; !errors.Is(err, ErrAlreadyConnected) {
 			t.Fatalf("B: %v, want its connect error", err)
@@ -183,38 +182,37 @@ func TestSupersededStartSucceedsBehindTheRestart(t *testing.T) {
 	})
 }
 
-// TestStartOnAConnectedClientIsNotAdopted (MQ-P4-conc-241, decision 52):
-// the behaviour the drain comment in start states. Start on a TCPClient the
-// caller already connected fails with ErrAlreadyConnected and runs no loop.
+// TestStartOnAConnectedClientIsNotAdopted: the behaviour the drain comment in
+// start states. Start on a TCPClient the caller already connected fails with
+// ErrAlreadyConnected and runs no loop.
 func TestStartOnAConnectedClientIsNotAdopted(t *testing.T) {
 	b := newMockBroker(t)
-	c := NewTCPClient(newIntegrationConfig(b.URL(), "r9j-c241"))
+	c := NewTCPClient(newIntegrationConfig(b.URL(), "no-adoption"))
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 	lc := NewLifecycle(LifecycleConfig{}, c)
 	if err := lc.Start(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
-		t.Fatalf("MQ-P4-conc-241: Start on a connected client: %v, want ErrAlreadyConnected (no adoption)", err)
+		t.Fatalf("Start on a connected client: %v, want ErrAlreadyConnected (no adoption)", err)
 	}
 	if err := lc.Start(context.Background()); !errors.Is(err, ErrAlreadyConnected) {
 		t.Fatalf("second Start: %v, want ErrAlreadyConnected (the failed Start left the lifecycle unstarted)", err)
 	}
 }
 
-// TestSubscribeWiresTheConfirmHook (MQ-P4-test-244): the guard for
-// Subscribe's own wiring of the MQ-P4-sess-141 fix. A raw broker writes the
-// SUBACK and a PUBLISH on the same filter in one segment; the handler, run
-// by the read loop right after the SUBACK, must see the registration
-// confirmed. Confirmed by the Subscribe goroutine after it wakes (the
-// pre-fix order), the read loop gets there first at GOMAXPROCS=1; at higher
-// GOMAXPROCS that mutation can escape, but the test never fails falsely.
+// TestSubscribeWiresTheConfirmHook: a raw broker writes the SUBACK and a
+// PUBLISH on the same filter in one segment; the handler, run by the read
+// loop right after the SUBACK, must see the registration confirmed. Were it
+// confirmed by the Subscribe goroutine after it wakes, the read loop would
+// get there first at GOMAXPROCS=1; at higher GOMAXPROCS that defect can
+// escape, but the test never fails falsely.
 func TestSubscribeWiresTheConfirmHook(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go r9jSubackThenPublish(ln)
-	c := NewTCPClient(newIntegrationConfig("tcp://"+ln.Addr().String(), "r9j-t244"))
+	go subackThenPublish(ln)
+	c := NewTCPClient(newIntegrationConfig("tcp://"+ln.Addr().String(), "confirm-hook"))
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 	var pendingSeen atomic.Int32
@@ -236,15 +234,15 @@ func TestSubscribeWiresTheConfirmHook(t *testing.T) {
 		t.Fatal("no PUBLISH dispatched")
 	}
 	if pendingSeen.Load() != 0 {
-		t.Fatal("MQ-P4-test-244: the read loop dispatched after the SUBACK while the registration was still pending; " +
-			"want Subscribe to hand the confirmation to the read loop (MQ-P4-sess-141)")
+		t.Fatal("the read loop dispatched after the SUBACK while the registration was still pending; " +
+			"want Subscribe to hand the confirmation to the read loop")
 	}
 }
 
-// r9jSubackThenPublish accepts one MQTT 5.0 client, answers its CONNECT,
+// subackThenPublish accepts one MQTT 5.0 client, answers its CONNECT,
 // and answers its SUBSCRIBE with the SUBACK and a QoS 0 PUBLISH on "cmd" in
 // one write; it then drains the connection until the client closes it.
-func r9jSubackThenPublish(ln net.Listener) {
+func subackThenPublish(ln net.Listener) {
 	conn, err := ln.Accept()
 	if err != nil {
 		return
@@ -271,30 +269,30 @@ func r9jSubackThenPublish(ln net.Listener) {
 	_, _ = io.Copy(io.Discard, br)
 }
 
-// TestConnectResultSessionExpiryZeroOn311 (MQ-P4-test-247): the requested
-// Session Expiry Interval is a 5.0 property; on 3.1.1 ConnectResult reports
-// zero whatever SessionExpirySeconds asks for (options.go).
+// TestConnectResultSessionExpiryZeroOn311: the requested Session Expiry
+// Interval is a 5.0 property; on 3.1.1 ConnectResult reports zero whatever
+// SessionExpirySeconds asks for (options.go).
 func TestConnectResultSessionExpiryZeroOn311(t *testing.T) {
 	b := newMockBroker(t)
-	cfg := newIntegrationConfig(b.URL(), "r9j-t247a")
+	cfg := newIntegrationConfig(b.URL(), "expiry-311")
 	cfg.ProtocolVersion = ProtocolV311
 	cfg.SessionExpirySeconds = 300
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
 	defer func() { _ = c.Disconnect(context.Background()) }()
 	if res, _ := c.ConnectResult(); res.SessionExpirySeconds != 0 {
-		t.Fatalf("MQ-P4-test-247: 3.1.1 with SessionExpirySeconds 300: ConnectResult().SessionExpirySeconds = %d, want 0", res.SessionExpirySeconds)
+		t.Fatalf("3.1.1 with SessionExpirySeconds 300: ConnectResult().SessionExpirySeconds = %d, want 0", res.SessionExpirySeconds)
 	}
 }
 
-// TestV5SubscribeOptionsDoNotWarnOn50 (MQ-P4-test-247): the
-// subscribe_options_ignored warning of TestV5OnlySubscribeOptionsWarnOnceOn311
-// is a 3.1.1 one; on 5.0 the options go on the wire and nothing is logged.
+// TestV5SubscribeOptionsDoNotWarnOn50: the subscribe_options_ignored warning
+// of TestV5OnlySubscribeOptionsWarnOnceOn311 is a 3.1.1 one; on 5.0 the
+// options go on the wire and nothing is logged.
 func TestV5SubscribeOptionsDoNotWarnOn50(t *testing.T) {
 	b := newMockBroker(t)
 	var buf bytes.Buffer
 	var mu sync.Mutex
-	cfg := newIntegrationConfig(b.URL(), "r9j-t247b")
+	cfg := newIntegrationConfig(b.URL(), "options-50")
 	cfg.Logger = slog.New(slog.NewTextHandler(lockedWriter{w: &buf, mu: &mu}, nil))
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -306,19 +304,18 @@ func TestV5SubscribeOptionsDoNotWarnOn50(t *testing.T) {
 	n := strings.Count(buf.String(), "mqtt.tcp.subscribe_options_ignored")
 	mu.Unlock()
 	if n != 0 {
-		t.Fatalf("MQ-P4-test-247: mqtt.tcp.subscribe_options_ignored logged %d times on 5.0, want none", n)
+		t.Fatalf("mqtt.tcp.subscribe_options_ignored logged %d times on 5.0, want none", n)
 	}
 }
 
-// TestSchemelessBrokerURLIsBad (MQ-P4-api-249): a BrokerURL whose scheme was
-// forgotten ("broker:1883" parses as scheme "broker" with no host) fails
-// Connect with ErrBadBrokerURL, without a dial. The error text is not
-// pinned here.
+// TestSchemelessBrokerURLIsBad: a BrokerURL whose scheme was forgotten
+// ("broker:1883" parses as scheme "broker" with no host) fails Connect with
+// ErrBadBrokerURL, without a dial. The error text is not pinned here.
 func TestSchemelessBrokerURLIsBad(t *testing.T) {
-	c := NewTCPClient(TCPConfig{BrokerURL: "broker:1883", ClientID: "r9j-a249"})
+	c := NewTCPClient(TCPConfig{BrokerURL: "broker:1883", ClientID: "schemeless"})
 	err := c.Connect(context.Background())
 	if !errors.Is(err, ErrBadBrokerURL) {
-		t.Fatalf("MQ-P4-api-249: Connect with BrokerURL \"broker:1883\": %v, want ErrBadBrokerURL", err)
+		t.Fatalf("Connect with BrokerURL \"broker:1883\": %v, want ErrBadBrokerURL", err)
 	}
 	t.Logf("error text: %v", err)
 }

@@ -1,1 +1,5 @@
 # path	reason
+LICENSE	the licence text
+licenses/	licence texts of others, verbatim
+protocol/reason.go	the names of the reason codes in the order of their values, and the packets they are for
+protocol/spec_guards_test.go	the table of the properties and the packets that carry them

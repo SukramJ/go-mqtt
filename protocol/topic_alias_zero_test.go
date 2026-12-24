@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// MQ-P3-peer-104: a Topic Alias of 0 keeps wrapping ErrMalformedPacket for
-// existing callers and also wraps ErrProtocolViolation, so the receiver can
+// TestTopicAliasZeroWrapsProtocolViolation: a Topic Alias of 0 wraps
+// ErrMalformedPacket, as every decode failure does, and also ErrProtocolViolation, so the receiver can
 // answer it with 0x94 (§3.3.4, Topic Alias rule 1); any other illegal
 // property value wraps only ErrMalformedPacket.
 func TestTopicAliasZeroWrapsProtocolViolation(t *testing.T) {

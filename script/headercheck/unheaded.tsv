@@ -1,0 +1,13 @@
+# path	work	reason
+.claude/	-	configuration of a tool
+*.md	-	a page has no head
+.gitattributes	-	a list of patterns
+.github/CODEOWNERS	-	configuration of a service
+.github/FUNDING.yml	-	configuration of a service, in the form GitHub gives
+.gitignore	-	a list of patterns, most of them those of the Go template of github/gitignore (CC0-1.0)
+AUTHORS	-	the list the heads name
+LICENSE	-	the licence text
+licenses/	-	licence texts of others, verbatim
+go.mod	-	written by the go command
+script/headercheck/*.tsv	-	a list a check reads
+protocol/testdata/fuzz/	-	an input of a fuzz target

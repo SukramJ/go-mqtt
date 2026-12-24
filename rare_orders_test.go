@@ -14,23 +14,23 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// Regression tests for the findings of review phase 4, run 1, that the
-// implementer wave fixed (notes/review/2026-11-28/phase-4-run1-*.md).
-// Helpers carry the r9i prefix.
+// Three orders the scheduler rarely produces: a handler that blocks while a
+// permit is awaited, a drop reported as the run context ends, and a Start
+// that unwinds behind the restart.
 
-// TestBlockedHandlerWithProgressIsNotAStall (MQ-P4-test-142): the stall
-// rule's handler clause on its own (decision 38). Bytes arrive during the
-// permit wait (an inbound PUBLISH), so the read-progress clause does not
-// clear the verdict; the handler that PUBLISH starts still runs when the
-// wait expires, and only `|| l.handlerSince.Load() != 0` (publish.go) keeps
-// the client from closing with DISCONNECT 0x80. The broker withheld the
-// PUBACK of the only permit (Receive Maximum 1).
-// TestBlockedHandlerIsNotAStalledQuota covers the no-progress case.
+// TestBlockedHandlerWithProgressIsNotAStall: the stall rule's handler clause
+// on its own. Bytes arrive during the permit wait (an inbound PUBLISH), so
+// the read-progress clause does not clear the verdict; the handler that
+// PUBLISH starts still runs when the wait expires, and only `||
+// l.handlerSince.Load() != 0` (publish.go) keeps the client from closing with
+// DISCONNECT 0x80. The broker withheld the PUBACK of the only permit (Receive
+// Maximum 1). TestBlockedHandlerIsNotAStalledQuota covers the no-progress
+// case.
 func TestBlockedHandlerWithProgressIsNotAStall(t *testing.T) {
 	b := newMockBroker(t)
 	one := uint16(1)
 	b.SetConnackProperties(&protocol.Properties{ReceiveMaximum: &one})
-	cfg := newIntegrationConfig(b.URL(), "r9i-142")
+	cfg := newIntegrationConfig(b.URL(), "handler-progress")
 	cfg.AckTimeout = 600 * time.Millisecond
 	c := NewTCPClient(cfg)
 	mustConnect(t, c)
@@ -66,33 +66,33 @@ func TestBlockedHandlerWithProgressIsNotAStall(t *testing.T) {
 	// the connection synchronously before B returned.
 	if !c.IsConnected() {
 		close(release)
-		t.Fatalf("MQ-P4-test-142: B (%v) ended the connection while a handler ran; "+
-			"decision 38 judges no stall while a handler runs", err)
+		t.Fatalf("B (%v) ended the connection while a handler ran; "+
+			"want no stall verdict while a handler runs", err)
 	}
 	close(release)
-	r8iMarker(t, b, c)
+	publishMarker(t, b, c)
 	if rc, ok := b.LastDisconnectReason(); ok {
-		t.Fatalf("MQ-P4-test-142: client sent DISCONNECT 0x%02X while a handler ran", byte(rc))
+		t.Fatalf("client sent DISCONNECT 0x%02X while a handler ran", byte(rc))
 	}
 	select {
 	case <-c.ConnectionLost():
-		t.Fatal("MQ-P4-test-142: connection closed over a running handler (send quota judged stalled)")
+		t.Fatal("connection closed over a running handler (send quota judged stalled)")
 	default:
 	}
 }
 
-// TestNoOnDisconnectAfterTheRunContextEnds (MQ-P4-test-145): the lost arm
-// of the reconnect loop checks the run context before it reports the drop.
-// A pending connection-lost token and an ended run context are ready
-// together when the loop selects (both set from OnConnectError, which runs
-// on the loop goroutine); select picks either at random, and whichever it
-// picks, no OnDisconnect may fire for a loop whose run context ended.
-// Without the check in the lost arm about half the runs fire one.
+// TestNoOnDisconnectAfterTheRunContextEnds: the lost arm of the reconnect
+// loop checks the run context before it reports the drop. A pending
+// connection-lost token and an ended run context are ready together when the
+// loop selects (both set from OnConnectError, which runs on the loop
+// goroutine); select picks either at random, and whichever it picks, no
+// OnDisconnect may fire for a loop whose run context ended. Without the check
+// in the lost arm about half the runs fire one.
 func TestNoOnDisconnectAfterTheRunContextEnds(t *testing.T) {
 	const runs = 60
 	hits := 0
 	for range runs {
-		g := &r7Connector{lost: make(chan struct{}, 1), firstOK: 1}
+		g := &firstOKConnector{lost: make(chan struct{}, 1), firstOK: 1}
 		ctx, cancel := context.WithCancel(context.Background())
 		armed := make(chan struct{})
 		var once sync.Once
@@ -125,21 +125,21 @@ func TestNoOnDisconnectAfterTheRunContextEnds(t *testing.T) {
 		}
 	}
 	if hits > 0 {
-		t.Fatalf("MQ-P4-test-145: %d/%d runs fired OnDisconnect after the run context ended; want none", hits, runs)
+		t.Fatalf("%d/%d runs fired OnDisconnect after the run context ended; want none", hits, runs)
 	}
 }
 
-// r9iGatedConnector blocks each Connect on the gate of its call number and
+// ctxGatedConnector blocks each Connect on the gate of its call number and
 // then answers with the ctx's error: a call whose ctx was cancelled while
 // it waited fails, any other succeeds.
-type r9iGatedConnector struct {
+type ctxGatedConnector struct {
 	calls   atomic.Int32
 	gates   [2]chan struct{}
 	entered [2]chan struct{}
 }
 
-func newR9iGatedConnector() *r9iGatedConnector {
-	g := &r9iGatedConnector{}
+func newCtxGatedConnector() *ctxGatedConnector {
+	g := &ctxGatedConnector{}
 	for i := range g.gates {
 		g.gates[i] = make(chan struct{})
 		g.entered[i] = make(chan struct{})
@@ -147,23 +147,23 @@ func newR9iGatedConnector() *r9iGatedConnector {
 	return g
 }
 
-func (g *r9iGatedConnector) Connect(ctx context.Context) error {
+func (g *ctxGatedConnector) Connect(ctx context.Context) error {
 	n := g.calls.Add(1) - 1
 	close(g.entered[n])
 	<-g.gates[n]
 	return ctx.Err()
 }
 
-func (g *r9iGatedConnector) Disconnect(context.Context) error { return nil }
+func (g *ctxGatedConnector) Disconnect(context.Context) error { return nil }
 
-// TestRestartBehindAnUnwindingStart (MQ-P4-conc-144): Start A is in its
-// first connect when Stop runs; an explicit Start B follows (the restart
-// Stop documents) and connects. A's connect then fails on its cancelled
-// run context, and its error path must not clear the started state that
-// belongs to B: B, whose connect succeeds and after which no Stop ran,
-// returns nil and runs its reconnect loop.
+// TestRestartBehindAnUnwindingStart: Start A is in its first connect when
+// Stop runs; an explicit Start B follows (the restart Stop documents) and
+// connects. A's connect then fails on its cancelled run context, and its
+// error path must not clear the started state that belongs to B: B, whose
+// connect succeeds and after which no Stop ran, returns nil and runs its
+// reconnect loop.
 func TestRestartBehindAnUnwindingStart(t *testing.T) {
-	g := newR9iGatedConnector()
+	g := newCtxGatedConnector()
 	lc := NewLifecycle(LifecycleConfig{InitialBackoff: time.Hour}, g)
 	errA := make(chan error, 1)
 	go func() { errA <- lc.Start(context.Background()) }()
@@ -178,7 +178,7 @@ func TestRestartBehindAnUnwindingStart(t *testing.T) {
 	}
 	close(g.gates[1])
 	if err := <-errB; err != nil {
-		t.Fatalf("MQ-P4-conc-144: Start B after Stop returned %v although its connect succeeded and no Stop followed it; "+
+		t.Fatalf("Start B after Stop returned %v although its connect succeeded and no Stop followed it; "+
 			"want nil (A's unwinding error path cleared B's started state)", err)
 	}
 	// B owns the lifecycle: a third Start is refused, and Stop ends B's loop.

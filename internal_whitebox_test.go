@@ -55,7 +55,7 @@ func TestReplaySubscriptionsWriteFrameTooLargeSkipsWithWarn(t *testing.T) {
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "replay-toolarge"})
 	c.subs = []subscription{{filter: "topic/too/long/to/fit", options: protocol.SubscribeOptions{QoS: 0}}}
-	l := r8iLink(t, c, nil, nil)
+	l := newPipeLink(t, c, nil, nil)
 	l.outboundMax = 5
 
 	done := make(chan struct{})
@@ -84,7 +84,7 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 	t.Parallel()
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "await-stopped"})
-	l := r8iLink(t, c, nil, nil)
+	l := newPipeLink(t, c, nil, nil)
 	close(l.stop)
 
 	id, gen, err := c.ids.Acquire()
@@ -120,12 +120,12 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 func TestKeepAliveLoopDisabledWhenPingIntervalNonPositive(t *testing.T) {
 	t.Parallel()
 
-	// MQ-P3-test-09: in a synctest bubble an hour of idle passes at once,
-	// and what the loop wrote in it is counted, not assumed.
+	// In a synctest bubble an hour of idle passes at once, and what the loop
+	// wrote in it is counted, not assumed.
 	synctest.Test(t, func(t *testing.T) {
 		c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "keepalive-disabled"})
 		var written bytes.Buffer
-		l := r8iLink(t, c, nil, &written)
+		l := newPipeLink(t, c, nil, &written)
 		l.wg.Add(1)
 
 		done := make(chan struct{})
