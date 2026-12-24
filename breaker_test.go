@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -460,8 +460,8 @@ func TestNeutralErrorDuringHalfOpenReleasesProbeSlot(t *testing.T) {
 }
 
 // TestReasonErrorWithErrorCodeCountsWithoutErrorCodeDoesNot proves the
-// *ReasonError classification branch: a code >= 0x80 (IsError() true)
-// counts as a broker-side failure; a code below 0x80 is neutral.
+// *ReasonError classification branch with one code each: 0x97, one of the
+// three that count (0x80, 0x83, 0x97), and a success code, which is neutral.
 func TestReasonErrorWithErrorCodeCountsWithoutErrorCodeDoesNot(t *testing.T) {
 	t.Parallel()
 
@@ -482,7 +482,7 @@ func TestReasonErrorWithErrorCodeCountsWithoutErrorCodeDoesNot(t *testing.T) {
 			t.Fatalf("State() after non-error ReasonCode = %v, want closed (neutral)", got)
 		}
 
-		// QuotaExceeded (0x97) is an error code: counts, and with
+		// QuotaExceeded (0x97) is one of the codes that count, and with
 		// FailureThreshold 1 trips immediately.
 		quotaExceeded := &ReasonError{Packet: "PUBLISH", Code: protocol.QuotaExceeded}
 		fp.setResults(quotaExceeded)
@@ -635,11 +635,11 @@ func TestOnStateChangeSequenceClosedOpenHalfOpenOpen(t *testing.T) {
 func TestBreakerConcurrentPublishNoRace(t *testing.T) {
 	t.Parallel()
 
-	// Blocks of eight failures, then eight successes, in call order: a
-	// strict alternation never opened the breaker on one CPU (each failure
-	// was followed by a success), and MQ-P3-test-12 found the test then
-	// never left Closed. A block longer than FailureThreshold opened it in
-	// every run measured on one, two and four CPUs.
+	// Blocks of eight failures, then eight successes, in call order: a strict
+	// alternation can leave the breaker Closed for the whole run on one CPU,
+	// where a success follows every failure. A block longer than
+	// FailureThreshold opened it in every run measured on one, two and four
+	// CPUs.
 	var toggle atomic.Int64
 	flipping := publisherFunc(func(ctx context.Context, topic string, payload []byte, qos QoS, retain bool, opts ...PublishOption) error {
 		if (toggle.Add(1)/8)%2 == 0 {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package e2e exercises [sukramj.dev/go-mqtt] against real MQTT
 // brokers (mosquitto and emqx) reachable over the network. Every test is
@@ -41,7 +41,7 @@ const (
 	// envRequire set to "1" (only `make test-e2e` sets it) turns every
 	// "no broker" skip into a failure: under the target that exists to run
 	// these scenarios, a broker that is down or on another port must not
-	// pass as 32 skips (MQ-P3-test-02).
+	// pass as a run of skips.
 	envRequire = "MQTT_E2E_REQUIRE"
 )
 

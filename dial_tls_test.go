@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
-// Coverage for TCPClient.dial's tls:// branches (adapter_tcp.go), which no
-// other test in this package exercises: an unsupported URL scheme, the
-// default-port assignment (both 1883 and 8883) feeding into a dial
-// failure, and a full TLS handshake against a self-signed certificate —
-// both the success path (a trusted root) and the failure path (the
-// default config, which does not trust it).
+// Coverage for TCPClient.dial's tls:// branches (adapter_tcp.go): an
+// unsupported URL scheme, the default-port assignment (both 1883 and 8883)
+// feeding into a dial failure, and a full TLS handshake against a self-signed
+// certificate — both the success path (a trusted root) and the failure path
+// (the default config, which does not trust it).
 //
 // mockShim wraps the scripted mockBroker's own accept/serve loop around a
 // tls.Listener instead of its usual bare TCP one, by constructing the
@@ -180,8 +179,8 @@ func TestConnectTLSHandshakeFailsUntrustedCert(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a certificate verification error, got nil")
 	}
-	// MQ-P3-test-11: the failure must be the verification, not any error
-	// (a dial error or a peer closing the socket would pass err != nil).
+	// The failure must be the verification, not any error (a dial error or a
+	// peer closing the socket would pass err != nil).
 	// *tls.CertificateVerificationError wraps every platform verifier's
 	// failure; the x509 cause underneath differs by OS, so it stays
 	// informational.

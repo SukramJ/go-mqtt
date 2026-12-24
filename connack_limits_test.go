@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -10,11 +10,10 @@ import (
 	"sukramj.dev/go-mqtt/protocol"
 )
 
-// TestValidateConnackLimits calls validateConnackLimits directly
-// (MQ-P0-err-10). Through Connect it is unreachable: the property decoder
-// already rejects a zero Receive Maximum or Maximum Packet Size (see
-// TestConnectRejectsZeroReceiveMaximum), so this is the only test that
-// keeps the defence-in-depth check from rotting.
+// TestValidateConnackLimits calls validateConnackLimits directly. Through
+// Connect its zero cases are unreachable: the property decoder already
+// rejects a zero Receive Maximum or Maximum Packet Size (see
+// TestConnectRejectsZeroReceiveMaximum).
 func TestValidateConnackLimits(t *testing.T) {
 	t.Parallel()
 

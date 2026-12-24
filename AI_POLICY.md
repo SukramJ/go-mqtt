@@ -1,12 +1,13 @@
-# AI Contribution Policy
+# AI policy
 
-This policy governs the use of AI tools (LLMs, coding assistants, agents) when contributing to
-go-mqtt. It is modeled on the
-[Open Home Foundation AI policy](https://developers.home-assistant.io/docs/ai_policy) and adapted
-for this project.
-
-The short version: **AI tools are welcome as an aid. You remain responsible for everything you
-submit, and you must understand and be able to explain every change in your own words.**
+go-mqtt is written with the help of AI tools, and you may use them for your part of it too.
+What counts is who answers for the result: whoever submits a change, an issue or a comment **has
+read it, understands it, and can explain it without the tool.** The rest of this page says what
+follows from that, and what a bug report needs before a tool may open it. The page is the one the
+sibling projects share,
+[go-fabric's](https://github.com/thingfabric/go-fabric/blob/main/AI_POLICY.md) with what a report
+needs here. It covers the topics of the [Open Home Foundation AI
+policy](https://developers.home-assistant.io/docs/ai_policy).
 
 ## STOP — hard precondition for bug reports
 
@@ -84,7 +85,8 @@ Using AI to translate the reporter's own description, or to improve its grammar,
 ### When a maintainer asks for an analysis
 
 The only exception: when a maintainer explicitly asks in an existing issue for an analysis by an
-AI tool, post it there as a comment, labelled as AI-generated (see rule 4). An analysis a
+AI tool, post it there as a comment, labelled as AI-generated (see
+[What you post](#what-you-post)). An analysis a
 maintainer commissions is part of their own work and is used accordingly.
 
 ### "The reporter does not want to publish the data"
@@ -104,86 +106,81 @@ one. The supported answers, in order:
 
 Agents find a short version of these rules in [AGENTS.md](AGENTS.md).
 
-## Scope
+## What this page covers
 
-This policy applies to all contributions to this repository: pull requests, issues, discussions,
-code review comments, and documentation.
+Everything that reaches this repository: code, tests, documentation, issues, discussions, and what
+is written in a review. It holds for a one-line fix as for a new package.
 
-## Rules
+## The rules in detail
 
-### 1. AI is a tool, not an author
+### Your name, your work
 
-You may use AI tools to help write code, tests, and documentation. You are the author of your
-contribution and carry full responsibility for it — including correctness, licensing, and quality.
-"The AI wrote it" is never an excuse.
+Code, tests and pages may come out of a tool. They enter the repository under your name, so the
+answer for them is yours as well: whether they work, whether they are good enough, and whether
+this project may use them under its licence. Where a text came from does not excuse a mistake in
+it.
 
-### 2. No autonomous agents
+### A person stands between the tool and the repository
 
-Contributions created autonomously by AI agents — pull requests or issues opened without a human
-having reviewed and understood the content — are not accepted and will be closed.
+An agent does not open a pull request or an issue here on its own. If no person has read the
+content and understood it, we close it.
 
-**Exception:** Deterministic automation configured by the maintainers (e.g. Dependabot,
-release workflows) is not an autonomous AI agent and is explicitly allowed.
+Automation the maintainers have set up — Dependabot, the release workflows — does the same thing
+every time and is not meant by this.
 
-### 3. You must understand your contribution
+### The review is a conversation with you
 
-You must be able to explain every change you submit in your own words. During review, answer
-questions from maintainers yourself — **do not use AI to generate answers to review questions.**
-Pull requests that appear to be unreviewed AI output will be closed.
+Reviewers ask because they want to know what you think. Reply in your own words, about any line of
+the change; an answer produced by a tool is not a reply. When a pull request looks as if nobody
+read it before it was sent, we close it.
 
-### 4. Communication in issues and pull requests
+### What you post
 
-- Do not let tools post unreviewed content. Everything you post, you have read and stand behind.
-- Keep responses concise and written by yourself.
-- If you include AI output (for example a translation, or a suggestion in a discussion or review
-  thread), put it in a quoted block and clearly label it as AI-generated:
+- Read a text before you post it. Once it is posted, it is your statement, whoever drafted it.
+- Write it yourself, and keep it short.
+- A passage that a tool wrote — a translation, a proposal in a discussion or a review thread — goes
+  into a quotation block that names the tool:
 
   > **AI-generated (Claude):**
   > ...
 
-  This is **not** a way to put an analysis into a bug report: there, the raw data and a short
-  description in your own words are what we need, and a labelled AI analysis is still an AI
-  analysis. The one exception is an analysis a maintainer explicitly asks for — see
+  The label does not open a way for analyses into bug reports. An analysis is wanted there only
+  when a maintainer has asked for it — see
   [When a maintainer asks for an analysis](#when-a-maintainer-asks-for-an-analysis).
+- Comments that look like unread tool output may be hidden by a maintainer.
 
-- Maintainers may hide comments that appear to be unreviewed AI output.
+### Bug reports carry data
 
-### 5. Bug reports: raw data, not AI conclusions
+A bug report consists of the files — the module version, the reproduction program and the client's debug log — and of what you saw, told by you. Let a tool
+help you find your bug if you like; its analysis, its diagnosis and its fix stay out of the
+issue, where nobody reads or uses them, with or without the data beside them. We decide on the
+data alone.
 
-When reporting a bug, attach the **raw artifacts** — the module version, a minimal reproduction program and the client's debug log — as files, and describe what you
-observed in your own words. Analyses, diagnoses and proposed fixes generated by an AI tool are not
-read and not used, also when the raw data is attached; the maintainers decide on the raw data
-alone. Using AI to help your own debugging is fine, but the issue must contain the actual data and
-your observations, not the tool's conclusions.
+The section [STOP — hard precondition for bug reports](#stop--hard-precondition-for-bug-reports)
+is binding for this: it says what has to be attached, what a report contains, and which
+substitutes do not count.
 
-This is a precondition, not a preference: see
-[STOP — hard precondition for bug reports](#stop--hard-precondition-for-bug-reports) above for
-what counts as attached, what a report should contain, and why the usual substitutes do not
-count.
+### Writing in English
 
-### 6. Non-native English speakers
+English need not be your first language to take part. Having a tool correct the language of
+something you wrote is welcome. If a tool translated a longer text for you, check that the
+technical statements survived, and preferably add the original below it, folded into a `<details>`
+block, so that a reader who knows the language can compare.
 
-Using AI to improve the grammar or clarity of text you have written yourself is fine and
-encouraged. If you machine-translate longer text, verify the translation for technical accuracy
-and consider including your original text in a `<details>` block so reviewers can cross-check.
+## The same checks for every change
 
-## Quality gates apply regardless of origin
+How a change was written makes no difference to what it has to pass: `make check` runs `go vet`, `gofumpt`,
+`golangci-lint` and the tests under the race detector; CI adds `cover-check`, `vuln`, `fuzz-smoke`,
+`e2e` and CodeQL, and requires them for every pull request into `main`.
 
-Every contribution — human-written, AI-assisted, or anything in between — must pass the same
-gates: `make check` (which runs `go vet ./...`, a `gofumpt` formatting check,
-`golangci-lint run ./...`, and the race-detector test suite `go test -race ./...`), plus the
-`cover-check`, `vuln`, `fuzz-smoke`, `e2e` and CodeQL checks in CI. AI assistance does not lower
-the bar.
+## When the rules are broken
 
-## How this project itself uses AI
+We close what does not follow this page. Whoever keeps ignoring it can be barred from the
+repository.
 
-In the interest of transparency: go-mqtt is partly developed with AI assistance
-(e.g. Claude Code), under full review and responsibility of the maintainers — see
-[`CLAUDE.md`](CLAUDE.md) for the guardrails that apply. The maintainers may also use AI-assisted
-tooling for code review and issue triage; treat such comments like any other review feedback and
-point out when they are wrong.
+## AI in the maintainers' own work
 
-## Enforcement
-
-Contributions that violate this policy will be closed. Repeated violations may result in being
-blocked from contributing to this repository.
+Part of go-mqtt is developed with Claude Code. The maintainers review that work and answer for
+it as they ask you to for yours; [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md) hold the
+rules the tool works under. They may also have a tool review code or sort issues. Such a comment
+has no more weight than any other in a review: if it is wrong, say so.

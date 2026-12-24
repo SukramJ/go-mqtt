@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -101,9 +101,8 @@ func TestRepeatedPropertiesAllocationBounded(t *testing.T) {
 	}
 }
 
-// matchTopicBySplit is the matcher's previous, splitting form, kept as the
-// reference the in-place walk must agree with (with the fail-closed '#'
-// rule of phase 1).
+// matchTopicBySplit is a matcher that splits both strings into levels, the
+// reference the in-place walk must agree with.
 func matchTopicBySplit(filter, topic string) bool {
 	if _, wrapped, ok := splitShared(filter); ok {
 		filter = wrapped
@@ -114,8 +113,7 @@ func matchTopicBySplit(filter, topic string) bool {
 	fl, tl := strings.Split(filter, "/"), strings.Split(topic, "/")
 	for i, f := range fl {
 		if f == "#" {
-			// Only as the last level (MQ-P1-api-10: an invalid filter
-			// matches nothing).
+			// Only as the last level: an invalid filter matches nothing.
 			return i == len(fl)-1
 		}
 		if i >= len(tl) {

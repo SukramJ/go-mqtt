@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package e2e
 
@@ -78,10 +78,10 @@ func TestV5MessageExpiry(t *testing.T) {
 //
 // Tolerance note: whether a broker actually chooses to compress the
 // topic with a Topic Alias (§3.3.2.3.4) on the way to a given subscriber
-// is entirely at the sender's discretion — the spec never requires it —
-// and neither mosquitto nor emqx are known to do so unprompted for
-// ordinary forwarded publishes; there is no broker-facing knob this
-// client exposes to force it, and reliably observing whether an alias
+// is entirely at the sender's discretion — the spec never requires it.
+// Mosquitto does so from 2.1.0 on, first come first served up to its
+// max_topic_alias_broker (ChangeLog.txt, mosquitto.conf(5)), but this
+// client has no way to force it, and reliably observing whether an alias
 // was used on the wire would need a raw packet decoder woven into the
 // proxy relay, which risks wedging the byte pipe on any decode hiccup for
 // no corresponding test value. So this test asserts only what is actually

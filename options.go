@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -59,8 +59,7 @@ func WithCorrelationData(data []byte) PublishOption {
 }
 
 // WithPayloadFormatUTF8 sets the MQTT 5.0 Payload Format Indicator
-// property (0x01) to "UTF-8 encoded character data", declaring the
-// payload a valid UTF-8 string.
+// property (0x01) to 1, declaring the payload valid UTF-8 text.
 func WithPayloadFormatUTF8() PublishOption {
 	return func(o *publishOptions) { o.payloadFormatUTF8 = true }
 }
@@ -80,8 +79,8 @@ const (
 	// SendRetained delivers retained messages when the subscription is
 	// established (the MQTT 3.1.1 behaviour, and the default).
 	SendRetained RetainHandling = 0
-	// SendRetainedIfNew delivers retained messages only if the
-	// subscription did not already exist.
+	// SendRetainedIfNew delivers retained messages only for a new
+	// subscription, not when a SUBSCRIBE renews an existing one.
 	SendRetainedIfNew RetainHandling = 1
 	// DontSendRetained never delivers retained messages at subscribe
 	// time.
@@ -135,17 +134,17 @@ func WithRetainHandling(h RetainHandling) SubscribeOption {
 // a broker may send one copy of a PUBLISH per matching subscription
 // (§3.3.4: one copy is required, [MQTT-3.3.4-2], further copies are
 // allowed; Mosquitto 2.1.2 sends one per subscription on both dialects),
-// so a client holding two overlapping filters receives two copies and — if
-// it decides delivery by re-matching the topic against every filter it
-// holds — invokes every matching handler for each copy. Two overlapping
-// filters then run a handler twice per published message. That was measured
-// against Mosquitto 2.1.2 on both dialects, and for a consumer whose
-// handler performs a write it means a command executes twice with nothing
-// logged.
+// so with such a broker a client holding two overlapping filters receives two
+// copies and — if it decides delivery by re-matching the topic against every
+// filter it holds — invokes every matching handler for each copy. Two
+// overlapping filters then run a handler twice per published message. That
+// was measured against Mosquitto 2.1.2 on both dialects, and for a consumer
+// whose handler performs a write it means a command executes twice with
+// nothing logged.
 //
 // With an identifier set, [TCPClient] delivers a stamped message only to
-// the subscription that identifier names, so overlapping filters cost one
-// handler call per copy and each copy reaches exactly one handler. Choosing
+// the subscriptions its identifiers name, so with distinct identifiers
+// overlapping filters run each handler once per message. Choosing
 // distinct identifiers per subscription is therefore the difference between
 // a broker fan-out the client can attribute and one it can only guess at.
 //
@@ -277,8 +276,8 @@ type Will struct {
 	// (0x01).
 	PayloadFormatUTF8 bool
 	// DelayIntervalSeconds is the MQTT 5.0 Will Delay Interval property
-	// (0x18): the broker waits this long after the connection closes
-	// before publishing the will.
+	// (0x18): the broker waits this long after the connection closes, or
+	// until the session ends if that is earlier, before publishing the will.
 	DelayIntervalSeconds uint32
 	// MessageExpirySeconds is the will Message Expiry Interval property
 	// (0x02).

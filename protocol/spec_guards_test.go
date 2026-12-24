@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -10,10 +10,10 @@ import (
 	"testing"
 )
 
-// table24 is a literal copy of MQTT 5.0 Table 2-4 (Properties): the
-// identifier and the "Packet / Will Properties" column, spelled as the
-// table spells it. It is deliberately not derived from propertySpec, so
-// a wrong bit there fails TestPropertySpecMatchesTable24 (MQ-P1-test-09).
+// table24 holds, per property identifier, the packets that may carry it
+// (MQTT 5.0 §2.2.2.2, Table 2-4), written down from the standard and not
+// derived from propertySpec, so a wrong bit there fails
+// TestPropertySpecMatchesTable24.
 var table24 = map[byte][]string{
 	0x01: {"PUBLISH", "Will Properties"},
 	0x02: {"PUBLISH", "Will Properties"},
@@ -85,7 +85,7 @@ func TestPropertySpecMatchesTable24(t *testing.T) {
 // string. The decoder checks well-formedness and U+0000 only
 // (cursor.readString): an ill-formed sequence or U+0000 is malformed, a
 // BOM is kept, and a noncharacter (U+FFFF) or a control character other
-// than U+0000 is accepted as it stands (MQ-P1-test-09).
+// than U+0000 is accepted as it stands.
 func TestDecodeUTF8Edges(t *testing.T) {
 	t.Parallel()
 
@@ -151,7 +151,7 @@ func checkUTF8Result(t *testing.T, where string, ok bool, err error) {
 
 // topicRegexpOracle is a reference for MatchTopic built a third way, as a
 // regular expression, so it shares neither the walk nor the split of
-// matchTopicBySplit (MQ-P1-test-09). It answers only for the shapes it can
+// matchTopicBySplit. It answers only for the shapes it can
 // decide without the implementation's helpers — a valid filter that either
 // does not start with "$share" or is "$share/<letters or digits>/<filter>"
 // with a non-empty filter that is not itself shared — and a valid topic

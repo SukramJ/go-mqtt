@@ -5,6 +5,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The heads of the files name "The go-mqtt Authors" (`AUTHORS`), and
+  the work a file has portions of; `THIRD-PARTY-NOTICES.md` lists the works;
+  `docs/provenance.md` has the rules and `script/headercheck` checks them.
+- Doc comments on properties, acknowledgements and teardown follow the MQTT
+  standards' statements more closely. No API and no behaviour changed.
+
 ## [1.9.1] - 2026-12-13
 
 ### Changed
@@ -506,7 +514,7 @@ No code changes: nothing exported moves and nothing on the wire changes.
   The topic is deliberately not logged. Everything read off the
   connection is, to a static analyser, indistinguishable from the
   password this client wrote to the same connection during CONNECT, so
-  logging any of it raises a clear-text-logging finding a reader then
+  logging any of it raises a clear-text-logging alert a reader then
   has to re-derive. The count alone still names the condition, and a
   consumer that wants the topic has its own handlers to log from.
 
@@ -532,6 +540,12 @@ does not ask for one sees exactly the previous behaviour.
   tracking down a consumer whose command handler performed its write
   twice, with nothing in any log. Identifiers turn the broker's
   fan-out into something the client can attribute.
+
+  > **Correction (2026-12-24).** MQTT 5.0 §3.3.4 requires one copy
+  > ([MQTT-3.3.4-2]) and allows one more for each further matching
+  > subscription; how many are sent is the broker's choice. Mosquitto
+  > 2.1.2 sends one per subscription, as measured. The same holds for the
+  > README description under 1.6.0.
 
   Three deliberate refusals, each because the silent alternative is
   worse than an error:
@@ -588,13 +602,9 @@ existed in four or five near-identical copies. No behavior changes.
 
 ## [1.3.0] - 2026-08-16
 
-Audit release: a full-codebase adversarial review (four parallel
-reviewers over the wire codec, the connection core, the supporting
-components and the test/CI infrastructure, each finding substantiated
-by a failing test, a byte trace or a probe, plus read-only verification
-against a production mosquitto broker) produced 42 findings — 3 high,
-7 medium, 32 low. All are fixed or documented below. Exported API
-changes are purely additive.
+Fixes across the wire codec, the connection core, the supporting
+components and the test/CI infrastructure, by severity below. Exported
+API changes are purely additive.
 
 ### Added
 
@@ -694,10 +704,9 @@ changes are purely additive.
 
 ## [1.2.0] - 2026-07-07
 
-Hardening release: a multi-agent adversarial audit across seven
-dimensions (concurrency, decoder robustness, resource exhaustion,
-spec conformance, error handling, TLS/trust boundaries, test gaps)
-produced 28 verified findings, all fixed below. No exported signatures
+Hardening release: fixes in concurrency, decoder robustness, resource
+exhaustion, spec conformance, error handling, TLS/trust boundaries and
+test coverage. No exported signatures
 changed; the behavior changes are confined to inputs/states that were
 already broken (malformed frames, misconfiguration, races).
 
@@ -881,7 +890,7 @@ See [MIGRATION.md](./MIGRATION.md) for the upgrade guide.
   zero-valued on a v3.1.1 link.
   Dispatch now delivers to **every** matching subscription in
   registration order (previously the first match only, non-deterministic
-  under Go's map iteration — see Fixed/B4 below).
+  under Go's map iteration — see Fixed below).
 - **`TCPConfig.CleanSession` renamed to `CleanStart`** (same wire bit).
 - **`TCPConfig.WillTopic`/`WillPayload`/`WillRetain` replaced by
   `TCPConfig.Will *Will`**, which adds a configurable `QoS` (previously
@@ -901,7 +910,7 @@ See [MIGRATION.md](./MIGRATION.md) for the upgrade guide.
   `Publish`/`Subscribe` return `ErrNotConnected` immediately when
   disconnected, and every in-flight call fails immediately with
   `ErrConnectionLost` the moment a drop is detected (previously it
-  waited out the full ack timeout — see Fixed/B5 below).
+  waited out the full ack timeout — see Fixed below).
 - **Broker-advertised limits are enforced client-side**: a `Publish`
   above the negotiated Maximum QoS, or a retained `Publish` when
   Retain Available = 0, now fails locally with a wrapped
@@ -942,6 +951,11 @@ ahead of this rewrite:
   `Publish`/`Subscribe` in flight when the socket dropped blocked for
   the full `AckTimeout` instead of failing immediately. Connection loss
   now fails every waiter immediately with `ErrConnectionLost`.
+
+  > **Correction (2026-12-24).** Only a QoS 1 `Publish` waited: v0.x
+  > `Subscribe` returned once the frame was written, as the first entry
+  > under *Changed (BREAKING)* says. The same holds for the
+  > *Fail-fast* entry there.
 - **CONNECT allowed a password without a username**, which MQTT 3.1.1
   §3.1.2.9 forbids (MQTT 5.0 permits it). Validation is now
   version-dependent.
@@ -980,7 +994,7 @@ Two additional issues surfaced after the initial rewrite:
   double-freed identifier or an over-credited quota. The read loop now
   checks the stop signal before dispatching a decoded frame.
 
-Adversarial-review fixes (two rounds, each with regression tests):
+Further fixes, each with regression tests:
 
 - Broker-advertised Maximum QoS / Retain Available were not enforced on
   outbound `Publish` (now checked locally, see Changed above).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -11,8 +11,9 @@ import (
 // Sentinel errors returned by the codec. A decode failure caused by the
 // bytes wraps [ErrMalformedPacket] (or [ErrFrameTooLarge]); an encode-side
 // input violation wraps [ErrProtocolViolation] or [ErrStringTooLong]. A
-// [Version] other than [V311] or [V50], passed to any encoder or decoder,
-// yields [ErrProtocolViolation]. Callers match them with [errors.Is].
+// [Version] other than [V311] or [V50] yields [ErrProtocolViolation],
+// unless a decoder fails before on the bytes it reads ahead of the version
+// check. Callers match them with [errors.Is].
 var (
 	// ErrMalformedPacket indicates a packet whose bytes could not be
 	// decoded per the MQTT spec (truncated field, illegal length,
@@ -95,8 +96,8 @@ func (e *FrameTooLargeError) Is(target error) bool { return target == ErrFrameTo
 //
 // Together with this error [DecodePublish] returns the decoded packet,
 // whose packet identifier, QoS and Topic Alias are reliable: a receiver can
-// refuse the one Application Message with a PUBACK or PUBREC reason code of
-// 0x80 or higher (§5.4.9.2) and keep its topic-alias table in step, instead
+// refuse the one Application Message with a failure code in its PUBACK or
+// PUBREC, as §5.4.9.2 describes for disallowed code points, and keep its topic-alias table in step, instead
 // of closing a connection that every other publisher's messages share.
 // Reason names the rule that failed; it carries no bytes of the packet.
 type PublishContentError struct {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -22,9 +22,10 @@ var (
 	// no-op rather than a reconnect trigger.
 	ErrAlreadyConnected = errors.New("mqtt: already connected")
 
-	// ErrConnectionLost is returned to every in-flight Publish/Subscribe
-	// waiter when the underlying connection drops before its
-	// acknowledgement arrives.
+	// ErrConnectionLost is returned (possibly wrapped) by Publish,
+	// Subscribe and Unsubscribe when the connection drops before the
+	// acknowledgement arrives, while waiting for a send permit, or
+	// during the write.
 	ErrConnectionLost = errors.New("mqtt: connection lost")
 
 	// ErrAckTimeout is returned by Publish, Subscribe and Unsubscribe when

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package main
 
@@ -14,10 +14,10 @@ import (
 	"testing"
 )
 
-// r8iCheckSet fails unless the three files in dir belong together: the
+// checkSet fails unless the three files in dir belong together: the
 // leaf verifies against ca.pem for localhost and server.key is the leaf's
 // key; server.key is 0600 (except on Windows).
-func r8iCheckSet(t *testing.T, dir string) {
+func checkSet(t *testing.T, dir string) {
 	t.Helper()
 	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
 	if err != nil {
@@ -50,7 +50,7 @@ func r8iCheckSet(t *testing.T, dir string) {
 	}
 }
 
-func r8iRead(t *testing.T, dir, name string) []byte {
+func readFile(t *testing.T, dir, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
@@ -65,17 +65,17 @@ func TestRunIsIdempotentForAConsistentSet(t *testing.T) {
 	if err := run(dir); err != nil {
 		t.Fatal(err)
 	}
-	r8iCheckSet(t, dir)
-	before := r8iRead(t, dir, "server.pem")
+	checkSet(t, dir)
+	before := readFile(t, dir, "server.pem")
 	if err := run(dir); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(before, r8iRead(t, dir, "server.pem")) {
+	if !bytes.Equal(before, readFile(t, dir, "server.pem")) {
 		t.Fatal("a fresh, consistent set was regenerated")
 	}
 }
 
-// TestRunRegeneratesAnInconsistentSet (MQ-P3-test-13): a set whose CA or
+// TestRunRegeneratesAnInconsistentSet: a set whose CA or
 // key does not belong to the leaf — a replaced ca.pem, a run cut short
 // between two files — is regenerated, not accepted because the leaf has
 // not expired.
@@ -89,13 +89,13 @@ func TestRunRegeneratesAnInconsistentSet(t *testing.T) {
 			if err := run(other); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, name), r8iRead(t, other, name), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, name), readFile(t, other, name), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := run(dir); err != nil {
 				t.Fatal(err)
 			}
-			r8iCheckSet(t, dir)
+			checkSet(t, dir)
 		})
 	}
 }
@@ -114,5 +114,5 @@ func TestRunReplacesAnUnparsableKey(t *testing.T) {
 	if err := run(dir); err != nil {
 		t.Fatal(err)
 	}
-	r8iCheckSet(t, dir)
+	checkSet(t, dir)
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package mqtt is a minimal, dependency-free MQTT 3.1.1 and 5.0 client
 // library: a reconnecting TCP/TLS adapter over the wire codec in
@@ -116,8 +116,9 @@ type Message struct {
 //
 // The [Message.Retain] flag carries the MQTT PUBLISH "retain" bit
 // (§3.3.1.3) so a handler that performs side effects on inbound commands
-// can drop retained replays from the broker. On every (re)connect the
-// broker re-delivers the last retained message on each subscribed filter;
+// can drop retained replays from the broker. Unless a [WithRetainHandling]
+// option says otherwise, the broker sends the retained messages of each
+// filter again when a reconnect replays its SUBSCRIBE;
 // without this flag a handler cannot tell that replay apart from a fresh
 // command, so an old `mosquitto_pub -r` left over from a previous test or
 // automation is re-applied to the real device every time the consumer
@@ -190,8 +191,8 @@ type Subscriber interface {
 	Unsubscribe(ctx context.Context, filter string) error
 }
 
-// Client is the combined role a bridge uses. Most real adapters satisfy
-// both; the split exists to make testing narrow facades easier.
+// Client combines [Publisher] and [Subscriber]. [TCPClient] satisfies both;
+// the split exists to make testing narrow facades easier.
 type Client interface {
 	Publisher
 	Subscriber
@@ -209,12 +210,11 @@ func LegacyHandler(fn func(topic string, payload []byte, retained bool)) Message
 
 // SplitClient joins a [Publisher] and a [Subscriber] into one [Client].
 //
-// It exists because decorating only half the client is the common shape: a
-// bridge wraps its publisher in a [Breaker] so a broker outage fails fast,
-// but subscribes through the undecorated client, since a circuit breaker on
-// the subscribe path would only delay resubscription after a reconnect
-// without preventing anything. That leaves two values where the consumer's
-// own interfaces want one:
+// It exists for decorating only half the client: a [Breaker] wraps the
+// publisher so a broker outage fails fast, while subscriptions go through the
+// undecorated client, since a circuit breaker on the subscribe path would
+// only delay resubscription after a reconnect without preventing anything.
+// That leaves two values where the consumer's own interfaces want one:
 //
 //	client := mqtt.NewTCPClient(cfg)
 //	breaker := mqtt.NewBreaker(client, mqtt.BreakerConfig{})

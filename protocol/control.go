@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -24,8 +24,8 @@ func EncodePingResp(w io.Writer) error {
 
 // DisconnectPacket is a DISCONNECT notification. In MQTT 3.1.1 it carries
 // no variable header (empty body). In MQTT 5.0 it carries a reason code and
-// an optional property block, both of which may be omitted when the reason
-// is 0x00 (Normal disconnection) and there are no properties.
+// an optional property block; [NormalDisconnection] without properties may
+// be sent as an empty body (§3.14.2.1).
 type DisconnectPacket struct {
 	Version    Version
 	ReasonCode ReasonCode
@@ -108,9 +108,10 @@ type AuthPacket struct {
 	Properties *Properties
 }
 
-// DecodeAuth decodes an AUTH body. Like DISCONNECT it has three forms: an
-// empty body (reason 0x00 Success, no properties), a single reason-code
-// byte, or a reason code followed by a property block. Any truncation,
+// DecodeAuth decodes an AUTH body: an empty one (reason 0x00 Success, no
+// properties) or a reason code followed by a property block. A single
+// reason-code byte is accepted as well and read as "no properties", as for
+// DISCONNECT; §3.15.2 names only the empty short form. Any truncation,
 // illegal property or trailing byte yields an error wrapping
 // [ErrMalformedPacket]; decoding never panics.
 func DecodeAuth(body []byte) (*AuthPacket, error) {

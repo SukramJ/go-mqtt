@@ -1,13 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 The go-mqtt Authors.
+
 # GitHub Actions CI for go-mqtt.
 #
 # Jobs: lint (go vet + gofumpt + golangci-lint), test (race detector
-# across the OS triplet consumers build on), cover-check (the per-package
+# on Linux, macOS and Windows), cover-check (the per-package
 # coverage floor, `make cover-check`), vuln (govulncheck, `make vuln`),
 # fuzz-smoke (10s per in-process Fuzz target of every package, `make
-# fuzz-smoke` — a cheap regression net between the periodic longer `make
-# fuzz` runs), e2e (mosquitto + emqx containers exercised by ./e2e).
-# Concurrency cancels stale pull-request runs on the same ref so a
-# fast-pushing developer isn't billed for outdated commits; a run on main
+# fuzz-smoke` — a cheap regression net beside the longer `make fuzz`),
+# e2e (mosquitto + emqx containers exercised by ./e2e).
+# Concurrency cancels stale pull-request runs on the same ref so
+# outdated commits are not built; a run on main
 # is never cancelled, so a second merge cannot leave the first one without
 # a result. Every job has a timeout well under the 6 h default. The Go
 # version comes from go.mod (one place to bump).
@@ -83,9 +86,9 @@ jobs:
           cache: true
       - name: go test
         env:
-          # Race detector requires CGo; enable just for this step.
+          # go test -race needs cgo on Linux and Windows.
           CGO_ENABLED: "1"
-        # The same timeout as `make test` (MQ-P3-sup-52): a suite that
+        # The same timeout as `make test`: a suite that
         # passes here must pass the local gate too.
         run: go test -race -count=1 -timeout=120s ./...
 

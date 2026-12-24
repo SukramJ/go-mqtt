@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -118,7 +118,7 @@ func newFuzzSession(t *testing.T, v protocol.Version, stream []byte) (*TCPClient
 		{filter: "s/#", handler: check, token: 2, subID: 7},
 	}
 
-	l := r8iLink(t, c, bytes.NewReader(stream), nil)
+	l := newPipeLink(t, c, bytes.NewReader(stream), nil)
 	l.quotaGen = c.quota.generation()
 	l.idGen = c.ids.generation()
 	c.link.Store(l)

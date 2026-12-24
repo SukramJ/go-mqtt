@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -230,17 +230,18 @@ func TestQoS1DuplicatePubackHarmless(t *testing.T) {
 }
 
 // TestQoS2InboundDuplicateDeliveredOnce injects the same QoS 2 PUBLISH
-// identifier twice (the second flagged DUP, mirroring a broker retransmit)
-// and proves the handler runs exactly once — the Method A receiver dedup.
+// identifier twice (the second flagged DUP, as a repeated one is) and proves
+// the handler runs exactly once: the receiver recognises the identifier until
+// its PUBREL.
 //
-// Both copies are written as a single concatenated raw frame rather than
-// two separate InjectRawFrame calls with a wait in between: mockBroker's
-// serve loop treats any inbound PUBREC as the ack for its own outbound
-// QoS 2 flow and immediately fires back an (unsolicited, from this test's
-// point of view) PUBREL — which would delete the client's dedup record
-// between the two deliveries and defeat the very thing under test. Landing
-// both PUBLISHes in the client's read buffer before that round trip can
-// happen keeps the test deterministic.
+// Both copies are written as a single concatenated raw frame rather than two
+// separate InjectRawFrame calls with a wait in between: mockBroker's serve
+// loop treats any inbound PUBREC as the ack for its own outbound QoS 2 flow
+// and immediately fires back an (unsolicited, from this test's point of view)
+// PUBREL — which would delete the client's dedup record between the two
+// deliveries and defeat the very thing under test. Landing both PUBLISHes in
+// the client's read buffer before that round trip can happen keeps the test
+// deterministic.
 func TestQoS2InboundDuplicateDeliveredOnce(t *testing.T) {
 	t.Parallel()
 
@@ -279,8 +280,8 @@ func TestQoS2InboundDuplicateDeliveredOnce(t *testing.T) {
 	if !lcPoll(time.Second, func() bool { return delivered.Load() >= 1 }) {
 		t.Fatal("handler never fired for the original PUBLISH")
 	}
-	// The read loop handles frames in order: the PUBACK of a QoS 1 round
-	// trip arrives after it handled the duplicate (MQ-P3-test-09).
+	// The read loop handles frames in order: the PUBACK of a QoS 1 round trip
+	// arrives after it handled the duplicate.
 	assertStillConnected(t, c)
 	if got := delivered.Load(); got != 1 {
 		t.Fatalf("handler fired %d times, want exactly 1 for a duplicate delivery", got)

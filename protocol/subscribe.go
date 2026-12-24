@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -23,8 +23,8 @@ type SubscribeOptions struct {
 }
 
 // subscribeOptionsByte encodes o into the wire options byte for version v.
-// QoS above 2, or a Retain Handling above 2 (its value 3 is reserved),
-// yields [ErrProtocolViolation]. For [V311] only the QoS bits are set; the
+// QoS above 2, or a Retain Handling above 2 (3 is a Protocol Error,
+// §3.8.3.1), yields [ErrProtocolViolation]. For [V311] only the QoS bits are set; the
 // No Local, Retain As Published and Retain Handling fields are ignored so
 // the reserved bits stay zero.
 func subscribeOptionsByte(v Version, o SubscribeOptions) (byte, error) {
@@ -275,7 +275,7 @@ func (p *UnsubscribePacket) Encode(w io.Writer) error {
 
 // UnsubackPacket is a decoded server UNSUBACK. In MQTT 5.0 it carries one
 // reason code per unsubscribed filter; MQTT 3.1.1 UNSUBACK has no payload
-// (an empty body, ReasonCodes nil).
+// (its body is the packet identifier alone, ReasonCodes nil).
 type UnsubackPacket struct {
 	PacketID    uint16
 	ReasonCodes []ReasonCode

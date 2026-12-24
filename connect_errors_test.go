@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
-// Coverage for TCPClient.Connect's error paths that no other test
-// exercises: a broker URL that fails url.Parse, a CONNECT the codec
-// itself refuses to encode (password without username on MQTT 3.1.1), a
-// peer that closes before sending CONNACK, a peer that replies with a
-// packet type other than CONNACK, and a peer that replies with a
-// malformed CONNACK body. Also NewTCPClient's zero-value defaulting,
-// LastConnectedAt/ConnectResult before any connect, the Will wire
-// round-trip (buildWill), and the ReceiveMaximum CONNECT property.
+// Coverage for TCPClient.Connect's error paths: a broker URL that fails
+// url.Parse, a CONNECT the codec itself refuses to encode (password without
+// username on MQTT 3.1.1), a peer that closes before sending CONNACK, a peer
+// that replies with a packet type other than CONNACK, and a peer that replies
+// with a malformed CONNACK body. Also NewTCPClient's zero-value defaulting,
+// LastConnectedAt/ConnectResult before any connect, the Will wire round-trip
+// (buildWill), and the ReceiveMaximum CONNECT property.
 //
 // The malformed/out-of-order-CONNACK cases need a peer that does NOT
 // speak the scripted mockBroker protocol (which always replies with a
@@ -99,9 +98,10 @@ func TestConnectBadBrokerURLFails(t *testing.T) {
 	}
 }
 
-// TestConnectPasswordWithoutUsernameV311Fails proves the codec's own
-// CONNECT encode validation (password without username is illegal on MQTT
-// 3.1.1) surfaces through Connect as an error, and never dials out.
+// TestConnectPasswordWithoutUsernameV311Fails proves the codec's own CONNECT
+// encode validation (password without username is illegal on MQTT 3.1.1)
+// surfaces through Connect as an error; the socket is dialed, but no CONNECT
+// is sent.
 func TestConnectPasswordWithoutUsernameV311Fails(t *testing.T) {
 	t.Parallel()
 

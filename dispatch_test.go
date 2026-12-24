@@ -1,23 +1,21 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
 // Dispatch-path tests: overlapping subscription filters all firing in
-// registration order, the retained flag passing through untouched,
-// inbound MQTT 5.0 topic aliasing (registration, alias-only resolution,
-// and the over-maximum protocol violation), and the client's reaction to
-// a broker DISCONNECT or an inbound AUTH. Shared helpers
-// (newIntegrationConfig, mustConnect) live in adapter_integration_test.go;
-// polling uses lcPoll (lifecycle_unit_test.go).
+// registration order, the retained flag passing through untouched, inbound
+// MQTT 5.0 topic aliasing (registration, alias-only resolution, and the
+// over-maximum protocol violation), and the client's reaction to a broker
+// DISCONNECT or an inbound AUTH. Shared helpers (newIntegrationConfig,
+// mustConnect) live in adapter_integration_test.go; polling uses lcPoll
+// (lifecycle_unit_test.go).
 //
-// A note on scope: the mockBroker double discards the content of a
-// client-sent DISCONNECT (its serve loop just returns on that packet type)
-// without recording the reason code, so the topic-alias-violation and
-// inbound-AUTH tests below assert the fully observable consequence — the
-// connection is torn down and ConnectionLost fires — rather than the exact
-// 0x94/0x82 reason byte on the wire. See openIssues in the reporting agent
-// for the suggested mockBroker hook that would close this gap.
+// The topic-alias-violation and inbound-AUTH tests below assert that the
+// connection is torn down and ConnectionLost fires, not the reason byte of
+// the DISCONNECT that precedes it;
+// TestRefusedPublishWithAnInvalidAliasStillCloses asserts the 0x94 for an
+// alias above the maximum.
 
 import (
 	"context"
@@ -164,12 +162,9 @@ func TestDispatchInboundTopicAliasRegistersAndResolves(t *testing.T) {
 	}
 }
 
-// TestDispatchTopicAliasExceedsMaximumDropsConnection proves an inbound
-// topic alias above the client's advertised TopicAliasMaximum is a
-// protocol violation that tears the connection down (the client is
-// documented to respond with DISCONNECT reason 0x94 Topic Alias Invalid
-// before doing so; see the package note on why that exact byte is not
-// independently asserted here).
+// TestDispatchTopicAliasExceedsMaximumDropsConnection proves an inbound topic
+// alias above the client's advertised TopicAliasMaximum is a protocol
+// violation that tears the connection down.
 func TestDispatchTopicAliasExceedsMaximumDropsConnection(t *testing.T) {
 	t.Parallel()
 
@@ -216,12 +211,9 @@ func TestServerDisconnectTriggersConnectionLost(t *testing.T) {
 	}
 }
 
-// TestInboundAuthTriggersProtocolErrorAndDrop proves this client, which
-// does not participate in enhanced authentication, reacts to a
-// server-initiated AUTH as a protocol error and drops the connection (the
-// client is documented to respond with DISCONNECT reason 0x82 Protocol
-// Error before doing so; see the package note on why that exact byte is
-// not independently asserted here).
+// TestInboundAuthTriggersProtocolErrorAndDrop proves this client, which does
+// not participate in enhanced authentication, treats a server-initiated AUTH
+// as a protocol error and drops the connection.
 func TestInboundAuthTriggersProtocolErrorAndDrop(t *testing.T) {
 	t.Parallel()
 
@@ -279,8 +271,8 @@ func TestSubscriptionIDsAttributeTheBrokersFanOut(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	// Two filters that overlap on ccu/1/PRESS_SHORT/set — the granularity a
-	// consumer reaches for when it wants one subscription per command shape.
+	// Two filters that overlap on ccu/1/PRESS_SHORT/set, one subscription per
+	// command shape.
 	if _, err := c.Subscribe(ctx, "ccu/+/+/set", QoS0, record("shape"), WithSubscriptionID(7)); err != nil {
 		t.Fatalf("Subscribe(shape): %v", err)
 	}
@@ -317,10 +309,10 @@ func TestSubscriptionIDsAttributeTheBrokersFanOut(t *testing.T) {
 // stamped message naming a subscription this process never registered is
 // dropped rather than falling back to matching its topic.
 //
-// The case is a session resumed from a previous run: the broker still holds
-// a subscription with an identifier, and the client that registered it is
-// gone. Falling back to a topic match would hand the message to whichever
-// handler happens to match, i.e. to code that never asked for it.
+// The case is a subscription the broker still holds and the client no longer
+// has registered, after a failed Unsubscribe, say. Falling back to a topic
+// match would hand the message to whichever handler happens to match, i.e. to
+// code that never asked for it.
 func TestUnknownSubscriptionIDIsNotBroadenedIntoATopicMatch(t *testing.T) {
 	t.Parallel()
 
@@ -419,21 +411,17 @@ func TestSubscriptionIDRangeIsRefused(t *testing.T) {
 	}
 }
 
-// TestUnstampedPublishSkipsStampedSubscriptions closes a hole an
-// adversarial review measured in the identifier routing.
+// TestUnstampedPublishSkipsStampedSubscriptions: a PUBLISH without a
+// Subscription Identifier reaches no subscription that has one.
 //
-// §3.3.4 requires a server to include the identifier of *every*
-// subscription it forwarded a PUBLISH for. So a message arriving with no
-// identifier was forwarded for no stamped subscription — and matching it
-// by topic against one delivers a copy the broker never sent for it.
-// That is the doubling identifiers exist to remove, reintroduced through
-// the fallback: with one stamped overlapping route and one unstamped
-// broad subscription on the same client, a single published message was
-// measured running a stamped handler twice.
+// Each copy a server sends names the identifiers of the subscriptions it is
+// sent for ([MQTT-3.3.4-4], [MQTT-3.3.4-5]), so a copy without one was sent
+// for no stamped subscription. Matching it by topic against one anyway would
+// run the stamped handler twice for a single published message as soon as an
+// unstamped, broader subscription overlaps it on the same client.
 //
-// Failing closed is the deliberate choice. A doubled command is worse
-// than a dropped one, because the doubling is invisible while the drop
-// is a warning line.
+// The client fails closed: a dropped command leaves a warning line, a doubled
+// one leaves no trace.
 func TestUnstampedPublishSkipsStampedSubscriptions(t *testing.T) {
 	t.Parallel()
 
@@ -457,15 +445,14 @@ func TestUnstampedPublishSkipsStampedSubscriptions(t *testing.T) {
 	if _, err := c.Subscribe(ctx, "ccu/+/+/set", QoS0, record("stamped"), WithSubscriptionID(5)); err != nil {
 		t.Fatalf("Subscribe(stamped): %v", err)
 	}
-	// A second subscription on the same client with no identifier — the
-	// shape a consumer produces by adding a broad diagnostic subscribe
-	// beside an attributing command router.
+	// A second subscription on the same client with no identifier: a
+	// broad subscribe beside an attributing one.
 	if _, err := c.Subscribe(ctx, "ccu/#", QoS0, record("broad")); err != nil {
 		t.Fatalf("Subscribe(broad): %v", err)
 	}
 
 	// The broker's copy for the unstamped subscription carries no
-	// identifier, exactly as §3.3.4 prescribes.
+	// identifier (§3.3.4).
 	if err := b.InjectPublish("ccu/1/PRESS_SHORT/set", []byte("PRESS"), 0, false, nil); err != nil {
 		t.Fatalf("InjectPublish(unstamped): %v", err)
 	}

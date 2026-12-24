@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -133,9 +133,8 @@ func TestSessionReplayResumedSessionResendsPublishAndPubrel(t *testing.T) {
 		t.Fatal("session state never settled to 2 StoredPublish + 1 StoredPubrel")
 	}
 	// The client stores the PUBREL before the mock has read it; wait until
-	// the mock consumed its one PUBCOMP drop on this connection, or the
-	// armed drop would swallow the replayed PUBREL's PUBCOMP after the
-	// reconnect (MQ-P2-test-170: a flake of the test, not of the client).
+	// the mock consumed its one PUBCOMP drop on this connection, or the armed
+	// drop would swallow the replayed PUBREL's PUBCOMP after the reconnect.
 	if !lcPoll(2*time.Second, func() bool { return b.dropNextPubcomp.Load() == 0 }) {
 		t.Fatal("the mock never read q2b's PUBREL")
 	}
@@ -215,8 +214,8 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 		errCh <- c.Publish(ctx, "clean/q1", []byte("x"), QoS1, false)
 	}()
 	// Wait for the broker to receive the PUBLISH, not for the store entry:
-	// the entry exists before the ack waiter does, and a reset in between
-	// fails the write instead of the waiter (MQ-P0-test-04).
+	// the entry exists before the frame is written, and a reset in between
+	// fails the write instead of the waiter.
 	if !lcPoll(2*time.Second, func() bool { return len(b.Published()) == 1 }) {
 		t.Fatal("publish never reached the in-flight state")
 	}
@@ -244,8 +243,7 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 	b.SetSessionPresent(false)
 	// The publish waiter is failed the moment the reset is seen, but the read
 	// loop clears the link a beat later. Reconnecting before that lands hits
-	// ErrAlreadyConnected — the same wait every other reset-then-reconnect test
-	// in this suite performs.
+	// ErrAlreadyConnected.
 	if !lcPoll(2*time.Second, func() bool { return !c.IsConnected() }) {
 		t.Fatal("client never cleared the link after the reset")
 	}
@@ -256,10 +254,10 @@ func TestSessionReplayCleanStartDiscardsStore(t *testing.T) {
 	if len(msgs) != 0 {
 		t.Fatalf("CleanStart=true must discard stored session state, got %d entries", len(msgs))
 	}
-	// A replay would go out before Connect returns; a marker written after
-	// it proves the mock has recorded everything before (MQ-P3-test-09).
-	r8iMarker(t, b, c)
-	if got := len(b.Published()) - r8iCountTopic(b, r8iMarkerTopic); got != beforeReconnect {
+	// A replay would go out before Connect returns; a marker written after it
+	// proves the mock has recorded everything before.
+	publishMarker(t, b, c)
+	if got := len(b.Published()) - countPublished(b, markerTopic); got != beforeReconnect {
 		t.Fatalf("Published() grew by %d after a CleanStart reconnect, want no replay", got-beforeReconnect)
 	}
 }
@@ -343,12 +341,11 @@ func TestFlowControlCapsInFlightAndDrains(t *testing.T) {
 	testFlowControlCapsInFlightAndDrains(t, 0)
 }
 
-// TestFlowControlDrainsWithSlowSave is the standing guard of
-// MQ-P0-test-02: a Publish stores its entry before it registers its ack
-// waiter, so a test that acks from the client's store can ack an exchange
-// that has no waiter yet. A slow Save widens that window to 50 ms; the
-// drain acks only what the broker received, which comes after the waiter
-// exists, so every publish still completes.
+// TestFlowControlDrainsWithSlowSave: a Publish stores its entry before it
+// writes the PUBLISH, so a test that acks from the client's store can ack an
+// exchange the broker has not seen. A slow Save widens that window to 50 ms;
+// the drain acks only what the broker received, so every publish still
+// completes.
 func TestFlowControlDrainsWithSlowSave(t *testing.T) {
 	t.Parallel()
 	testFlowControlCapsInFlightAndDrains(t, 50*time.Millisecond)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors. Portions derived from paho.golang, Copyright 2024 Contributors to the Eclipse Foundation, BSD-3-Clause.
 
 package protocol
 
@@ -130,15 +130,14 @@ const userPropTargets = tgConnect | tgConnack | tgPublish | willBit |
 // codec does not model that dimension:
 //
 //   - Subscription Identifier (0x0B) on PUBLISH is server-to-client only
-//     [MQTT-3.3.4-6]; a client encoding one onto an outbound PUBLISH is a
-//     Protocol Error this table does not catch (the golden test
-//     TestEncodePublishV5PropsGolden deliberately exercises exactly that
-//     encode, pinning today's permissive behavior).
+//     [MQTT-3.3.4-6]; this table does not stop a client from encoding one
+//     (the golden test TestEncodePublishV5PropsGolden pins that).
 //   - Assigned Client Identifier (0x12), Server Keep Alive (0x13),
 //     Response Information (0x1A), Maximum QoS (0x24), Retain Available
-//     (0x25) and the *Available flags (0x28/0x29/0x2A) are CONNACK-only,
-//     hence implicitly server-to-client — but only because this client
-//     never decodes a CONNECT, not because the table says so.
+//     (0x25) and the *Available flags (0x28/0x29/0x2A) are on CONNACK
+//     alone, which only a server sends: here the packet gives the direction.
+//   - On DISCONNECT, Session Expiry Interval (0x11) is the client's
+//     [MQTT-3.14.2-2] and Server Reference (0x1C) the server's (§3.14.2.2.5).
 //
 // Adding a direction dimension was considered and deliberately deferred:
 // it would widen every propTarget to a (packet, direction) pair for a rule
@@ -187,9 +186,11 @@ func checkEncodeAllowed(id byte, target propTarget) error {
 }
 
 // propertyValueViolation is the single source of truth for the property
-// VALUE ranges MQTT 5.0 declares a Protocol Error, mirroring what
-// [propertySpec] is for property placement. It returns a description of
-// why v is illegal for property id, or "" when v is in range. Both
+// VALUE ranges MQTT 5.0 allows, as [propertySpec] is for property
+// placement. An encoder refuses a value outside with [ErrProtocolViolation],
+// a decoder with [ErrMalformedPacket] (a Payload Format Indicator on an
+// MQTT 5.0 PUBLISH as a [PublishContentError]). It returns a description
+// of why v is illegal for property id, or "" when v is in range. Both
 // directions consult it, so this codec never emits a value it would refuse
 // to accept:
 //
@@ -441,9 +442,10 @@ func (p *Properties) encode(buf *bytes.Buffer, target propTarget) error {
 // duplicate of any non-repeatable property (every property except User
 // Property 0x26, plus Subscription Identifier 0x0B on a PUBLISH — see
 // [repeatableProperty]), a value outside the range the spec allows (see
-// [propertyValueViolation]), and any truncated value — always with an
-// error wrapping [ErrMalformedPacket], never a panic. A zero-length block
-// yields a nil *Properties.
+// [propertyValueViolation]), and any truncated value, with an error
+// wrapping [ErrMalformedPacket], never a panic; on an MQTT 5.0 PUBLISH a
+// broken content rule is recorded instead (see [PublishContentError]). A
+// zero-length block yields a nil *Properties.
 func decodeProperties(c *cursor, target propTarget) (*Properties, error) {
 	length, err := c.readVarint()
 	if err != nil {
@@ -515,8 +517,7 @@ func repeatableProperty(id byte, target propTarget) bool {
 // value through the bounds-checked cursor and validate it against the
 // shared [propertyValueViolation] table, so a spec-illegal value (Receive
 // Maximum 0, Topic Alias 0, a boolean property outside {0,1}, ...) is
-// rejected as a Malformed Packet at exactly the same point in the codec
-// that refuses to encode it.
+// rejected as a Malformed Packet by the table that refuses to encode it.
 func readPropByte(c *cursor, id byte) (byte, error) {
 	v, err := c.readByte()
 	if err != nil {
@@ -561,8 +562,9 @@ func readPropUint32(c *cursor, id byte) (uint32, error) {
 // p. id has already been validated as known and legal by
 // [decodeProperties]. Every read goes through the bounds-checked cursor,
 // so a truncated value surfaces as [ErrMalformedPacket] rather than a
-// panic; numeric values additionally go through the readProp* helpers,
-// which enforce the spec's value ranges.
+// panic; numeric values other than the Payload Format Indicator and the
+// Subscription Identifier go through the readProp* helpers, which enforce
+// the spec's value ranges.
 func (p *Properties) decodeOne(c *cursor, id byte) error {
 	switch id {
 	case 0x01:

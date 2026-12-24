@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -16,19 +16,18 @@ import (
 // [TCPConfig.TLSConfig] for a tls:// broker connection.
 //
 // serverName is mandatory: tls.Client(conn, cfg) does NOT infer
-// ServerName from the dialed address, so a config built without it
-// fails certificate-hostname verification for every broker — a gap
+// ServerName from the dialed address, so a verifying config built
+// without it fails the handshake with every broker — a gap
 // that is easy to "fix" by reaching for InsecureSkipVerify instead of
-// setting ServerName. Making it a required parameter (it is copied
-// verbatim into the returned config) is what keeps that trap out of
-// reach: there is no way to build a config here that forgets it.
+// setting ServerName. As a parameter it cannot be left out by oversight;
+// it is copied as passed, an empty string too.
 // Callers assembling a *tls.Config by hand are covered too — the dial
 // fills an empty ServerName in from the broker URL's hostname before
 // handshaking — but that fallback is a safety
 // net, not the documented path.
 //
 // insecureSkipVerify must only be true when the operator has
-// explicitly opted in (the bridges' MQTT_TLS_INSECURE) for a broker with
+// explicitly opted in for a broker with
 // a self-signed certificate the operator controls. It must never
 // default to true — doing so would silently accept any certificate,
 // including one presented by a man-in-the-middle.
@@ -36,7 +35,7 @@ func NewClientTLSConfig(serverName string, insecureSkipVerify bool) *tls.Config 
 	return &tls.Config{
 		ServerName: serverName,
 		MinVersion: tls.VersionTLS12,
-		//nolint:gosec // explicit, documented opt-in (MQTT_TLS_INSECURE in the bridges); never the default
+		//nolint:gosec // explicit, documented opt-in; never the default
 		InsecureSkipVerify: insecureSkipVerify,
 	}
 }

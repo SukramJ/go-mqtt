@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -240,8 +240,8 @@ func TestDecodeTruncationExhaustive(t *testing.T) {
 		if err := mergedProps(tgAuth).encode(&body, tgAuth); err != nil {
 			t.Fatalf("encode props: %v", err)
 		}
-		// Same two short forms as DISCONNECT: empty (Success, implicit)
-		// and reason-only (no properties).
+		// The empty body (Success, implicit) is the short form of §3.15.2;
+		// the reason-only body is accepted as for DISCONNECT.
 		assertTruncation(t, "full", body.Bytes(), func(i int) bool { return i == 0 || i == 1 }, func(b []byte) error {
 			_, err := DecodeAuth(b)
 			return err

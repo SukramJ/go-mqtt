@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -43,9 +43,9 @@ func (p *PublishPacket) Encode(w io.Writer) error {
 	if p.QoS > 0 && p.PacketID == 0 {
 		return fmt.Errorf("%w: PUBLISH QoS %d with zero packet identifier", ErrProtocolViolation, p.QoS)
 	}
-	// [MQTT-3.3.1-2]: DUP is meaningless at QoS 0 (nothing is redelivered)
-	// and MUST be 0 there — refuse to put header 0x38 on the wire, which
-	// this package's own decoder (and any conformant peer) rejects.
+	// [MQTT-3.3.1-2]: DUP has no meaning at QoS 0, where nothing is
+	// redelivered. Header 0x38 stays off the wire: this package's own
+	// decoder (and any conformant peer) rejects it.
 	if p.QoS == 0 && p.Dup {
 		return fmt.Errorf("%w: PUBLISH with DUP set at QoS 0", ErrProtocolViolation)
 	}
@@ -114,16 +114,17 @@ func (p *PublishPacket) Encode(w io.Writer) error {
 // yields the decoded packet together with a [*PublishContentError], so the
 // receiver can refuse the one message and keep the connection. A
 // structural failure anywhere in the packet still yields a nil packet and
-// a plain error. On [V311] every failure is a plain error, because
-// [MQTT-1.5.3-1] makes the close mandatory there.
+// a plain error. On [V311] every failure is a plain error, because 3.1.1
+// answers a protocol violation by closing the connection ([MQTT-4.8.0-1];
+// for strings [MQTT-1.5.3-1] and [MQTT-1.5.3-2]).
 func DecodePublish(v Version, header byte, body []byte) (*PublishPacket, error) {
 	flags := header & 0x0F
 	qos := (flags >> 1) & 0x03
 	if qos == 3 {
 		return nil, wrapMalformed("PUBLISH with QoS 3")
 	}
-	// [MQTT-3.3.1-2]: DUP MUST be 0 for a QoS 0 PUBLISH. Frame.ValidateFlags
-	// catches this on the read hot path; repeated here for callers that
+	// [MQTT-3.3.1-2]: no DUP at QoS 0. Frame.ValidateFlags catches this on
+	// the read hot path; repeated here for callers that
 	// decode a body without going through it.
 	if qos == 0 && flags&0x08 != 0 {
 		return nil, wrapMalformed("PUBLISH with DUP set at QoS 0")
@@ -231,8 +232,8 @@ func ackTarget(t PacketType) (propTarget, bool) {
 
 // EncodeAck writes the acknowledgement packet to w, as [AckPacket.Encode].
 //
-// Deprecated: use [AckPacket.Encode], the name every other packet type's
-// encoder has.
+// Deprecated: use [AckPacket.Encode], the name the other packet types'
+// encoders have.
 func (p *AckPacket) EncodeAck(w io.Writer) error {
 	return p.Encode(w)
 }
@@ -240,10 +241,11 @@ func (p *AckPacket) EncodeAck(w io.Writer) error {
 // Encode writes the acknowledgement packet to w. Type must be one of
 // PUBACK/PUBREC/PUBREL/PUBCOMP; any other yields [ErrProtocolViolation], as
 // do an unsupported [Version] and a zero packet identifier
-// ([MQTT-2.2.1-5] / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the
-// identifier of the PUBLISH it answers, which is never 0). For [V311]
-// the body is exactly the packet identifier. For [V50] the reason code and property block are omitted when the reason
-// code is 0x00 (Success) and there are no properties (the spec short form);
+// ([MQTT-2.2.1-5] / 3.1.1 [MQTT-2.3.1-6], for PUBCOMP §3.7.2: an
+// acknowledgement carries the identifier of the PUBLISH it answers, which
+// is never 0). For [V311] the body is exactly the packet identifier. For
+// [V50] a [Success] without properties takes the short form, the
+// identifier alone (§3.4.2.1);
 // a non-zero reason with no properties writes a three-byte body; properties
 // force the full form. PUBREL is written with fixed-header flags 0x02.
 func (p *AckPacket) Encode(w io.Writer) error {
@@ -254,8 +256,7 @@ func (p *AckPacket) Encode(w io.Writer) error {
 	if !ok {
 		return fmt.Errorf("%w: %s is not an acknowledgement packet", ErrProtocolViolation, p.Type)
 	}
-	// [MQTT-2.2.1-5] / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the
-	// identifier of the PUBLISH it answers, which is never 0.
+	// The identifier is that of the PUBLISH being answered, never 0.
 	if p.PacketID == 0 {
 		return fmt.Errorf("%w: %s with zero packet identifier", ErrProtocolViolation, p.Type)
 	}
@@ -287,9 +288,8 @@ func (p *AckPacket) Encode(w io.Writer) error {
 // [V311] two-byte form (packet identifier only) and all three [V50] forms:
 // two bytes (reason 0x00, no properties), three bytes (reason code, no
 // properties), and the full form with a property block. Any truncation,
-// trailing byte, illegal property, zero packet identifier ([MQTT-2.2.1-5]
-// / 3.1.1 [MQTT-2.3.1-6]: an acknowledgement carries the identifier of the
-// PUBLISH it answers, which is never 0) or non-acknowledgement type yields an error wrapping
+// trailing byte, illegal property, zero packet identifier (as for
+// [AckPacket.Encode]) or non-acknowledgement type yields an error wrapping
 // [ErrMalformedPacket]; decoding never panics.
 func DecodeAck(v Version, t PacketType, body []byte) (*AckPacket, error) {
 	target, ok := ackTarget(t)

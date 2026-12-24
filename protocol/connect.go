@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package protocol
 
@@ -94,7 +94,7 @@ func (p *ConnectPacket) Encode(w io.Writer) error {
 	body.Write(ka[:])
 
 	if p.Version == V311 && p.ClientID == "" && !p.CleanStart {
-		// [MQTT-3.1.3-7]: a zero-byte ClientId requires Clean Session 1.
+		// [MQTT-3.1.3-7]: an empty ClientID goes with Clean Session 1 only.
 		return fmt.Errorf("%w: empty ClientID with Clean Session 0", ErrProtocolViolation)
 	}
 	if p.Version == V50 {
@@ -160,8 +160,7 @@ type ConnackPacket struct {
 // [UnspecifiedError]). For [V50] the reason code is followed by a CONNACK
 // property block. Session Present may only be set alongside a success
 // reason code (5.0 [MQTT-3.2.2-6], §3.2.2.1.1 / 3.1.1 [MQTT-3.2.2-4],
-// §3.2.2.2: a server refusing the connection MUST set Session Present to
-// 0), so the combination is rejected on both versions. Any truncation, reserved-flag violation,
+// §3.2.2.2: a refusal never announces a session), so the combination is rejected on both versions. Any truncation, reserved-flag violation,
 // out-of-range property value or trailing byte yields an error wrapping
 // [ErrMalformedPacket]; decoding never panics.
 func DecodeConnack(v Version, body []byte) (*ConnackPacket, error) {

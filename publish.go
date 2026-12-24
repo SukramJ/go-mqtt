@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
@@ -95,10 +95,8 @@ func (c *TCPClient) publishArgs(topic string, qos QoS, opts []PublishOption) (pu
 		o(&po)
 	}
 	// The Response Topic is a topic name a responder publishes its reply to,
-	// so [MQTT-3.3.2-14] forbids wildcard characters in it. A wildcarded
-	// Response Topic is a §3.3.2.3.5 Protocol Error a conformant broker answers
-	// with a DISCONNECT that tears down the whole connection (and every
-	// in-flight QoS exchange with it); reject it locally like the Maximum QoS /
+	// so [MQTT-3.3.2-14] forbids wildcard characters in it. A broker may end
+	// the connection over one; reject it locally like the Maximum QoS /
 	// Retain Available limits in Publish. It is only carried on an MQTT 5.0
 	// link.
 	if c.version == protocol.V50 && po.responseTopic != "" {
@@ -116,7 +114,7 @@ func (c *TCPClient) publishArgs(topic string, qos QoS, opts []PublishOption) (pu
 // topic, QoS or option; it does not check the broker's limits (Maximum
 // QoS, Retain Available), which need a connection. Publish fails with an
 // error matching [ErrPacketTooLarge]
-// (a *[PacketTooLargeError]) exactly when the broker advertised a Maximum
+// (a *[PacketTooLargeError]) when the broker advertised a Maximum
 // Packet Size ([ConnectResult].MaximumPacketSize, non-zero) below the
 // returned size. The retain flag does not change the size. It needs no
 // connection.
@@ -169,14 +167,14 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 	// the quota (see [quota.acquireWithin]).
 	quotaGen, stall, err := c.quota.acquireWithin(ctx, c.cfg.AckTimeout)
 	if err != nil {
-		// A permit comes back only through the read loop. The broker is
-		// judged to withhold acknowledgements only when the read loop has
-		// completed a frame since the quota's last progress (the broker is
-		// sending) and now waits for the next one with nothing unread;
-		// otherwise acknowledgements may sit unread behind the client's own
-		// busy read loop (a handler, an ack write queued behind a large
-		// outbound write, a large frame still arriving), and closing would
-		// blame the broker for it (decision 50).
+		// The permit of a message in flight comes back only through the read
+		// loop. The broker is judged to withhold acknowledgements only when
+		// the read loop has completed a frame since the quota's last progress
+		// (the broker is sending) and now waits for the next one with nothing
+		// unread; otherwise acknowledgements may sit unread behind the
+		// client's own busy read loop (a handler, an ack write queued behind
+		// a large outbound write, a large frame still arriving), and closing
+		// would blame the broker for it.
 		stalled := stall.stalled && l.idleSince(stall.since)
 		if stalled {
 			c.logger.Warn("mqtt.tcp.send_quota_stalled",
@@ -197,7 +195,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 	// Every failure-path release below is generation-checked (releaseAt/
 	// ReleaseAt): if this goroutine stalls across a connection drop and the
 	// reconnect's applySession has already re-accounted the session
-	// (quota.reset / ids.Reset), the stale release must be a no-op — an
+	// (quota.seed / ids.Reset), the stale release must be a no-op — an
 	// unconditional one would over-credit the send quota past Receive
 	// Maximum, or free a packet identifier the new session has handed to
 	// another exchange.
@@ -232,7 +230,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		// unit: either this failed send owns all three and tears them all
 		// down, or a reconnect has already adopted the unit and this
 		// goroutine must touch none of it. The quota generation is what
-		// distinguishes the two — applySession bumps it (quota.reset) as the
+		// distinguishes the two — applySession bumps it (quota.seed) as the
 		// last step of re-accounting the session — so it is read once and
 		// gates the whole block, rather than each release deciding for
 		// itself. In particular the identifier must NOT be freed while the
@@ -242,7 +240,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 		// The stamps are the ones this send acquired under, not the link's
 		// (l.quotaGen / l.idGen). They normally agree; where they can differ
 		// — quota.acquire parked on an exhausted quota and was woken by the
-		// reconnect's quota.reset, so the permit belongs to the NEW session
+		// reconnect's quota.seed, so the permit belongs to the NEW session
 		// while l is the old link — the acquire-time generation is the
 		// correct one: booking against l's would skip the release and leak
 		// that permit for the new session's lifetime.
@@ -261,7 +259,7 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 			// Residual race, deliberately accepted: applySession can land
 			// between this generation read and the Delete below, having
 			// already counted the entry as in-flight (inflightPermits runs
-			// before quota.reset). The new session then starts one permit
+			// before quota.seed). The new session then starts one permit
 			// short, and — on a resumed session — replaySession may find the
 			// entry gone. Closing that window needs the decision and the
 			// delete to be one atomic step, which the exported SessionStore
@@ -273,13 +271,13 @@ func (c *TCPClient) publishAcked(ctx context.Context, l *link, pkt *protocol.Pub
 			//
 			// The cleanup runs under l.settleMu and re-checks the entry
 			// there, so a read loop acting on an acknowledgement for this
-			// identifier (handlePubrec's rewrite) cannot interleave with it
-			// (MQ-P4-sess-204). It runs on a stopping link too: the
+			// identifier (handlePubrec's rewrite) cannot interleave with it.
+			// It runs on a stopping link too: the
 			// generation check above, not the link, says whose permit it is
 			// (a Publish that acquired after a reconnect's reseed holds the
 			// new session's permit). The guard is that of the link whose
 			// session owns quotaGen: after a reconnect it is the new link's
-			// read loop that acts on this identifier (MQ-P4-sess-302).
+			// read loop that acts on this identifier.
 			g := l
 			if cur := c.link.Load(); cur != nil && cur.quotaGen == quotaGen {
 				g = cur
@@ -382,9 +380,9 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	}
 	if c.version != protocol.V50 && (so.noLocal || so.retainAsPublished || so.retainHandling != SendRetained) &&
 		c.v5OptionsWarned.CompareAndSwap(false, true) {
-		// MQ-P3-api-17: the dialect cannot carry these options (3.1.1
-		// §3.8.3.1), so they have no effect. Said once per client; refusing
-		// them would be a break (decision 46).
+		// The dialect cannot carry these options (3.1.1 §3.8.3), so they
+		// have no effect. Said once per client; refusing them would break
+		// callers that already pass them.
 		c.logger.Warn("mqtt.tcp.subscribe_options_ignored",
 			slog.String("hint", "No Local, Retain As Published and Retain Handling need MQTT 5.0"))
 	}
@@ -426,7 +424,7 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	// it wakes this goroutine: confirmed here instead, a reconnect landing
 	// between the SUBACK and the confirmation would skip the still-pending
 	// filter in its resubscribe, and the new session would hold no
-	// subscription for it (MQ-P4-sess-141).
+	// subscription for it.
 	confirm := func() { c.confirmSubscription(filter, token) }
 	res, err := c.requestAck(ctx, l, "SUBSCRIBE", ackClassSuback, confirm, func(id uint16) frameEncoder {
 		pkt := &protocol.SubscribePacket{
@@ -452,9 +450,8 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 // blocks until the UNSUBACK, and removes the local handler registration —
 // unless a concurrent Subscribe for the same filter registered a newer
 // handler while the UNSUBSCRIBE was in flight; that registration is left
-// intact (the broker processed the later SUBSCRIBE after this UNSUBSCRIBE,
-// so its subscription is live and removing the handler would silently drop
-// its messages).
+// intact: it belongs to the newer request, and removing the handler would
+// silently drop its messages.
 //
 // The local registration is also removed when the UNSUBSCRIBE fails for any
 // reason other than a broker rejection (not connected, connection lost, ack

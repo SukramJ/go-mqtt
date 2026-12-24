@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
-// Ack-waiting edge cases publish.go's requestAck/publishAcked share with
-// no other test in this package: input validation that fails before any
-// I/O, a broker-rejected PUBACK/PUBREC surfacing as *ReasonError, a
-// duplicate PUBREC once the exchange has already moved to the PUBREL
-// state, packet-identifier exhaustion, a SessionStore.Save failure, an
-// oversized frame rejected locally, and — via a broker double that never
-// acknowledges anything — ctx cancellation, ack timeout and connection
-// loss while a SUBSCRIBE/UNSUBSCRIBE is still in flight.
+// Ack-waiting edge cases publish.go's requestAck/publishAcked: input
+// validation that fails before any I/O, a broker-rejected PUBACK/PUBREC
+// surfacing as *ReasonError, a duplicate PUBREC once the exchange has already
+// moved to the PUBREL state, packet-identifier exhaustion, a
+// SessionStore.Save failure, an oversized frame rejected locally, and — via a
+// broker double that never acknowledges anything — ctx cancellation, ack
+// timeout and connection loss while a SUBSCRIBE/UNSUBSCRIBE is still in
+// flight.
 
 import (
 	"bufio"
@@ -172,10 +172,10 @@ func TestPublishRejectedPubrecYieldsReasonError(t *testing.T) {
 		t.Fatal("Publish never returned")
 	}
 
-	// MQ-P3-test-03: a PUBREC of 0x80 or above ends the exchange; the
-	// client sends no PUBREL for it ([MQTT-4.3.3-4]). Two QoS 1 round
-	// trips: the second PUBLISH is written after the read loop finished
-	// handling the PUBREC, so any PUBREL it sent is recorded by then.
+	// A PUBREC of 0x80 or above ends the exchange; the client sends no PUBREL
+	// for it ([MQTT-4.3.3-4]). Two QoS 1 round trips: the second PUBLISH is
+	// written after the read loop finished handling the PUBREC, so any PUBREL
+	// it sent is recorded by then.
 	assertStillConnected(t, c)
 	assertStillConnected(t, c)
 	if _, ok := findAck(b.Acks(), protocol.Pubrel, msgs[0].ID); ok {
@@ -391,8 +391,7 @@ func (s *silentBroker) serve(version protocol.Version) {
 }
 
 // waitReceived blocks until the broker has read a packet of type typ, so a
-// test acts on a request that is on the wire rather than after a fixed
-// sleep (MQ-P0-test-04).
+// test acts on a request that is on the wire rather than after a fixed sleep.
 func (s *silentBroker) waitReceived(t *testing.T, typ protocol.PacketType) {
 	t.Helper()
 	if !lcPoll(2*time.Second, func() bool {

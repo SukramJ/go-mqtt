@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt_test
 
@@ -12,8 +12,7 @@ import (
 )
 
 // A refusal by the broker arrives as a *ReasonError; its Code is compared
-// with the reason-code constants of the protocol package (MQ-P3-doc-55:
-// the example is compiled and run, so it cannot drift from the API).
+// with the reason-code constants of the protocol package.
 func ExampleReasonError() {
 	// What Publish returns when the broker answers PUBACK 0x87.
 	var err error = &mqtt.ReasonError{Packet: "PUBLISH", Code: protocol.NotAuthorized}

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Copyright (C) 2026 OpenCCU-Loom authors.
+# Copyright (C) 2026 The go-mqtt Authors.
 #
-# pre-commit — runs format + build + vet + lint + fast tests against the
-# staged Go changes. Wired up by `make setup` / `make hooks` via
-# `git config core.hooksPath .githooks`. Ported from openccu-loom's hook
-# and adapted to this library (no contract suite; e2e tests skip
-# themselves without a broker).
+# pre-commit — when Go files are staged: formats them, then runs build, vet,
+# lint and fast tests over the module. Wired up by `make setup` / `make hooks`
+# via `git config core.hooksPath .githooks`. Ported from openccu-loom's hook
+# and adapted to this library (no contract suite; e2e tests skip themselves
+# without a broker).
 #
 # Goals:
 #   - Auto-format with gofumpt + goimports and re-stage the affected files
@@ -102,7 +102,7 @@ fi
 # commit contains the formatted versions instead of failing the user. A
 # file staged in part (git add -p) is never re-staged: that would put its
 # unstaged hunks into the commit; it fails instead when it needs
-# formatting (MQ-P3-sup-51).
+# formatting.
 # ---------------------------------------------------------------------------
 if [[ $NO_GO -eq 0 ]]; then
     step "gofumpt + goimports"
@@ -186,8 +186,8 @@ elif [[ $NO_GO -eq 0 ]]; then
         warn "$GOLANGCI_BIN not installed; skipping lint stage"
         note "install with: make setup"
     else
-        # --new-from-rev=HEAD restricts to issues introduced by the
-        # currently staged change, keeping the hook fast while still
+        # --new-from-rev=HEAD restricts to issues introduced since
+        # HEAD, staged or not, keeping the hook fast while still
         # blocking new violations.
         if ! "$GOLANGCI_BIN" run --new-from-rev=HEAD --timeout=120s ./... 2>&1 | sed 's/^/    /' >&2; then
             fail "golangci-lint reported issues; fix before committing"

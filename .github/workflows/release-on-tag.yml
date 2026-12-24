@@ -1,6 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 The go-mqtt Authors.
+
 name: "Release: Create from Tag"
 # yamllint disable-line rule:truthy
-# Release tags only (vX.Y.Z); any other tag publishes nothing.
+# Runs for tags beginning with v; one without a CHANGELOG section fails.
 on:
   push:
     tags:
@@ -26,7 +29,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Fetch full history so git-describe can resolve the tag.
+          # Full history: the check below needs origin/main.
           fetch-depth: 0
           # The release step gets the token through env; nothing after
           # the checkout needs it in .git/config.
@@ -51,8 +54,7 @@ jobs:
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "Tag: $TAG_NAME -> $VERSION"
 
-      # go-mqtt is a library: a release carries no binaries or archives
-      # (unlike the go-*2mqtt daemons this workflow is modelled on). The
+      # go-mqtt is a library: a release carries no binaries or archives. The
       # release body is the matching CHANGELOG.md section — extraction
       # fails loudly when the section is missing, so a tag cannot ship
       # without release notes.
@@ -77,15 +79,15 @@ jobs:
           cat RELEASE_NOTES.md
 
       # Releases open with the one-line sponsoring note in
-      # .github/SPONSORING.md (as in homematicip_local).
+      # .github/SPONSORING.md.
       - name: Prepend sponsoring note
         run: |
           set -euo pipefail
           { cat .github/SPONSORING.md; cat RELEASE_NOTES.md; } > notes.tmp
           mv notes.tmp RELEASE_NOTES.md
 
-      # The GitHub CLI on the runner image creates the release: no
-      # third-party action holds the write token.
+      # The GitHub CLI on the runner image creates the release, not a
+      # third-party action, so only GitHub's own code holds the write token.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

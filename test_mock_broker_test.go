@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package mqtt
 
-// Self-test for mockBroker (mock_broker_test.go): it drives the broker
-// directly over a raw TCP connection, playing the client role by hand
-// with the protocol package's own encoders/decoders, so it exercises
-// every scripting knob without depending on TCPClient (not written yet).
-// Higher-level lifecycle/adapter tests build on top of this same double.
+// Self-test for mockBroker (mock_broker_test.go): most of it drives the
+// broker directly over a raw TCP connection, playing the client role by hand
+// with the protocol package's own encoders/decoders, so the scripting knobs
+// are exercised without depending on TCPClient. The lifecycle and adapter
+// tests build on top of this same double.
 
 import (
 	"bufio"
@@ -522,18 +522,19 @@ func TestMockBrokerPingAndReset(t *testing.T) {
 	}
 }
 
-// MQ-P3-test-01: the mock plays a broker, and a broker sends PUBREL only
-// for a PUBREC below 0x80 (§4.3.3, [MQTT-4.3.3-4]); after a PUBREC 0x80
-// the identifier is free again. A PUBREL here would erase the dedup
-// record a regression in the client's refusal path leaves behind, so the
-// guard TestPublishContentRefusedAtQoS2EndsTheExchange would pass on it.
+// TestMockBrokerSendsNoPubrelAfterFailedPubrec: the mock plays a broker, and
+// a broker sends PUBREL only for a PUBREC below 0x80 (§4.3.3,
+// [MQTT-4.3.3-4]); after a PUBREC 0x80 the identifier is free again. A PUBREL
+// here would erase the dedup record a regression in the client's refusal path
+// leaves behind, so the guard TestPublishContentRefusedAtQoS2EndsTheExchange
+// would pass on it.
 func TestMockBrokerSendsNoPubrelAfterFailedPubrec(t *testing.T) {
 	b := newMockBroker(t)
-	c, _ := r7Connected(t, b, newIntegrationConfig(b.URL(), "r8i-mock-q2"))
-	if err := b.InjectRawFrame(r7Publish(2, "r8i/a", 9, r7UserProp("k", "\xC3\x28"), nil)); err != nil {
+	c, _ := connectedSubscriber(t, b, newIntegrationConfig(b.URL(), "mock-q2"))
+	if err := b.InjectRawFrame(rawPublishV5(2, "test/a", 9, userPropBytes("k", "\xC3\x28"), nil)); err != nil {
 		t.Fatal(err)
 	}
-	if rc, ok := r7WaitAck(b, protocol.Pubrec, 9); !ok || rc != protocol.UnspecifiedError {
+	if rc, ok := pollAck(b, protocol.Pubrec, 9); !ok || rc != protocol.UnspecifiedError {
 		t.Fatalf("PUBREC = %v %v, want 0x80 (the client refuses the content)", rc, ok)
 	}
 	// Two QoS 1 round trips: the first PUBACK follows any PUBREL the mock
@@ -547,10 +548,10 @@ func TestMockBrokerSendsNoPubrelAfterFailedPubrec(t *testing.T) {
 	}
 }
 
-// r8iCaptureComplaints routes the mock's complaints about what it was
-// sent or asked to send into a slice instead of failing the test, so the
-// mock's own checks can be pinned (MQ-P3-test-05).
-func r8iCaptureComplaints(b *mockBroker) func() []string {
+// captureComplaints routes the mock's complaints about what it was sent or
+// asked to send into a slice instead of failing the test, so the mock's own
+// checks can be pinned.
+func captureComplaints(b *mockBroker) func() []string {
 	var mu sync.Mutex
 	var got []string
 	hook := func(msg string) {
@@ -566,32 +567,32 @@ func r8iCaptureComplaints(b *mockBroker) func() []string {
 	}
 }
 
-// r8iClosedByPeer reports whether the mock closed the connection within d:
+// closedByPeer reports whether the mock closed the connection within d:
 // a read that ends in EOF or a reset, not in the read deadline.
-func r8iClosedByPeer(c *mockTestClient, d time.Duration) bool {
+func closedByPeer(c *mockTestClient, d time.Duration) bool {
 	_ = c.conn.SetReadDeadline(time.Now().Add(d))
 	_, err := c.br.ReadByte()
 	var ne net.Error
 	return err != nil && (!errors.As(err, &ne) || !ne.Timeout())
 }
 
-// MQ-P3-test-05 (a): the mock checks the fixed-header flags of every
-// client frame (5.0 [MQTT-2.1.3-1], 3.1.1 [MQTT-2.2.2-1]) and, as a
-// broker does on wrong ones (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on
+// TestMockBrokerRefusesBadFixedHeaderFlags: the mock checks the fixed-header
+// flags of every client frame (5.0 [MQTT-2.1.3-1], 3.1.1 [MQTT-2.2.2-1]) and,
+// as a broker does on wrong ones (3.1.1 [MQTT-2.2.2-2]; a Malformed Packet on
 // 5.0), closes the connection.
 func TestMockBrokerRefusesBadFixedHeaderFlags(t *testing.T) {
 	t.Parallel()
 
 	b := newMockBroker(t)
-	complaints := r8iCaptureComplaints(b)
+	complaints := captureComplaints(b)
 	c := dialMock(t, b)
-	c.connect(protocol.V50, "r8i-flags", true)
+	c.connect(protocol.V50, "flags", true)
 
 	// PUBREL with flags 0000 (the specification fixes them at 0010).
 	if err := writeMockFrame(c.conn, byte(protocol.Pubrel)<<4, []byte{0x00, 0x07}); err != nil {
 		t.Fatalf("write PUBREL: %v", err)
 	}
-	if !r8iClosedByPeer(c, 2*time.Second) {
+	if !closedByPeer(c, 2*time.Second) {
 		t.Fatal("the mock kept the connection after a frame with reserved flags set wrong")
 	}
 	if got := complaints(); len(got) != 1 || !strings.Contains(got[0], "flags") {
@@ -599,9 +600,10 @@ func TestMockBrokerRefusesBadFixedHeaderFlags(t *testing.T) {
 	}
 }
 
-// MQ-P3-test-05 (c): a refused CONNACK carries Session Present 0
-// ([MQTT-3.2.2-6] on 5.0, [MQTT-3.2.2-4] on 3.1.1) and the server closes
-// the connection after it ([MQTT-3.2.2-7] on 5.0, [MQTT-3.2.2-5] on 3.1.1).
+// TestMockBrokerRefusedConnackClearsSessionPresentAndCloses: a refused
+// CONNACK carries Session Present 0 ([MQTT-3.2.2-6] on 5.0, [MQTT-3.2.2-4] on
+// 3.1.1) and the server closes the connection after it ([MQTT-3.2.2-7] on
+// 5.0, [MQTT-3.2.2-5] on 3.1.1).
 func TestMockBrokerRefusedConnackClearsSessionPresentAndCloses(t *testing.T) {
 	t.Parallel()
 
@@ -618,37 +620,38 @@ func TestMockBrokerRefusedConnackClearsSessionPresentAndCloses(t *testing.T) {
 			b.SetSessionPresent(true)
 			b.RejectNextConnect(tc.reason)
 			c := dialMock(t, b)
-			ack := c.connect(tc.v, "r8i-refused", false)
+			ack := c.connect(tc.v, "refused", false)
 			if ack.SessionPresent {
 				t.Fatal("refused CONNACK carries Session Present 1")
 			}
-			if !r8iClosedByPeer(c, 2*time.Second) {
+			if !closedByPeer(c, 2*time.Second) {
 				t.Fatal("the mock kept the connection open after a refused CONNACK")
 			}
 		})
 	}
 }
 
-// MQ-P3-test-05 (d): every property the specification allows on CONNACK
-// reaches the wire; one it does not allow is reported, not dropped.
+// TestMockBrokerConnackCarriesEveryConnackProperty: every property the
+// specification allows on CONNACK reaches the wire; one it does not allow is
+// reported, not dropped.
 func TestMockBrokerConnackCarriesEveryConnackProperty(t *testing.T) {
 	t.Parallel()
 
 	b := newMockBroker(t)
-	complaints := r8iCaptureComplaints(b)
+	complaints := captureComplaints(b)
 	sei := uint32(120)
 	b.SetConnackProperties(&protocol.Properties{
 		SessionExpiryInterval: &sei,
-		ReasonString:          "r8i reason",
-		ResponseInfo:          "r8i/resp",
+		ReasonString:          "scripted reason",
+		ResponseInfo:          "test/resp",
 		ServerReference:       "other:1883",
 		UserProperties:        []protocol.UserProperty{{Key: "k", Value: "v"}},
 	})
 	c := dialMock(t, b)
-	ack := c.connect(protocol.V50, "r8i-props", true)
+	ack := c.connect(protocol.V50, "props", true)
 	p := ack.Properties
 	if p == nil || p.SessionExpiryInterval == nil || *p.SessionExpiryInterval != sei ||
-		p.ReasonString != "r8i reason" || p.ResponseInfo != "r8i/resp" ||
+		p.ReasonString != "scripted reason" || p.ResponseInfo != "test/resp" ||
 		p.ServerReference != "other:1883" || len(p.UserProperties) != 1 {
 		t.Fatalf("CONNACK properties = %+v, want every one that was set", p)
 	}
@@ -662,17 +665,17 @@ func TestMockBrokerConnackCarriesEveryConnackProperty(t *testing.T) {
 	}
 }
 
-// MQ-P3-test-05 (e): PubcompReason scripts the reason code of the next
-// PUBCOMP, so a client's reaction to a PUBCOMP 0x92 can be tested.
+// TestMockBrokerPubcompReason: PubcompReason scripts the reason code of the
+// next PUBCOMP, so a client's reaction to a PUBCOMP 0x92 can be tested.
 func TestMockBrokerPubcompReason(t *testing.T) {
 	t.Parallel()
 
 	b := newMockBroker(t)
 	c := dialMock(t, b)
-	c.connect(protocol.V50, "r8i-pubcomp", true)
+	c.connect(protocol.V50, "pubcomp", true)
 	b.PubcompReason(protocol.PacketIdentifierNotFound)
 
-	pub := &protocol.PublishPacket{Version: protocol.V50, Topic: "r8i/t", QoS: 2, PacketID: 3, Payload: []byte("x")}
+	pub := &protocol.PublishPacket{Version: protocol.V50, Topic: "test/t", QoS: 2, PacketID: 3, Payload: []byte("x")}
 	if err := pub.Encode(c.conn); err != nil {
 		t.Fatalf("encode PUBLISH: %v", err)
 	}

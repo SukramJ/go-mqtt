@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 package e2e
 
@@ -129,8 +129,8 @@ func TestConnectAnonymousRejected(t *testing.T) {
 // a given broker (or broker version/config) picks for a bad password vs.
 // no credentials at all is implementation-defined — MQTT 3.1.1's own
 // CONNACK return code 5 ("not authorized") maps onto 0x87 in this codec
-// (see protocol.v3ConnackReason) while mosquitto has, across versions,
-// used both wordings for what is functionally the same refusal — so both
+// (see protocol.v3ConnackReason) while mosquitto's CONNECT handling can
+// send either (src/handle_connect.c, 2.1) for the same refusal — so both
 // are accepted here rather than asserting a single exact code.
 func assertAuthRejected(t *testing.T, err error) {
 	t.Helper()

@@ -1,0 +1,2 @@
+# Files are compared byte for byte in tests: LF on every OS.
+* text=auto eol=lf

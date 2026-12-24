@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Copyright (C) 2026 OpenCCU-Loom authors.
+// Copyright (C) 2026 The go-mqtt Authors.
 
 // Package protocol implements the MQTT wire codec — packet encode/decode
 // for both MQTT 3.1.1 (protocol level 4, [V311]) and MQTT 5.0 (protocol
 // level 5, [V50]) — that the client library builds on. One codebase covers
-// both dialects: every packet type takes a [Version] argument (v5 packets
-// are strict wire supersets of v3.1.1, adding a property block and/or
-// reason codes). It is deliberately pure-Go with zero third-party
+// both dialects: the packet types that differ between them take a
+// [Version] (v5 keeps the v3.1.1 field order and adds a property block
+// and/or reason codes). It is deliberately pure-Go with zero third-party
 // dependencies, and every decoder is bounds-checked and never panics on
 // arbitrary input (see [ReadFrame] and the cursor decoder in wire.go).
 //
@@ -27,14 +27,15 @@
 //     expiry, content type, response topic, correlation data, topic alias,
 //     subscription identifiers, user properties) and a reason code +
 //     property block on every ack in the QoS 2 handshake, including the
-//     spec's short forms (empty body = success, 2-byte body = reason only).
+//     short forms of §3.4.2 (identifier alone = success; identifier and
+//     reason code = no properties).
 //   - SUBSCRIBE (encode only) and UNSUBSCRIBE (encode only), each carrying
 //     one or more topic filters per frame — [V50] adds the subscription
 //     options (No Local, Retain As Published, Retain Handling) beyond the
 //     QoS bits [V311] carries, plus a property block (subscription
 //     identifier, user properties). SUBACK / UNSUBACK decode for both
 //     versions, one reason code per filter (a [V311] UNSUBACK carries none
-//     — an empty body is the whole packet).
+//     — its body is the packet identifier alone).
 //   - PINGREQ / PINGRESP heartbeat, identical on both versions.
 //   - DISCONNECT (encode and decode, both versions, including the [V50]
 //     reason code + property block and its short forms) and AUTH (decode
@@ -47,7 +48,7 @@
 //     or out-of-range properties — the value ranges the spec declares a
 //     Protocol Error (Receive Maximum 0, Maximum Packet Size 0, Topic Alias
 //     0, Maximum QoS and the boolean/availability flags outside {0,1}) are
-//     enforced identically in both directions from one table
+//     checked in both directions from one table
 //     ("propertyValueViolation").
 //   - Reason codes ([ReasonCode]) for all MQTT 5.0 control packets.
 //   - Topic name/filter validation and wildcard matching ([MatchTopic],
@@ -65,9 +66,9 @@
 //     many Subscription Identifiers (0x0B); further values are still
 //     validated, then counted in [Properties.Dropped] and not kept, and the
 //     packet is accepted. The specification sets no count limit, so the
-//     cap, not the frame size, bounds the memory a hostile property block
-//     can cost; the [ReadFrame] limit (TCPConfig.MaximumPacketSize in the
-//     client) still bounds the bytes read.
+//     cap bounds how many values a hostile property block can make the
+//     decoder keep; the [ReadFrame] limit (TCPConfig.MaximumPacketSize in
+//     the client) bounds their bytes.
 //   - The property allow-table is direction-blind: it encodes which packet
 //     type may carry a property, not which peer may send it, so a
 //     client-encoded PUBLISH carrying a Subscription Identifier
