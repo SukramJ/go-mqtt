@@ -374,10 +374,11 @@ func (b *mockBroker) serve(l *mockLink) {
 			}
 
 		case protocol.Disconnect:
-			b.disconnectCount.Add(1)
 			if d, err := protocol.DecodeDisconnect(l.version, frame.Body); err == nil {
 				b.lastDisconnect.Store(uint32(d.ReasonCode) + 1)
 			}
+			// Counted last: a test that sees the count reads the reason after it.
+			b.disconnectCount.Add(1)
 			return
 
 		default:
