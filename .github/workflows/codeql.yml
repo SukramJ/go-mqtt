@@ -21,7 +21,7 @@ permissions:
   security-events: write # required to upload CodeQL results
 
 # Stale pull-request runs are cancelled; a run on main (push or the weekly
-# schedule, each in its own group) never is.
+# schedule, each in its own group) is not cancelled once it runs.
 concurrency:
   group: codeql-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

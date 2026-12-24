@@ -4,7 +4,7 @@
 package mqtt
 
 // Malformed/unexpected-frame handling in pump.go's read loop. Two regimes,
-// per MQTT 5.0 §4.13.1:
+// the first from MQTT 5.0 §4.13.1, the second this client's choice:
 //
 //   - A frame the codec cannot decode (malformed PUBLISH, PUBACK, PUBREL,
 //     SUBACK, UNSUBACK, or invalid fixed-header flags) is FATAL: the client

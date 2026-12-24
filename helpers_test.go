@@ -225,8 +225,8 @@ func TestConnectWithRetryCancelDuringBackoff(t *testing.T) {
 	}
 }
 
-// TestConnectWithRetryDefaultsAreUsable pins the zero-value config: it must
-// not busy-loop, and it must not reject a nil Logger.
+// TestConnectWithRetryDefaultsAreUsable pins that a zero-value config is
+// accepted, nil Logger included.
 func TestConnectWithRetryDefaultsAreUsable(t *testing.T) {
 	t.Parallel()
 

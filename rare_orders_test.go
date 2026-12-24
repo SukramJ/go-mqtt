@@ -21,9 +21,9 @@ import (
 // TestBlockedHandlerWithProgressIsNotAStall: the stall rule's handler clause
 // on its own. Bytes arrive during the permit wait (an inbound PUBLISH), so
 // the read-progress clause does not clear the verdict; the handler that
-// PUBLISH starts still runs when the wait expires, and only `||
-// l.handlerSince.Load() != 0` (publish.go) keeps the client from closing with
-// DISCONNECT 0x80. The broker withheld the PUBACK of the only permit (Receive
+// PUBLISH starts still runs when the wait expires, and only that keeps the
+// client from closing with DISCONNECT 0x80: the read loop is not idle while a
+// handler runs (link.idleSince). The broker withheld the PUBACK of the only permit (Receive
 // Maximum 1). TestBlockedHandlerIsNotAStalledQuota covers the no-progress
 // case.
 func TestBlockedHandlerWithProgressIsNotAStall(t *testing.T) {
