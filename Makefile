@@ -39,9 +39,9 @@ help: ## show this help
 #
 # goimports stays on @latest deliberately: it has no gate of its own,
 # gofumpt is the formatting authority.
-GOFUMPT_VERSION       ?= v0.11.0
-GOLANGCI_LINT_VERSION ?= v2.14.0
-GOVULNCHECK_VERSION   ?= v1.8.0
+GOFUMPT_VERSION       ?= v0.12.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
+GOVULNCHECK_VERSION   ?= v1.11.0
 
 .PHONY: setup
 setup: hooks ## install developer tooling (gofumpt, goimports, golangci-lint, govulncheck) + git hooks
