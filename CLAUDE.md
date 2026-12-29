@@ -366,9 +366,9 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   `feat(protocol)!: ...`, `fix(client): ...`, `chore(deps): ...`; a
   trailing `!` (or a `BREAKING CHANGE:` footer) marks an API- or
   behavior-breaking commit.
-- **CI** (`.github/workflows/ci.yml`) runs six jobs: `lint` (go vet +
-  gofumpt check + golangci-lint), `test` (matrix across
-  ubuntu/macos/windows with the race detector), `cover-check`, `vuln`,
+- **CI** (`.github/workflows/ci.yml`) runs six jobs: `lint` (go vet, also
+  for macOS, + gofumpt check + golangci-lint), `test` (matrix across
+  ubuntu/windows with the race detector), `cover-check`, `vuln`,
   `fuzz-smoke` (10s per in-process Fuzz target of every package,
   ubuntu), `e2e` (ubuntu-only — macOS/Windows
   runners have no Docker — starts mosquitto + EMQX via `make e2e-up`,
