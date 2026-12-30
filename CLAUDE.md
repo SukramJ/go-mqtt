@@ -375,7 +375,8 @@ Run a single package's tests directly, e.g. `go test ./protocol/...`.
   which blocks until both brokers log readiness, runs `make test-e2e`,
   unconditionally dumps container logs). A separate `codeql.yml` runs
   CodeQL SAST on push/PR/weekly schedule; `dependabot-auto-merge.yml`
-  auto-merges patch and minor Dependabot updates except family modules;
+  auto-merges patch and minor Dependabot updates of Go modules except
+  family modules, and leaves GitHub Actions updates to the owner;
   `release-on-tag.yml` runs for `v*` tags on a commit on `main` only and
   creates the GitHub Release with `gh`, the matching `CHANGELOG.md`
   section as its body (and fails if that section is missing) — a
