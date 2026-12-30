@@ -89,8 +89,9 @@ func (e *FrameTooLargeError) Is(target error) bool { return target == ErrFrameTo
 // rule the publisher, not the server, controls: the topic name or a string
 // property (Content Type, Response Topic, a User Property key or value)
 // that is not well-formed UTF-8 or carries U+0000 (§1.5.4), a topic name
-// with a wildcard character ([MQTT-3.3.2-2]), or a Payload Format
-// Indicator other than 0 or 1 (§3.3.2.3.2). It matches
+// with a wildcard character ([MQTT-3.3.2-2]), a Payload Format
+// Indicator other than 0 or 1 (§3.3.2.3.2), or a Subscription Identifier
+// of 0 (§3.3.2.3.8), which a broker can forward from the publisher. It matches
 // [ErrMalformedPacket] under [errors.Is], so a caller that treats every
 // decode failure alike keeps working.
 //
