@@ -5,6 +5,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- On MQTT 5.0 an inbound PUBLISH with Subscription Identifier 0 is refused on
+  its own, as one with malformed text is: no handler sees it, QoS 1 and 2 are
+  answered with 0x80, and the connection stays up. `protocol.DecodePublish`
+  returns a `PublishContentError` for it. A broker can forward the identifier
+  a publisher set, so the value says nothing about the connection.
+
 ## [1.9.2] - 2026-12-24
 
 ### Changed
