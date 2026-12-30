@@ -62,7 +62,9 @@ type TCPConfig struct {
 	BrokerURL string
 	// ClientID is the MQTT client identifier. An empty identifier on an
 	// MQTT 5.0 link asks the broker to assign one (surfaced on
-	// [ConnectResult.AssignedClientID]).
+	// [ConnectResult.AssignedClientID]). A reconnect that resumes the session
+	// reuses the assigned identifier until a broker refuses it as not valid
+	// (0x85); the connect after that starts clean and asks for a new one.
 	ClientID string
 	// Username is the optional CONNECT user name.
 	Username string
@@ -529,7 +531,7 @@ type TCPClient struct {
 	// so the client holds session state of its own to resume; assignedID
 	// is the broker's Assigned Client Identifier of the last connection,
 	// reused by a later resumable connect of a client configured with an
-	// empty ClientID. Both are guarded by connMu.
+	// empty ClientID until a broker refuses it with 0x85. Both are guarded by connMu.
 	established bool
 	assignedID  string
 }
@@ -782,6 +784,12 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	}
 	if ack.ReasonCode.IsError() {
 		_ = conn.Close()
+		if ack.ReasonCode == protocol.ClientIdentifierNotValid {
+			// An identifier a broker assigned earlier and refuses now would be
+			// refused on every retry: ask for a new one. The session kept under
+			// it is out of reach, so the next connect starts clean.
+			c.assignedID = ""
+		}
 		return &ReasonError{Packet: "CONNECT", Code: ack.ReasonCode, Reason: reasonStringOf(ack.Properties)}
 	}
 	if err := validateConnackLimits(c.version, ack); err != nil {

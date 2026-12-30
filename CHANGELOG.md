@@ -34,6 +34,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `TCPConfig.OnResubscribeError` with `ErrAckTimeout`; the client keeps
   waiting. A restored subscription granted a lower QoS than `Subscribe` was
   granted is logged (`mqtt.tcp.resubscribe_qos_lowered`).
+- A client with an empty `ClientID` drops an identifier the broker assigned
+  when a later CONNECT with it is refused as not valid (0x85); the next connect
+  starts clean and asks for a new one.
 
 ## [1.9.2] - 2026-12-24
 
