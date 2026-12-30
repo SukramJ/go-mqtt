@@ -610,7 +610,10 @@ func (p *Properties) decodeOne(c *cursor, id byte) error {
 			return err
 		}
 		if v == 0 {
-			return wrapMalformed("subscription identifier 0")
+			// A broker can forward the identifier a publisher set, so on an
+			// inbound PUBLISH the value is content. It names no
+			// subscription and is not kept.
+			return c.contentFault("subscription identifier 0")
 		}
 		if len(p.SubscriptionIdentifiers) >= MaxRepeatedProperties {
 			p.dropped++

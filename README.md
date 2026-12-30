@@ -311,7 +311,7 @@ are bounds-checked and fuzzed.
   `PayloadFormatUTF8` is the publisher's claim, not a check. Validate before
   acting, and log fields through a structured logger, never verbatim. On
   MQTT 5.0 a message whose topic or string properties break the encoding
-  rules reaches no handler: it is dropped and logged, and at QoS 1/2 it is
+  rules, or that carries Subscription Identifier 0, reaches no handler: it is dropped and logged, and at QoS 1/2 it is
   answered with PUBACK/PUBREC 0x80; on MQTT 3.1.1 it ends the connection.
 - **Size limits.** `MaximumPacketSize` (1 MiB when zero) caps every inbound
   packet before memory is allocated for it. On MQTT 5.0 the client

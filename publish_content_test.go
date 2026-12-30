@@ -98,6 +98,7 @@ var refusedContentCases = []struct {
 	{"topic ill-formed", "test/\xC3\x28", nil},
 	{"topic U+0000", "test/a\x00", nil},
 	{"topic wildcard", "test/+", nil},
+	{"Subscription Identifier 0", "test/a", []byte{0x0B, 0x00}},
 }
 
 // TestPublishContentRefusedAtQoS1KeepsTheLink: QoS 1 — PUBACK 0x80, no
