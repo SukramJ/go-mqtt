@@ -134,8 +134,10 @@ type TCPConfig struct {
 	// way: the withheld messages keep their permits until the connection
 	// ends, and Publish returns ErrAckTimeout.
 	AckTimeout time.Duration
-	// MaxInflight caps concurrent in-flight outbound QoS>0 sends on an MQTT
-	// 3.1.1 link (which has no Receive Maximum). Zero selects 65535.
+	// MaxInflight caps concurrent in-flight outbound QoS>0 sends. On MQTT
+	// 5.0 the broker's Receive Maximum applies as well, and the smaller of
+	// the two counts; MQTT 3.1.1 has none. Zero sets no cap of the client's
+	// own: the Receive Maximum, or 65535 on MQTT 3.1.1.
 	MaxInflight uint16
 
 	// TLSConfig is used for tls:// endpoints (tls://, ssl://, mqtts://).
@@ -996,17 +998,18 @@ func (c *TCPClient) applySession(result ConnectResult) {
 	c.quota.seed(ceiling, onWire, inflight-onWire)
 }
 
-// quotaSize is the number of concurrent in-flight outbound QoS>0 sends the
-// broker permits: its advertised Receive Maximum on MQTT 5.0, the
-// configured MaxInflight on MQTT 3.1.1.
+// quotaSize is the number of concurrent in-flight outbound QoS>0 sends: the
+// configured MaxInflight, and on MQTT 5.0 no more than the broker permits with
+// its Receive Maximum.
 func (c *TCPClient) quotaSize(result ConnectResult) int {
+	size := defaultReceiveMaximum
 	if c.version == protocol.V50 {
-		return int(result.ReceiveMaximum)
+		size = int(result.ReceiveMaximum)
 	}
 	if c.cfg.MaxInflight != 0 {
-		return int(c.cfg.MaxInflight)
+		size = min(size, int(c.cfg.MaxInflight))
 	}
-	return defaultReceiveMaximum
+	return size
 }
 
 // inflightPermits counts the stored PUBLISHes still awaiting a terminal

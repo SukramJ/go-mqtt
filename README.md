@@ -26,7 +26,7 @@ duplicated as `internal/mqtt` (`internal/north/mqtt` in `openccu-loom`).
 | MQTT 3.1.1 | Supported via `ProtocolVersion: ProtocolV311` |
 | QoS | 0, 1 and 2, both directions, full PUBREC/PUBREL/PUBCOMP handshake |
 | Session resumption | `CleanStart=false` + Session Expiry, on the reconnects of one `TCPClient` (its first connect always starts clean, so a process restart does not resume); unacknowledged QoS>0 state is replayed in the order it was stored, paced by the new Receive Maximum, and the inbound QoS 2 dedup state is kept |
-| Flow control | Receive Maximum (v5) / configurable `MaxInflight` (v3.1.1) enforced as a send-quota semaphore; broker Maximum QoS / Retain Available honored locally |
+| Flow control | Receive Maximum (v5) and configurable `MaxInflight`, the smaller of the two, enforced as a send-quota semaphore; broker Maximum QoS / Retain Available honored locally |
 | Subscription identifiers | `WithSubscriptionID`-stamped v5 subscriptions are attributed by identifier, not re-matched by topic — see [Subscription identifiers](#subscription-identifiers) for the fail-closed trade |
 | Inbound topic aliases | v5 topic alias table resolved per connection (outbound aliasing is out of scope) |
 | Last Will and Testament | v3.1.1 topic/payload/QoS/retain; v5 adds will properties (delay interval, message expiry, content type, response topic, correlation data, payload format, user properties) |
@@ -135,7 +135,7 @@ client311 := mqtt.NewTCPClient(mqtt.TCPConfig{
 	BrokerURL:       "tcp://legacy-broker.example.com:1883",
 	ClientID:        "my-bridge",
 	ProtocolVersion: mqtt.ProtocolV311, // downgrade from the v5 default
-	MaxInflight:     20,                // v3.1.1's Receive-Maximum equivalent
+	MaxInflight:     20,                // the client's own cap, beside the broker's Receive Maximum
 })
 
 _ = client311.Publish(context.Background(), "bridge/status", []byte("online"),

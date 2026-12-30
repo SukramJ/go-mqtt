@@ -127,7 +127,7 @@ cfg := mqtt.TCPConfig{
 cfg := mqtt.TCPConfig{
 	/* ... */
 	ProtocolVersion: mqtt.ProtocolV311,
-	MaxInflight:     20, // optional: v3.1.1's Receive-Maximum equivalent
+	MaxInflight:     20, // optional: the client's own cap, beside a v5 broker's Receive Maximum
 }
 ```
 
