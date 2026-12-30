@@ -12,6 +12,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   answered with 0x80, and the connection stays up. `protocol.DecodePublish`
   returns a `PublishContentError` for it. A broker can forward the identifier
   a publisher set, so the value says nothing about the connection.
+- The warnings `mqtt.tcp.unstamped_publish_dropped`,
+  `mqtt.tcp.stamped_publish_topic_mismatch` and `mqtt.tcp.ack_class_mismatch`
+  are rate-limited as the other events a peer can repeat: the first 10 per
+  connection, then every 1000th, with the attribute `count`. The limit now
+  counts each event on its own, so many of one no longer hide another.
 
 ### Fixed
 

@@ -601,7 +601,7 @@ func (c *TCPClient) settleOutbound(l *link, id uint16, kind StoredKind, res ackR
 		return false, false, true
 	}
 	_ = c.store.Delete(id, kind)
-	signalled = c.signalWaiter(id, ackClassPublish, res)
+	signalled = c.signalWaiter(l, id, ackClassPublish, res)
 	c.ids.ReleaseAt(id, l.idGen)
 	handoff := false
 	if _, ok := l.permitless[id]; ok && kind == StoredPubrel {
@@ -720,7 +720,7 @@ func (c *TCPClient) handleSuback(l *link, frame protocol.Frame) bool {
 	if len(sp.ReasonCodes) > 0 {
 		res.code = sp.ReasonCodes[0]
 	}
-	if !c.signalWaiter(sp.PacketID, ackClassSuback, res) {
+	if !c.signalWaiter(l, sp.PacketID, ackClassSuback, res) {
 		c.warnPeerNoise(l, "mqtt.tcp.suback_unknown_id", slog.Uint64("packet_id", uint64(sp.PacketID)))
 	}
 	return true
@@ -740,7 +740,7 @@ func (c *TCPClient) handleUnsuback(l *link, frame protocol.Frame) bool {
 	if len(up.ReasonCodes) > 0 {
 		res.code = up.ReasonCodes[0]
 	}
-	if !c.signalWaiter(up.PacketID, ackClassUnsuback, res) {
+	if !c.signalWaiter(l, up.PacketID, ackClassUnsuback, res) {
 		c.warnPeerNoise(l, "mqtt.tcp.unsuback_unknown_id", slog.Uint64("packet_id", uint64(up.PacketID)))
 	}
 	return true
@@ -934,8 +934,9 @@ func (c *TCPClient) dispatch(l *link, msg *Message) {
 		// CONNECT, so logging any of it raises a clear-text-logging
 		// finding that a reader then has to re-derive. The count alone
 		// still names the condition, and a consumer that wants the topic
-		// has its own handlers to log from.
-		c.logger.Warn("mqtt.tcp.unstamped_publish_dropped",
+		// has its own handlers to log from. The line is rate-limited like
+		// other peer events.
+		c.warnPeerNoise(l, "mqtt.tcp.unstamped_publish_dropped",
 			slog.Int("stamped_subscriptions", stamped))
 	}
 	if n := len(msg.SubscriptionIdentifiers); n > 0 && len(handlers) == 0 && mismatched == 0 {
@@ -948,7 +949,7 @@ func (c *TCPClient) dispatch(l *link, msg *Message) {
 	}
 	if mismatched > 0 {
 		// As above, the topic is not logged.
-		c.logger.Warn("mqtt.tcp.stamped_publish_topic_mismatch",
+		c.warnPeerNoise(l, "mqtt.tcp.stamped_publish_topic_mismatch",
 			slog.Int("subscriptions", mismatched))
 	}
 	for _, h := range handlers {
@@ -1036,11 +1037,14 @@ func (l *link) idleSince(since int64) bool {
 // warnPeerNoise logs a warning for a peer event that a broker can repeat at
 // line rate — an acknowledgement for an identifier the client has no
 // exchange for, a dropped oversized message — without letting the peer
-// turn its bytes into log volume: the first peerNoiseBurst such events on
-// a link (one counter shared by every key) are logged, then one in every
-// peerNoiseEvery, each with the running count.
+// turn its bytes into log volume: the first peerNoiseBurst events with the
+// log key msg on a link are logged, then one in every peerNoiseEvery, each
+// with the running count. The count is per key, so a flood of one event does
+// not hide the first of another. msg is a constant, never peer data: it keys
+// the table. Read loop only.
 func (c *TCPClient) warnPeerNoise(l *link, msg string, args ...any) {
-	n := l.peerNoise.Add(1)
+	l.peerNoise[msg]++
+	n := l.peerNoise[msg]
 	if n > peerNoiseBurst && n%peerNoiseEvery != 0 {
 		return
 	}

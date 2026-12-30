@@ -187,10 +187,12 @@ one, because the doubling is invisible and the drop is not: such a message
 that reaches no handler is logged as
 
 ```
-WARN mqtt.tcp.unstamped_publish_dropped stamped_subscriptions=2
+WARN mqtt.tcp.unstamped_publish_dropped stamped_subscriptions=2 count=1
 ```
 
-The line carries the number of stamped subscriptions, not the topic.
+The line carries the number of stamped subscriptions, not the topic, and the
+number of messages dropped this way on the connection. The first 10 are
+logged, then every 1000th.
 
 **How to tell whether this applies to you.** Watch for
 `mqtt.tcp.unstamped_publish_dropped` after a subscribe that sets an

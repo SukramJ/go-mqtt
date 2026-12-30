@@ -139,7 +139,7 @@ func TestSubackConfirmsBeforeTheWaiterWakes(t *testing.T) {
 	mustConnect(t, c)
 	token := c.addSubscription("cmd", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
 	c.registerWaiterOn(4242, ackClassSuback, func() { c.confirmSubscription("cmd", token) })
-	if !c.signalWaiter(4242, ackClassSuback, ackResult{code: 1}) {
+	if !c.signalWaiter(c.link.Load(), 4242, ackClassSuback, ackResult{code: 1}) {
 		t.Fatal("waiter not found")
 	}
 	// The Subscribe goroutine has not resumed yet; a reconnect runs now.
@@ -159,7 +159,7 @@ func TestSubackConfirmsBeforeTheWaiterWakes(t *testing.T) {
 
 	token2 := c.addSubscription("other", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
 	c.registerWaiterOn(4243, ackClassSuback, func() { c.confirmSubscription("other", token2) })
-	c.signalWaiter(4243, ackClassSuback, ackResult{code: protocol.UnspecifiedError})
+	c.signalWaiter(c.link.Load(), 4243, ackClassSuback, ackResult{code: protocol.UnspecifiedError})
 	if snap, ok := c.snapshotSubscription("other"); !ok || !snap.pending {
 		t.Fatalf("a refused SUBACK confirmed the registration: %+v ok=%v", snap, ok)
 	}

@@ -397,8 +397,9 @@ type link struct {
 	pingInterval     time.Duration
 	outstandingPings atomic.Int32
 
-	// peerNoise counts the repeatable peer events warnPeerNoise rate-limits.
-	peerNoise atomic.Uint64
+	// peerNoise counts the repeatable peer events warnPeerNoise rate-limits,
+	// per log key. Read loop only.
+	peerNoise map[string]uint64
 
 	// replayQueue holds the resumed-session entries not yet re-sent because
 	// the new Receive Maximum is lower than what is in flight. Filled by
@@ -539,6 +540,7 @@ func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *li
 		aliases:     make(map[uint16]string),
 		inboundQoS2: make(map[uint16]struct{}),
 		permitless:  make(map[uint16]struct{}),
+		peerNoise:   make(map[string]uint64),
 		inboundMax:  c.inboundMax,
 		read:        new(readMeter),
 	}
@@ -1550,9 +1552,9 @@ func (c *TCPClient) removeWaiter(id uint16, ch chan ackResult) {
 // carrying the packet identifier of an in-flight QoS>0 PUBLISH); the waiter
 // is left registered — it resolves through the real acknowledgement, its
 // AckTimeout/ctx, or the connection dropping — and the mismatch is
-// warn-logged. It still reports true so callers do not double-log an
+// warn-logged at the warnPeerNoise rate of l, the link it was read on. It still reports true so callers do not double-log an
 // unknown identifier.
-func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
+func (c *TCPClient) signalWaiter(l *link, id uint16, got ackClass, res ackResult) bool {
 	c.waitersMu.Lock()
 	w, ok := c.waiters[id]
 	if ok && w.want == got {
@@ -1578,7 +1580,7 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 		return true
 	}
 	if w.want != got {
-		c.logger.Warn("mqtt.tcp.ack_class_mismatch",
+		c.warnPeerNoise(l, "mqtt.tcp.ack_class_mismatch",
 			slog.Uint64("packet_id", uint64(id)),
 			slog.String("got", got.String()), slog.String("want", w.want.String()))
 		return true
