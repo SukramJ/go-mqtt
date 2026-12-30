@@ -197,7 +197,7 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     against a broker or intermediary that accepts an identifier and then
     does not stamp what it forwards, a stamped subscription receives
     nothing, and the only signal is one
-    `mqtt.tcp.unstamped_publish_dropped` warning per dropped message —
+    `mqtt.tcp.unstamped_publish_dropped` warning (rate-limited, with a count) —
     deliberately without the topic (anything read off the connection is
     indistinguishable, to a static analyser, from the password written
     to that same connection during CONNECT). The option is **refused**,

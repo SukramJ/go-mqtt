@@ -62,7 +62,9 @@ type TCPConfig struct {
 	BrokerURL string
 	// ClientID is the MQTT client identifier. An empty identifier on an
 	// MQTT 5.0 link asks the broker to assign one (surfaced on
-	// [ConnectResult.AssignedClientID]).
+	// [ConnectResult.AssignedClientID]). A reconnect that resumes the session
+	// reuses the assigned identifier until a broker refuses it as not valid
+	// (0x85); the connect after that starts clean and asks for a new one.
 	ClientID string
 	// Username is the optional CONNECT user name.
 	Username string
@@ -154,11 +156,16 @@ type TCPConfig struct {
 	// OnResubscribeError, when set, is told about a subscription the client
 	// could not restore after a reconnect (not when the connection or the
 	// connect's ctx ends before the SUBACK): with a *[ReasonError]
-	// when the broker rejected it in its SUBACK, with an error wrapping
+	// when the broker rejected it in its SUBACK, with [ErrAckTimeout] when no
+	// SUBACK came within AckTimeout (the client keeps waiting: a SUBACK that
+	// arrives later still counts, and a late rejection is reported as well),
+	// with an error wrapping
 	// [protocol.ErrProtocolViolation] when the new session's broker
 	// advertised the feature the subscription needs as unavailable
 	// (wildcards, Subscription Identifiers, shared subscriptions; the
 	// SUBSCRIBE is then not sent), or with the write or identifier error.
+	// A SUBACK that grants a lower QoS than Subscribe was granted is not
+	// reported here, only logged (mqtt.tcp.resubscribe_qos_lowered).
 	// The registration stays, so the next reconnect tries again; call
 	// Unsubscribe to drop it. Each report runs on a goroutine of its own,
 	// so reports — of one reconnect and of successive ones — arrive
@@ -171,8 +178,13 @@ type TCPConfig struct {
 // String renders the configuration for logs and %v with the secrets taken
 // out: Password is "[redacted]" when set, so is the password in the
 // userinfo of BrokerURL (the username stays), and the values of the CONNECT User Properties (which may carry
-// tokens) are "[redacted]" with their keys kept. A consumer that logs its configuration — or wraps it in an error
+// tokens) are "[redacted]" with their keys kept. A BrokerURL that may hold a password outside its userinfo (an '@'
+// anywhere else, see [redactBrokerURL]) is "[redacted]" whole. A consumer that logs its configuration — or wraps it in an error
 // — does not leak the broker credentials that way.
+//
+// fmt calls no method on the value of an unexported struct field: a struct
+// that holds a TCPConfig in one prints the password with every verb,
+// unless it has a String and a GoString method of its own.
 func (c TCPConfig) String() string { return fmt.Sprintf("%+v", c.redacted()) }
 
 // GoString is String for %#v.
@@ -203,17 +215,31 @@ func (c TCPConfig) redacted() tcpConfigFields {
 	return r
 }
 
-// redactBrokerURL masks the password in a broker URL; a URL with userinfo
-// that does not parse is masked whole.
+// redactBrokerURL masks the password in a broker URL. A URL that may carry
+// userinfo is masked whole when it does not parse, or when an '@' is left
+// outside the userinfo the parser found: "user:password@host" without a
+// scheme, or a password with an unescaped '/', '?' or '#', parses with the
+// password in another part of the URL.
 func redactBrokerURL(raw string) string {
-	if !strings.Contains(raw, "@") {
+	if !mayHoldUserinfo(raw) {
 		return raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "[redacted]"
 	}
+	rest := *u
+	rest.User = nil
+	if mayHoldUserinfo(rest.String()) {
+		return "[redacted]"
+	}
 	return u.Redacted()
+}
+
+// mayHoldUserinfo reports whether a broker URL contains an '@', literal or
+// percent-encoded.
+func mayHoldUserinfo(raw string) bool {
+	return strings.Contains(raw, "@") || strings.Contains(raw, "%40")
 }
 
 // subscription is one registered filter: the wire options it was
@@ -232,14 +258,30 @@ type subscription struct {
 	// a delivered PUBLISH to the subscription it arrived for instead of
 	// re-matching its topic against every filter -- see [dispatch].
 	subID uint32
+	// granted is the QoS the SUBACK to Subscribe granted, which may be below
+	// options.QoS.
+	granted byte
 	// pending marks a registration whose SUBSCRIBE has not been
 	// acknowledged yet (registered early for the retained replay, see
 	// Subscribe). A reconnect does not replay it: the Subscribe in flight
-	// decides, and on failure rolls it back. prev is the acknowledged
-	// registration it replaced, if any; that one is what the broker holds
-	// and what a reconnect replays meanwhile.
+	// decides, and on failure rolls it back. prev is the registration it
+	// replaced, if any, itself pending when Subscribe calls for the filter
+	// overlap; the chain ends at the acknowledged one, which is what the
+	// broker holds and what a reconnect replays meanwhile (see
+	// [subscription.acknowledged]). Guarded by subsMu.
 	pending bool
 	prev    *subscription
+}
+
+// acknowledged returns the newest registration in s's chain that the broker
+// has acknowledged, if there is one. The caller holds subsMu.
+func (s *subscription) acknowledged() (subscription, bool) {
+	for n := s; n != nil; n = n.prev {
+		if !n.pending {
+			return *n, true
+		}
+	}
+	return subscription{}, false
 }
 
 // ackResult is delivered to a Publish/Subscribe waiter when its
@@ -298,9 +340,9 @@ type waiter struct {
 	abandoned bool
 	gen       uint64
 	// onSuccess, when set, runs on the read loop for a successful
-	// acknowledgement before the waiter is signalled (see
-	// [TCPClient.requestAck]).
-	onSuccess func()
+	// acknowledgement, with its reason code, before the waiter is signalled
+	// (see [TCPClient.requestAck]).
+	onSuccess func(code ReasonCode)
 }
 
 // link is the mutable per-connection state. Every field is owned by one
@@ -365,8 +407,9 @@ type link struct {
 	pingInterval     time.Duration
 	outstandingPings atomic.Int32
 
-	// peerNoise counts the repeatable peer events warnPeerNoise rate-limits.
-	peerNoise atomic.Uint64
+	// peerNoise counts the repeatable peer events warnPeerNoise rate-limits,
+	// per log key. Read loop only.
+	peerNoise map[string]uint64
 
 	// replayQueue holds the resumed-session entries not yet re-sent because
 	// the new Receive Maximum is lower than what is in flight. Filled by
@@ -488,7 +531,7 @@ type TCPClient struct {
 	// so the client holds session state of its own to resume; assignedID
 	// is the broker's Assigned Client Identifier of the last connection,
 	// reused by a later resumable connect of a client configured with an
-	// empty ClientID. Both are guarded by connMu.
+	// empty ClientID until a broker refuses it with 0x85. Both are guarded by connMu.
 	established bool
 	assignedID  string
 }
@@ -507,6 +550,7 @@ func (c *TCPClient) newLink(conn net.Conn, r *bufio.Reader, w *bufio.Writer) *li
 		aliases:     make(map[uint16]string),
 		inboundQoS2: make(map[uint16]struct{}),
 		permitless:  make(map[uint16]struct{}),
+		peerNoise:   make(map[string]uint64),
 		inboundMax:  c.inboundMax,
 		read:        new(readMeter),
 	}
@@ -593,6 +637,9 @@ func NewTCPClient(cfg TCPConfig) *TCPClient {
 // does not print the password the client keeps.
 func (c *TCPClient) String() string { return "mqtt.TCPClient{" + c.cfg.String() + "}" }
 
+// GoString is String for %#v.
+func (c *TCPClient) GoString() string { return "&mqtt.TCPClient{" + c.cfg.GoString() + "}" }
+
 // LogValue implements [slog.LogValuer] with the same redaction as String.
 func (c *TCPClient) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
@@ -652,7 +699,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// dropped without a word, and the CONNECT sent without them. An empty
 	// host would dial the local system. Neither error carries the URL.
 	if !supportedScheme(u.Scheme) {
-		if strings.Contains(c.cfg.BrokerURL, "@") {
+		if mayHoldUserinfo(c.cfg.BrokerURL) {
 			// "user:password@host" parses with the user name as its
 			// scheme: name no part of it.
 			return fmt.Errorf("mqtt/tcp: %w: unsupported scheme (userinfo redacted)", ErrBadBrokerURL)
@@ -737,6 +784,12 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	}
 	if ack.ReasonCode.IsError() {
 		_ = conn.Close()
+		if ack.ReasonCode == protocol.ClientIdentifierNotValid {
+			// An identifier a broker assigned earlier and refuses now would be
+			// refused on every retry: ask for a new one. The session kept under
+			// it is out of reach, so the next connect starts clean.
+			c.assignedID = ""
+		}
 		return &ReasonError{Packet: "CONNECT", Code: ack.ReasonCode, Reason: reasonStringOf(ack.Properties)}
 	}
 	if err := validateConnackLimits(c.version, ack); err != nil {
@@ -842,7 +895,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	c.trackLoops(l)
 
 	c.logger.Info("mqtt.tcp.connected",
-		slog.String("broker", u.Redacted()),
+		slog.String("broker", redactBrokerURL(c.cfg.BrokerURL)),
 		slog.String("version", c.version.String()),
 		slog.Bool("session_present", result.SessionPresent))
 	return nil
@@ -1118,7 +1171,7 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 // delivered even though the broker happily accepts publishes to them.
 //
 // It is fire-and-log: the SUBACK is awaited in a detached goroutine that
-// only surfaces a rejection, so a slow or hostile broker cannot stall the
+// only surfaces a rejection, a missing answer or a lower QoS, so a slow or hostile broker cannot stall the
 // connect path, and the identifier is returned once the ack (or the
 // connection drop) resolves.
 //
@@ -1126,22 +1179,20 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 // replayed by the next connect.
 func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res ConnectResult) {
 	c.subsMu.RLock()
-	subs := make([]subscription, len(c.subs))
-	copy(subs, c.subs)
+	subs := make([]subscription, 0, len(c.subs))
+	for i := range c.subs {
+		// A pending registration's own Subscribe is still in flight on the
+		// old link and decides; until then the broker holds what it replaced,
+		// if anything.
+		if s, ok := c.subs[i].acknowledged(); ok {
+			subs = append(subs, s)
+		}
+	}
 	c.subsMu.RUnlock()
 
 	for _, s := range subs {
 		if ctx.Err() != nil {
 			return
-		}
-		if s.pending {
-			// Its own Subscribe is still in flight on the old link and
-			// decides; until then the broker holds what it replaced, if
-			// anything.
-			if s.prev == nil {
-				continue
-			}
-			s = *s.prev
 		}
 		if err := subscribeUnsupported(res, s.filter, s.subID); err != nil {
 			c.logger.Warn("mqtt.tcp.resubscribe_unsupported", slog.String("filter", s.filter), slog.String("err", err.Error()))
@@ -1180,23 +1231,38 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 			continue
 		}
 		l.wg.Add(1)
-		go c.awaitResubscribe(l, id, gen, s.filter, ch)
+		go c.awaitResubscribe(l, id, gen, s, ch)
 	}
 }
 
-// awaitResubscribe consumes the SUBACK for a replayed subscription and logs
-// a rejection, then frees the identifier (generation-checked: a session
-// reset in between already freed it, possibly to a new owner). A connection
-// drop resolves it via the failed waiter or the link's stop channel.
-func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter string, ch chan ackResult) {
+// awaitResubscribe consumes the SUBACK for a replayed subscription and
+// reports a rejection, then frees the identifier (generation-checked: a
+// session reset in between already freed it, possibly to a new owner). A
+// connection drop resolves it via the failed waiter or the link's stop
+// channel.
+//
+// A SUBACK that does not come within AckTimeout is reported once, and the
+// wait goes on: the identifier is not free before the SUBACK (5.0 §2.2.1,
+// after [MQTT-2.2.1-4]; 3.1.1 [MQTT-2.3.1-3]), and the broker may still answer. A
+// granted QoS below the one Subscribe was granted is logged.
+func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, s subscription, ch chan ackResult) {
 	defer l.wg.Done()
+	timer := time.NewTimer(c.cfg.AckTimeout)
+	defer timer.Stop()
 	var res ackResult
-	select {
-	case res = <-ch:
-	case <-l.stop:
-		c.removeWaiter(id, ch)
-		c.ids.ReleaseAt(id, gen)
-		return
+	for answered := false; !answered; {
+		select {
+		case res = <-ch:
+			answered = true
+		case <-timer.C:
+			c.logger.Warn("mqtt.tcp.resubscribe_unanswered",
+				slog.String("filter", s.filter), slog.Duration("ack_timeout", c.cfg.AckTimeout))
+			c.reportResubscribeError(s.filter, ErrAckTimeout)
+		case <-l.stop:
+			c.removeWaiter(id, ch)
+			c.ids.ReleaseAt(id, gen)
+			return
+		}
 	}
 	c.ids.ReleaseAt(id, gen)
 	if res.err != nil {
@@ -1204,8 +1270,13 @@ func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter stri
 	}
 	if res.code.IsError() {
 		c.logger.Warn("mqtt.tcp.resubscribe_rejected",
-			slog.String("filter", filter), slog.String("reason", res.code.String()))
-		c.reportResubscribeError(filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
+			slog.String("filter", s.filter), slog.String("reason", res.code.String()))
+		c.reportResubscribeError(s.filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
+		return
+	}
+	if byte(res.code) < s.granted {
+		c.logger.Warn("mqtt.tcp.resubscribe_qos_lowered", slog.String("filter", s.filter),
+			slog.Int("granted", int(knownReasonCode(res.code))), slog.Int("before", int(s.granted)))
 	}
 }
 
@@ -1486,7 +1557,7 @@ func (c *TCPClient) registerWaiter(id uint16, want ackClass) chan ackResult {
 
 // registerWaiterOn is [TCPClient.registerWaiter] with an onSuccess hook
 // (see [waiter]).
-func (c *TCPClient) registerWaiterOn(id uint16, want ackClass, onSuccess func()) chan ackResult {
+func (c *TCPClient) registerWaiterOn(id uint16, want ackClass, onSuccess func(code ReasonCode)) chan ackResult {
 	ch := make(chan ackResult, 1)
 	c.waitersMu.Lock()
 	c.waiters[id] = waiter{ch: ch, want: want, onSuccess: onSuccess}
@@ -1517,9 +1588,9 @@ func (c *TCPClient) removeWaiter(id uint16, ch chan ackResult) {
 // carrying the packet identifier of an in-flight QoS>0 PUBLISH); the waiter
 // is left registered — it resolves through the real acknowledgement, its
 // AckTimeout/ctx, or the connection dropping — and the mismatch is
-// warn-logged. It still reports true so callers do not double-log an
+// warn-logged at the warnPeerNoise rate of l, the link it was read on. It still reports true so callers do not double-log an
 // unknown identifier.
-func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
+func (c *TCPClient) signalWaiter(l *link, id uint16, got ackClass, res ackResult) bool {
 	c.waitersMu.Lock()
 	w, ok := c.waiters[id]
 	if ok && w.want == got {
@@ -1529,7 +1600,7 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 			// teardown fails the waiters under the same lock, so a reconnect
 			// sees either the waiter failed or its hook run, never the gap
 			// between. Lock order waitersMu → subsMu.
-			w.onSuccess()
+			w.onSuccess(res.code)
 		}
 	}
 	c.waitersMu.Unlock()
@@ -1545,7 +1616,7 @@ func (c *TCPClient) signalWaiter(id uint16, got ackClass, res ackResult) bool {
 		return true
 	}
 	if w.want != got {
-		c.logger.Warn("mqtt.tcp.ack_class_mismatch",
+		c.warnPeerNoise(l, "mqtt.tcp.ack_class_mismatch",
 			slog.Uint64("packet_id", uint64(id)),
 			slog.String("got", got.String()), slog.String("want", w.want.String()))
 		return true
@@ -1618,14 +1689,10 @@ func (c *TCPClient) addSubscription(
 		if c.subs[i].filter != filter {
 			continue
 		}
-		prev := c.subs[i].prev
-		if !c.subs[i].pending {
-			acked := c.subs[i]
-			prev = &acked
-		}
+		replaced := c.subs[i]
 		c.subs[i] = subscription{
 			filter: filter, handler: handler, options: options, token: token, subID: subID,
-			pending: true, prev: prev,
+			pending: true, prev: &replaced,
 		}
 		return token
 	}
@@ -1637,23 +1704,32 @@ func (c *TCPClient) addSubscription(
 }
 
 // confirmSubscription marks the registration made under token as
-// acknowledged by the broker, unless a later Subscribe for the filter has
-// replaced it meanwhile.
-func (c *TCPClient) confirmSubscription(filter string, token uint64) {
+// acknowledged by the broker, also when a later Subscribe for the filter has
+// replaced it meanwhile: should that one fail, this is the registration the
+// broker holds. What it replaced itself is forgotten. granted is the QoS the
+// broker granted.
+func (c *TCPClient) confirmSubscription(filter string, token uint64, granted byte) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
 	for i := range c.subs {
-		if c.subs[i].filter == filter && c.subs[i].token == token {
-			c.subs[i].pending = false
-			c.subs[i].prev = nil
-			return
+		if c.subs[i].filter != filter {
+			continue
 		}
+		for n := &c.subs[i]; n != nil; n = n.prev {
+			if n.token == token {
+				n.pending = false
+				n.granted = granted
+				n.prev = nil
+				return
+			}
+		}
+		return
 	}
 }
 
 // snapshotSubscription returns the current registration for filter, if
-// any — the undo state for a provisional [TCPClient.addSubscription]
-// that a failed SUBSCRIBE round-trip must roll back.
+// any, whose token tells Unsubscribe later whether it is still the current
+// one.
 func (c *TCPClient) snapshotSubscription(filter string) (subscription, bool) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
@@ -1666,31 +1742,36 @@ func (c *TCPClient) snapshotSubscription(filter string) (subscription, bool) {
 }
 
 // restoreSubscription undoes a provisional addSubscription (identified by
-// token) after a failed SUBSCRIBE: it reinstates the previous registration
-// (or removes the entry) ONLY while the provisional registration is still
-// the current one. A concurrent Subscribe for the same filter that
-// registered after ours bumps the token, so its registration is left intact
-// — rolling ours back would delete a subscription the broker has accepted
-// and is delivering to, silently dropping its inbound messages.
-func (c *TCPClient) restoreSubscription(filter string, prev subscription, existed bool, token uint64) {
+// token) after a failed SUBSCRIBE: while the registration is still the
+// current one, what it replaced takes its place again (or the entry is
+// removed). A concurrent Subscribe for the same filter that registered after
+// ours stays current — rolling it back would delete a subscription the
+// broker may have accepted and be delivering to, silently dropping its
+// inbound messages — and only loses ours from the registrations it falls
+// back to.
+func (c *TCPClient) restoreSubscription(filter string, token uint64) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
-	idx := -1
 	for i := range c.subs {
-		if c.subs[i].filter == filter {
-			idx = i
-			break
+		if c.subs[i].filter != filter {
+			continue
 		}
-	}
-	if idx == -1 || c.subs[idx].token != token {
-		// Superseded by a later Subscribe (or already gone): do not clobber.
+		if c.subs[i].token == token {
+			if prev := c.subs[i].prev; prev != nil {
+				c.subs[i] = *prev
+			} else {
+				c.subs = append(c.subs[:i], c.subs[i+1:]...)
+			}
+			return
+		}
+		for n := &c.subs[i]; n.prev != nil; n = n.prev {
+			if n.prev.token == token {
+				n.prev = n.prev.prev
+				return
+			}
+		}
 		return
 	}
-	if existed {
-		c.subs[idx] = prev
-		return
-	}
-	c.subs = append(c.subs[:idx], c.subs[idx+1:]...)
 }
 
 // removeSubscriptionIfCurrent drops the registration for filter only while
@@ -2018,12 +2099,12 @@ func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 
 // brokerURLError reports a BrokerURL that does not parse. The parser's
 // error quotes the whole URL — and a fragment of it even when unwrapped —
-// so for a URL that carries userinfo (anything with an '@') the text says
+// so for a URL that may carry userinfo (see [mayHoldUserinfo]) the text says
 // only that the URL is bad: Connect's error is logged on every retry by
 // [Lifecycle], and the userinfo may hold a password. The parser's error
 // stays reachable with [errors.As] for a caller that wants it.
 func brokerURLError(raw string, err error) error {
-	if strings.Contains(raw, "@") {
+	if mayHoldUserinfo(raw) {
 		return &redactedError{msg: "mqtt/tcp: " + ErrBadBrokerURL.Error() + " (userinfo redacted)", errs: []error{ErrBadBrokerURL, err}}
 	}
 	return fmt.Errorf("mqtt/tcp: %w: %w", ErrBadBrokerURL, err)

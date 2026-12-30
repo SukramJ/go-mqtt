@@ -187,10 +187,12 @@ one, because the doubling is invisible and the drop is not: such a message
 that reaches no handler is logged as
 
 ```
-WARN mqtt.tcp.unstamped_publish_dropped stamped_subscriptions=2
+WARN mqtt.tcp.unstamped_publish_dropped stamped_subscriptions=2 count=1
 ```
 
-The line carries the number of stamped subscriptions, not the topic.
+The line carries the number of stamped subscriptions, not the topic, and the
+number of messages dropped this way on the connection. The first 10 are
+logged, then every 1000th.
 
 **How to tell whether this applies to you.** Watch for
 `mqtt.tcp.unstamped_publish_dropped` after a subscribe that sets an
@@ -324,7 +326,9 @@ are bounds-checked and fuzzed.
 - **Credentials stay out of logs and errors.** `TCPConfig` and `TCPClient`
   format with the password, the password in the `BrokerURL` userinfo (the
   username stays) and the CONNECT User Property values redacted; a `BrokerURL` that does not parse is reported
-  without its userinfo.
+  without its userinfo, and one with an `@` outside the userinfo is redacted
+  whole. A struct of yours that holds a `TCPConfig` in an unexported field needs
+  its own `String` and `GoString`: `fmt` does not call the ones of the field.
 
 Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).
 

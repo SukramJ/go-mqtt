@@ -243,7 +243,7 @@ func TestApplySessionSeedsQuotaMinusInflight(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // TestConcurrentSubscribeRollbackKeepsSucceedingRegistration reproduces the
-// interleaving A.snapshot(none)+add(h1); B.snapshot(h1)+add(h2); B succeeds;
+// interleaving A.add(h1); B.add(h2); B succeeds;
 // A fails and rolls back — and proves A's rollback leaves B's live
 // registration intact rather than deleting it (which would silently drop
 // inbound messages the broker keeps delivering to B).
@@ -253,18 +253,16 @@ func TestConcurrentSubscribeRollbackKeepsSucceedingRegistration(t *testing.T) {
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "sub-race"})
 
 	// A registers first (no prior entry).
-	prevA, replA := c.snapshotSubscription("f")
 	tokA := c.addSubscription("f", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
 
 	// B registers next, superseding A, and its SUBACK succeeds.
-	c.snapshotSubscription("f")
 	tokB := c.addSubscription("f", protocol.SubscribeOptions{QoS: 2}, func(*Message) {}, 0)
 	if tokB == tokA {
 		t.Fatal("addSubscription did not bump the token")
 	}
 
 	// A's SUBSCRIBE fails and rolls back — must be a no-op against B.
-	c.restoreSubscription("f", prevA, replA, tokA)
+	c.restoreSubscription("f", tokA)
 
 	c.subsMu.RLock()
 	defer c.subsMu.RUnlock()
@@ -286,9 +284,8 @@ func TestSubscribeRollbackRemovesWhenStillCurrent(t *testing.T) {
 	t.Parallel()
 
 	c := NewTCPClient(TCPConfig{BrokerURL: "tcp://127.0.0.1:1", ClientID: "sub-rollback"})
-	prev, repl := c.snapshotSubscription("f")
 	tok := c.addSubscription("f", protocol.SubscribeOptions{QoS: 1}, func(*Message) {}, 0)
-	c.restoreSubscription("f", prev, repl, tok)
+	c.restoreSubscription("f", tok)
 
 	c.subsMu.RLock()
 	defer c.subsMu.RUnlock()

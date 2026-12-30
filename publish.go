@@ -26,7 +26,9 @@ import (
 // ErrConnectionLost and the ctx's error can come after the PUBLISH was
 // written: the broker may have it and deliver it, and a QoS 1/2 message
 // stays stored and is resent (DUP) when a later connect of this client
-// resumes the session. Retrying after one of these can deliver the message
+// resumes the session, however long after the call that is. The resend is the
+// stored packet: with [WithMessageExpiry] it carries the whole interval again,
+// so the time spent waiting for the reconnect is not deducted. Retrying after one of these can deliver the message
 // twice. The other errors — validation errors (protocol.ErrProtocolViolation,
 // protocol.ErrStringTooLong), ErrNotConnected, ErrPacketTooLarge,
 // ErrPacketIDExhausted and a *ReasonError — mean the broker did not take the
@@ -417,7 +419,6 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	// The read loop dispatches those frames concurrently with this caller,
 	// so a post-SUBACK registration loses that race and the first messages
 	// are silently dropped for want of a handler. Rolled back on failure.
-	prev, replaced := c.snapshotSubscription(filter)
 	token := c.addSubscription(filter, options, handler, so.subscriptionID)
 
 	// The read loop confirms the registration on a successful SUBACK before
@@ -425,7 +426,7 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	// between the SUBACK and the confirmation would skip the still-pending
 	// filter in its resubscribe, and the new session would hold no
 	// subscription for it.
-	confirm := func() { c.confirmSubscription(filter, token) }
+	confirm := func(code ReasonCode) { c.confirmSubscription(filter, token, byte(code)) }
 	res, err := c.requestAck(ctx, l, "SUBSCRIBE", ackClassSuback, confirm, func(id uint16) frameEncoder {
 		pkt := &protocol.SubscribePacket{
 			Version:       c.version,
@@ -440,7 +441,7 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 		return pkt
 	})
 	if err != nil {
-		c.restoreSubscription(filter, prev, replaced, token)
+		c.restoreSubscription(filter, token)
 		return SubscribeResult{}, err
 	}
 	return SubscribeResult{GrantedQoS: QoS(res.code), ReasonCode: res.code}, nil
@@ -507,7 +508,7 @@ type frameEncoder interface {
 // it, possibly to a new owner — turns the release into a no-op. These
 // requests are never replayed, so they hold no session state across a
 // reconnect.
-func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, onSuccess func(), mk func(id uint16) frameEncoder) (ackResult, error) {
+func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, onSuccess func(code ReasonCode), mk func(id uint16) frameEncoder) (ackResult, error) {
 	id, gen, err := c.ids.Acquire()
 	if err != nil {
 		return ackResult{}, err
