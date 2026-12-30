@@ -37,16 +37,18 @@ help: ## show this help
 # freeze the answer it gives — the vulnerability database is resolved at run
 # time, so a new advisory still turns the gate red without a commit here.
 #
-# goimports stays on @latest deliberately: it has no gate of its own,
-# gofumpt is the formatting authority.
+# The goimports command serves `make fmt` only; the import order is checked
+# by golangci-lint, which has goimports built in (.golangci.yaml). It is
+# pinned like the rest.
 GOFUMPT_VERSION       ?= v0.12.0
 GOLANGCI_LINT_VERSION ?= v2.16.0
 GOVULNCHECK_VERSION   ?= v1.11.0
+GOIMPORTS_VERSION     ?= v0.39.0
 
 .PHONY: setup
 setup: hooks ## install developer tooling (gofumpt, goimports, golangci-lint, govulncheck) + git hooks
 	$(GO) install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
-	$(GO) install golang.org/x/tools/cmd/goimports@latest
+	$(GO) install golang.org/x/tools/cmd/goimports@$(GOIMPORTS_VERSION)
 	$(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
