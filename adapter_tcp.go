@@ -235,11 +235,24 @@ type subscription struct {
 	// pending marks a registration whose SUBSCRIBE has not been
 	// acknowledged yet (registered early for the retained replay, see
 	// Subscribe). A reconnect does not replay it: the Subscribe in flight
-	// decides, and on failure rolls it back. prev is the acknowledged
-	// registration it replaced, if any; that one is what the broker holds
-	// and what a reconnect replays meanwhile.
+	// decides, and on failure rolls it back. prev is the registration it
+	// replaced, if any, itself pending when Subscribe calls for the filter
+	// overlap; the chain ends at the acknowledged one, which is what the
+	// broker holds and what a reconnect replays meanwhile (see
+	// [subscription.acknowledged]). Guarded by subsMu.
 	pending bool
 	prev    *subscription
+}
+
+// acknowledged returns the newest registration in s's chain that the broker
+// has acknowledged, if there is one. The caller holds subsMu.
+func (s *subscription) acknowledged() (subscription, bool) {
+	for n := s; n != nil; n = n.prev {
+		if !n.pending {
+			return *n, true
+		}
+	}
+	return subscription{}, false
 }
 
 // ackResult is delivered to a Publish/Subscribe waiter when its
@@ -1126,22 +1139,20 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 // replayed by the next connect.
 func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res ConnectResult) {
 	c.subsMu.RLock()
-	subs := make([]subscription, len(c.subs))
-	copy(subs, c.subs)
+	subs := make([]subscription, 0, len(c.subs))
+	for i := range c.subs {
+		// A pending registration's own Subscribe is still in flight on the
+		// old link and decides; until then the broker holds what it replaced,
+		// if anything.
+		if s, ok := c.subs[i].acknowledged(); ok {
+			subs = append(subs, s)
+		}
+	}
 	c.subsMu.RUnlock()
 
 	for _, s := range subs {
 		if ctx.Err() != nil {
 			return
-		}
-		if s.pending {
-			// Its own Subscribe is still in flight on the old link and
-			// decides; until then the broker holds what it replaced, if
-			// anything.
-			if s.prev == nil {
-				continue
-			}
-			s = *s.prev
 		}
 		if err := subscribeUnsupported(res, s.filter, s.subID); err != nil {
 			c.logger.Warn("mqtt.tcp.resubscribe_unsupported", slog.String("filter", s.filter), slog.String("err", err.Error()))
@@ -1618,14 +1629,10 @@ func (c *TCPClient) addSubscription(
 		if c.subs[i].filter != filter {
 			continue
 		}
-		prev := c.subs[i].prev
-		if !c.subs[i].pending {
-			acked := c.subs[i]
-			prev = &acked
-		}
+		replaced := c.subs[i]
 		c.subs[i] = subscription{
 			filter: filter, handler: handler, options: options, token: token, subID: subID,
-			pending: true, prev: prev,
+			pending: true, prev: &replaced,
 		}
 		return token
 	}
@@ -1637,23 +1644,30 @@ func (c *TCPClient) addSubscription(
 }
 
 // confirmSubscription marks the registration made under token as
-// acknowledged by the broker, unless a later Subscribe for the filter has
-// replaced it meanwhile.
+// acknowledged by the broker, also when a later Subscribe for the filter has
+// replaced it meanwhile: should that one fail, this is the registration the
+// broker holds. What it replaced itself is forgotten.
 func (c *TCPClient) confirmSubscription(filter string, token uint64) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
 	for i := range c.subs {
-		if c.subs[i].filter == filter && c.subs[i].token == token {
-			c.subs[i].pending = false
-			c.subs[i].prev = nil
-			return
+		if c.subs[i].filter != filter {
+			continue
 		}
+		for n := &c.subs[i]; n != nil; n = n.prev {
+			if n.token == token {
+				n.pending = false
+				n.prev = nil
+				return
+			}
+		}
+		return
 	}
 }
 
 // snapshotSubscription returns the current registration for filter, if
-// any — the undo state for a provisional [TCPClient.addSubscription]
-// that a failed SUBSCRIBE round-trip must roll back.
+// any, whose token tells Unsubscribe later whether it is still the current
+// one.
 func (c *TCPClient) snapshotSubscription(filter string) (subscription, bool) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
@@ -1666,31 +1680,36 @@ func (c *TCPClient) snapshotSubscription(filter string) (subscription, bool) {
 }
 
 // restoreSubscription undoes a provisional addSubscription (identified by
-// token) after a failed SUBSCRIBE: it reinstates the previous registration
-// (or removes the entry) ONLY while the provisional registration is still
-// the current one. A concurrent Subscribe for the same filter that
-// registered after ours bumps the token, so its registration is left intact
-// — rolling ours back would delete a subscription the broker has accepted
-// and is delivering to, silently dropping its inbound messages.
-func (c *TCPClient) restoreSubscription(filter string, prev subscription, existed bool, token uint64) {
+// token) after a failed SUBSCRIBE: while the registration is still the
+// current one, what it replaced takes its place again (or the entry is
+// removed). A concurrent Subscribe for the same filter that registered after
+// ours stays current — rolling it back would delete a subscription the
+// broker may have accepted and be delivering to, silently dropping its
+// inbound messages — and only loses ours from the registrations it falls
+// back to.
+func (c *TCPClient) restoreSubscription(filter string, token uint64) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
-	idx := -1
 	for i := range c.subs {
-		if c.subs[i].filter == filter {
-			idx = i
-			break
+		if c.subs[i].filter != filter {
+			continue
 		}
-	}
-	if idx == -1 || c.subs[idx].token != token {
-		// Superseded by a later Subscribe (or already gone): do not clobber.
+		if c.subs[i].token == token {
+			if prev := c.subs[i].prev; prev != nil {
+				c.subs[i] = *prev
+			} else {
+				c.subs = append(c.subs[:i], c.subs[i+1:]...)
+			}
+			return
+		}
+		for n := &c.subs[i]; n.prev != nil; n = n.prev {
+			if n.prev.token == token {
+				n.prev = n.prev.prev
+				return
+			}
+		}
 		return
 	}
-	if existed {
-		c.subs[idx] = prev
-		return
-	}
-	c.subs = append(c.subs[:idx], c.subs[idx+1:]...)
 }
 
 // removeSubscriptionIfCurrent drops the registration for filter only while

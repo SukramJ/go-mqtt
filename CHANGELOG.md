@@ -13,6 +13,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   returns a `PublishContentError` for it. A broker can forward the identifier
   a publisher set, so the value says nothing about the connection.
 
+### Fixed
+
+- Two `Subscribe` calls in flight for one filter, of which only the first is
+  granted: the granted one is the subscription a reconnect restores, with its
+  own options and handler. When both fail, no registration is left behind.
+
 ## [1.9.2] - 2026-12-24
 
 ### Changed
