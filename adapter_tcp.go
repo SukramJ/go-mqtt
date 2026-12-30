@@ -1242,8 +1242,8 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 // channel.
 //
 // A SUBACK that does not come within AckTimeout is reported once, and the
-// wait goes on: the identifier is not free before the SUBACK
-// ([MQTT-2.2.1-3]; 3.1.1 [MQTT-2.3.1-3]), and the broker may still answer. A
+// wait goes on: the identifier is not free before the SUBACK (5.0 §2.2.1,
+// after [MQTT-2.2.1-4]; 3.1.1 [MQTT-2.3.1-3]), and the broker may still answer. A
 // granted QoS below the one Subscribe was granted is logged.
 func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, s subscription, ch chan ackResult) {
 	defer l.wg.Done()

@@ -35,8 +35,9 @@ type publishOptions struct {
 // WithMessageExpiry sets the MQTT 5.0 Message Expiry Interval property
 // (0x02): the broker discards the message for any subscriber it has not
 // been delivered to within seconds. The broker counts from the moment it
-// receives the PUBLISH: a QoS 1/2 message resent on a resumed session (see
-// [TCPClient.Publish]) starts with the whole interval again.
+// receives the PUBLISH. A QoS 1/2 message resent on a resumed session (see
+// [TCPClient.Publish]) carries the whole interval again, and the broker counts
+// it anew unless it is a QoS 2 message it already holds.
 func WithMessageExpiry(seconds uint32) PublishOption {
 	return func(o *publishOptions) { o.messageExpiry = &seconds }
 }
