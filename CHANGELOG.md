@@ -17,6 +17,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are rate-limited as the other events a peer can repeat: the first 10 per
   connection, then every 1000th, with the attribute `count`. The limit now
   counts each event on its own, so many of one no longer hide another.
+- `TCPConfig.MaxInflight` also applies on MQTT 5.0: the smaller of it and the
+  broker's Receive Maximum bounds the unacknowledged QoS 1 and 2 messages. A
+  client that sets it and connects over 5.0 may send fewer at once than before;
+  unset, nothing changes.
 
 ### Fixed
 
