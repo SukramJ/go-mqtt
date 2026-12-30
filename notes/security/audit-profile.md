@@ -91,5 +91,5 @@ secrets, J concurrency, K supply chain, L MQTT.
 | # | Slice | Files | Topics | Last audit |
 | --- | --- | --- | --- | --- |
 | 1 | Codec and inbound messages | `protocol/`, `pump.go`, `client.go` | E, J, L | 2026-12-30, `aa5b3b5` |
-| 2 | Connection, credentials, session, reconnect | `adapter_tcp.go`, `tls_config.go`, `session.go`, `publish.go`, `lifecycle.go`, `breaker.go`, `options.go`, `errors.go` | H, I, J, L | |
+| 2 | Connection, credentials, session, reconnect | `adapter_tcp.go`, `tls_config.go`, `session.go`, `publish.go`, `lifecycle.go`, `breaker.go`, `options.go`, `errors.go` | H, I, J, L | 2026-12-30, `aa5b3b5` |
 | 3 | Delivery | `.github/`, `.githooks/`, `Makefile`, `script/`, `e2e/` | K | 2026-12-30, `aa5b3b5` |
