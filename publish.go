@@ -26,7 +26,9 @@ import (
 // ErrConnectionLost and the ctx's error can come after the PUBLISH was
 // written: the broker may have it and deliver it, and a QoS 1/2 message
 // stays stored and is resent (DUP) when a later connect of this client
-// resumes the session. Retrying after one of these can deliver the message
+// resumes the session, however long after the call that is. The resend is the
+// stored packet: with [WithMessageExpiry] it carries the whole interval again,
+// so the time spent waiting for the reconnect is not deducted. Retrying after one of these can deliver the message
 // twice. The other errors — validation errors (protocol.ErrProtocolViolation,
 // protocol.ErrStringTooLong), ErrNotConnected, ErrPacketTooLarge,
 // ErrPacketIDExhausted and a *ReasonError — mean the broker did not take the
