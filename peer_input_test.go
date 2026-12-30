@@ -678,3 +678,36 @@ func TestKnownReasonCodeIsIdentity(t *testing.T) {
 		}
 	}
 }
+
+// TestMisroutedPublishWarningsAreRateLimited: a PUBLISH that names a stamped
+// subscription for another topic, or none where only stamped ones match, and
+// an acknowledgement of the wrong kind are logged at a bounded rate. The rate
+// is per event, so many of one do not hide the first of another.
+func TestMisroutedPublishWarningsAreRateLimited(t *testing.T) {
+	v := protocol.V50
+	const n = 1500
+	mismatch := publishFrame(t, &protocol.PublishPacket{
+		Version: v, Topic: "x/y", Payload: []byte("x"),
+		Properties: &protocol.Properties{SubscriptionIdentifiers: []uint32{7}},
+	})
+	unstamped := publishFrame(t, &protocol.PublishPacket{Version: v, Topic: "cmd/a", Payload: []byte("x")})
+	wrongAck := joinFrames([]byte{byte(protocol.Suback) << 4, 4, 0x10, 0x92, 0, 0}) // SUBACK 4242, granted QoS 0
+	s := newStreamSession(t, v, nil, joinFrames(
+		bytes.Repeat(mismatch, n), bytes.Repeat(unstamped, n), bytes.Repeat(wrongAck, n),
+	))
+	got := s.recorder("cmd/#", 7)
+	s.c.registerWaiter(4242, ackClassPublish)
+	s.run()
+	if len(*got) != 0 {
+		t.Fatalf("handler saw %d messages, want 0", len(*got))
+	}
+	for _, key := range []string{
+		"mqtt.tcp.stamped_publish_topic_mismatch",
+		"mqtt.tcp.unstamped_publish_dropped",
+		"mqtt.tcp.ack_class_mismatch",
+	} {
+		if c := s.log.count(key); c != peerNoiseBurst+1 {
+			t.Errorf("%s logged %d times for %d frames, want %d", key, c, n, peerNoiseBurst+1)
+		}
+	}
+}

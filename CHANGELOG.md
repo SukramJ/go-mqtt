@@ -12,6 +12,31 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   answered with 0x80, and the connection stays up. `protocol.DecodePublish`
   returns a `PublishContentError` for it. A broker can forward the identifier
   a publisher set, so the value says nothing about the connection.
+- The warnings `mqtt.tcp.unstamped_publish_dropped`,
+  `mqtt.tcp.stamped_publish_topic_mismatch` and `mqtt.tcp.ack_class_mismatch`
+  are rate-limited as the other events a peer can repeat: the first 10 per
+  connection, then every 1000th, with the attribute `count`. The limit now
+  counts each event on its own, so many of one no longer hide another.
+
+### Fixed
+
+- Two `Subscribe` calls in flight for one filter, of which only the first is
+  granted: the granted one is the subscription a reconnect restores, with its
+  own options and handler. When both fail, no registration is left behind.
+- `TCPConfig`, `TCPClient` and the error of `Connect` print no password from a
+  malformed `BrokerURL` (no scheme, a percent-encoded `@`, an unescaped `/`,
+  `?` or `#` in the password): such a URL is `[redacted]` whole.
+- `%#v` of a `*TCPClient` prints its configuration redacted, as `%v` does
+  (`(*TCPClient).GoString`).
+- After a reconnect, a broker that does not answer the SUBSCRIBE for a
+  restored subscription within `AckTimeout` is logged
+  (`mqtt.tcp.resubscribe_unanswered`) and reported to
+  `TCPConfig.OnResubscribeError` with `ErrAckTimeout`; the client keeps
+  waiting. A restored subscription granted a lower QoS than `Subscribe` was
+  granted is logged (`mqtt.tcp.resubscribe_qos_lowered`).
+- A client with an empty `ClientID` drops an identifier the broker assigned
+  when a later CONNECT with it is refused as not valid (0x85); the next connect
+  starts clean and asks for a new one.
 
 ## [1.9.2] - 2026-12-24
 
