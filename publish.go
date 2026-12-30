@@ -424,7 +424,7 @@ func (c *TCPClient) Subscribe(ctx context.Context, filter string, qos QoS, handl
 	// between the SUBACK and the confirmation would skip the still-pending
 	// filter in its resubscribe, and the new session would hold no
 	// subscription for it.
-	confirm := func() { c.confirmSubscription(filter, token) }
+	confirm := func(code ReasonCode) { c.confirmSubscription(filter, token, byte(code)) }
 	res, err := c.requestAck(ctx, l, "SUBSCRIBE", ackClassSuback, confirm, func(id uint16) frameEncoder {
 		pkt := &protocol.SubscribePacket{
 			Version:       c.version,
@@ -506,7 +506,7 @@ type frameEncoder interface {
 // it, possibly to a new owner — turns the release into a no-op. These
 // requests are never replayed, so they hold no session state across a
 // reconnect.
-func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, onSuccess func(), mk func(id uint16) frameEncoder) (ackResult, error) {
+func (c *TCPClient) requestAck(ctx context.Context, l *link, packet string, want ackClass, onSuccess func(code ReasonCode), mk func(id uint16) frameEncoder) (ackResult, error) {
 	id, gen, err := c.ids.Acquire()
 	if err != nil {
 		return ackResult{}, err

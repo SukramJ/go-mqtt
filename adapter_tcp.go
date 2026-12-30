@@ -154,11 +154,16 @@ type TCPConfig struct {
 	// OnResubscribeError, when set, is told about a subscription the client
 	// could not restore after a reconnect (not when the connection or the
 	// connect's ctx ends before the SUBACK): with a *[ReasonError]
-	// when the broker rejected it in its SUBACK, with an error wrapping
+	// when the broker rejected it in its SUBACK, with [ErrAckTimeout] when no
+	// SUBACK came within AckTimeout (the client keeps waiting: a SUBACK that
+	// arrives later still counts, and a late rejection is reported as well),
+	// with an error wrapping
 	// [protocol.ErrProtocolViolation] when the new session's broker
 	// advertised the feature the subscription needs as unavailable
 	// (wildcards, Subscription Identifiers, shared subscriptions; the
 	// SUBSCRIBE is then not sent), or with the write or identifier error.
+	// A SUBACK that grants a lower QoS than Subscribe was granted is not
+	// reported here, only logged (mqtt.tcp.resubscribe_qos_lowered).
 	// The registration stays, so the next reconnect tries again; call
 	// Unsubscribe to drop it. Each report runs on a goroutine of its own,
 	// so reports — of one reconnect and of successive ones — arrive
@@ -251,6 +256,9 @@ type subscription struct {
 	// a delivered PUBLISH to the subscription it arrived for instead of
 	// re-matching its topic against every filter -- see [dispatch].
 	subID uint32
+	// granted is the QoS the SUBACK to Subscribe granted, which may be below
+	// options.QoS.
+	granted byte
 	// pending marks a registration whose SUBSCRIBE has not been
 	// acknowledged yet (registered early for the retained replay, see
 	// Subscribe). A reconnect does not replay it: the Subscribe in flight
@@ -330,9 +338,9 @@ type waiter struct {
 	abandoned bool
 	gen       uint64
 	// onSuccess, when set, runs on the read loop for a successful
-	// acknowledgement before the waiter is signalled (see
-	// [TCPClient.requestAck]).
-	onSuccess func()
+	// acknowledgement, with its reason code, before the waiter is signalled
+	// (see [TCPClient.requestAck]).
+	onSuccess func(code ReasonCode)
 }
 
 // link is the mutable per-connection state. Every field is owned by one
@@ -1155,7 +1163,7 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 // delivered even though the broker happily accepts publishes to them.
 //
 // It is fire-and-log: the SUBACK is awaited in a detached goroutine that
-// only surfaces a rejection, so a slow or hostile broker cannot stall the
+// only surfaces a rejection, a missing answer or a lower QoS, so a slow or hostile broker cannot stall the
 // connect path, and the identifier is returned once the ack (or the
 // connection drop) resolves.
 //
@@ -1215,23 +1223,38 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 			continue
 		}
 		l.wg.Add(1)
-		go c.awaitResubscribe(l, id, gen, s.filter, ch)
+		go c.awaitResubscribe(l, id, gen, s, ch)
 	}
 }
 
-// awaitResubscribe consumes the SUBACK for a replayed subscription and logs
-// a rejection, then frees the identifier (generation-checked: a session
-// reset in between already freed it, possibly to a new owner). A connection
-// drop resolves it via the failed waiter or the link's stop channel.
-func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter string, ch chan ackResult) {
+// awaitResubscribe consumes the SUBACK for a replayed subscription and
+// reports a rejection, then frees the identifier (generation-checked: a
+// session reset in between already freed it, possibly to a new owner). A
+// connection drop resolves it via the failed waiter or the link's stop
+// channel.
+//
+// A SUBACK that does not come within AckTimeout is reported once, and the
+// wait goes on: the identifier is not free before the SUBACK
+// ([MQTT-2.2.1-3]; 3.1.1 [MQTT-2.3.1-3]), and the broker may still answer. A
+// granted QoS below the one Subscribe was granted is logged.
+func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, s subscription, ch chan ackResult) {
 	defer l.wg.Done()
+	timer := time.NewTimer(c.cfg.AckTimeout)
+	defer timer.Stop()
 	var res ackResult
-	select {
-	case res = <-ch:
-	case <-l.stop:
-		c.removeWaiter(id, ch)
-		c.ids.ReleaseAt(id, gen)
-		return
+	for answered := false; !answered; {
+		select {
+		case res = <-ch:
+			answered = true
+		case <-timer.C:
+			c.logger.Warn("mqtt.tcp.resubscribe_unanswered",
+				slog.String("filter", s.filter), slog.Duration("ack_timeout", c.cfg.AckTimeout))
+			c.reportResubscribeError(s.filter, ErrAckTimeout)
+		case <-l.stop:
+			c.removeWaiter(id, ch)
+			c.ids.ReleaseAt(id, gen)
+			return
+		}
 	}
 	c.ids.ReleaseAt(id, gen)
 	if res.err != nil {
@@ -1239,8 +1262,13 @@ func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, filter stri
 	}
 	if res.code.IsError() {
 		c.logger.Warn("mqtt.tcp.resubscribe_rejected",
-			slog.String("filter", filter), slog.String("reason", res.code.String()))
-		c.reportResubscribeError(filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
+			slog.String("filter", s.filter), slog.String("reason", res.code.String()))
+		c.reportResubscribeError(s.filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
+		return
+	}
+	if byte(res.code) < s.granted {
+		c.logger.Warn("mqtt.tcp.resubscribe_qos_lowered", slog.String("filter", s.filter),
+			slog.Int("granted", int(knownReasonCode(res.code))), slog.Int("before", int(s.granted)))
 	}
 }
 
@@ -1521,7 +1549,7 @@ func (c *TCPClient) registerWaiter(id uint16, want ackClass) chan ackResult {
 
 // registerWaiterOn is [TCPClient.registerWaiter] with an onSuccess hook
 // (see [waiter]).
-func (c *TCPClient) registerWaiterOn(id uint16, want ackClass, onSuccess func()) chan ackResult {
+func (c *TCPClient) registerWaiterOn(id uint16, want ackClass, onSuccess func(code ReasonCode)) chan ackResult {
 	ch := make(chan ackResult, 1)
 	c.waitersMu.Lock()
 	c.waiters[id] = waiter{ch: ch, want: want, onSuccess: onSuccess}
@@ -1564,7 +1592,7 @@ func (c *TCPClient) signalWaiter(l *link, id uint16, got ackClass, res ackResult
 			// teardown fails the waiters under the same lock, so a reconnect
 			// sees either the waiter failed or its hook run, never the gap
 			// between. Lock order waitersMu → subsMu.
-			w.onSuccess()
+			w.onSuccess(res.code)
 		}
 	}
 	c.waitersMu.Unlock()
@@ -1670,8 +1698,9 @@ func (c *TCPClient) addSubscription(
 // confirmSubscription marks the registration made under token as
 // acknowledged by the broker, also when a later Subscribe for the filter has
 // replaced it meanwhile: should that one fail, this is the registration the
-// broker holds. What it replaced itself is forgotten.
-func (c *TCPClient) confirmSubscription(filter string, token uint64) {
+// broker holds. What it replaced itself is forgotten. granted is the QoS the
+// broker granted.
+func (c *TCPClient) confirmSubscription(filter string, token uint64, granted byte) {
 	c.subsMu.Lock()
 	defer c.subsMu.Unlock()
 	for i := range c.subs {
@@ -1681,6 +1710,7 @@ func (c *TCPClient) confirmSubscription(filter string, token uint64) {
 		for n := &c.subs[i]; n != nil; n = n.prev {
 			if n.token == token {
 				n.pending = false
+				n.granted = granted
 				n.prev = nil
 				return
 			}

@@ -28,6 +28,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `?` or `#` in the password): such a URL is `[redacted]` whole.
 - `%#v` of a `*TCPClient` prints its configuration redacted, as `%v` does
   (`(*TCPClient).GoString`).
+- After a reconnect, a broker that does not answer the SUBSCRIBE for a
+  restored subscription within `AckTimeout` is logged
+  (`mqtt.tcp.resubscribe_unanswered`) and reported to
+  `TCPConfig.OnResubscribeError` with `ErrAckTimeout`; the client keeps
+  waiting. A restored subscription granted a lower QoS than `Subscribe` was
+  granted is logged (`mqtt.tcp.resubscribe_qos_lowered`).
 
 ## [1.9.2] - 2026-12-24
 

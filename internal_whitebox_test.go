@@ -96,7 +96,7 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		c.awaitResubscribe(l, id, gen, "a/b", ch)
+		c.awaitResubscribe(l, id, gen, subscription{filter: "a/b"}, ch)
 		close(done)
 	}()
 	select {
