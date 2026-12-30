@@ -171,8 +171,13 @@ type TCPConfig struct {
 // String renders the configuration for logs and %v with the secrets taken
 // out: Password is "[redacted]" when set, so is the password in the
 // userinfo of BrokerURL (the username stays), and the values of the CONNECT User Properties (which may carry
-// tokens) are "[redacted]" with their keys kept. A consumer that logs its configuration — or wraps it in an error
+// tokens) are "[redacted]" with their keys kept. A BrokerURL that may hold a password outside its userinfo (an '@'
+// anywhere else, see [redactBrokerURL]) is "[redacted]" whole. A consumer that logs its configuration — or wraps it in an error
 // — does not leak the broker credentials that way.
+//
+// fmt calls no method on the value of an unexported struct field: a struct
+// that holds a TCPConfig in one prints the password with every verb,
+// unless it has a String and a GoString method of its own.
 func (c TCPConfig) String() string { return fmt.Sprintf("%+v", c.redacted()) }
 
 // GoString is String for %#v.
@@ -203,17 +208,31 @@ func (c TCPConfig) redacted() tcpConfigFields {
 	return r
 }
 
-// redactBrokerURL masks the password in a broker URL; a URL with userinfo
-// that does not parse is masked whole.
+// redactBrokerURL masks the password in a broker URL. A URL that may carry
+// userinfo is masked whole when it does not parse, or when an '@' is left
+// outside the userinfo the parser found: "user:password@host" without a
+// scheme, or a password with an unescaped '/', '?' or '#', parses with the
+// password in another part of the URL.
 func redactBrokerURL(raw string) string {
-	if !strings.Contains(raw, "@") {
+	if !mayHoldUserinfo(raw) {
 		return raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "[redacted]"
 	}
+	rest := *u
+	rest.User = nil
+	if mayHoldUserinfo(rest.String()) {
+		return "[redacted]"
+	}
 	return u.Redacted()
+}
+
+// mayHoldUserinfo reports whether a broker URL contains an '@', literal or
+// percent-encoded.
+func mayHoldUserinfo(raw string) bool {
+	return strings.Contains(raw, "@") || strings.Contains(raw, "%40")
 }
 
 // subscription is one registered filter: the wire options it was
@@ -606,6 +625,9 @@ func NewTCPClient(cfg TCPConfig) *TCPClient {
 // does not print the password the client keeps.
 func (c *TCPClient) String() string { return "mqtt.TCPClient{" + c.cfg.String() + "}" }
 
+// GoString is String for %#v.
+func (c *TCPClient) GoString() string { return "&mqtt.TCPClient{" + c.cfg.GoString() + "}" }
+
 // LogValue implements [slog.LogValuer] with the same redaction as String.
 func (c *TCPClient) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
@@ -665,7 +687,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	// dropped without a word, and the CONNECT sent without them. An empty
 	// host would dial the local system. Neither error carries the URL.
 	if !supportedScheme(u.Scheme) {
-		if strings.Contains(c.cfg.BrokerURL, "@") {
+		if mayHoldUserinfo(c.cfg.BrokerURL) {
 			// "user:password@host" parses with the user name as its
 			// scheme: name no part of it.
 			return fmt.Errorf("mqtt/tcp: %w: unsupported scheme (userinfo redacted)", ErrBadBrokerURL)
@@ -855,7 +877,7 @@ func (c *TCPClient) Connect(ctx context.Context) error {
 	c.trackLoops(l)
 
 	c.logger.Info("mqtt.tcp.connected",
-		slog.String("broker", u.Redacted()),
+		slog.String("broker", redactBrokerURL(c.cfg.BrokerURL)),
 		slog.String("version", c.version.String()),
 		slog.Bool("session_present", result.SessionPresent))
 	return nil
@@ -2037,12 +2059,12 @@ func (c *TCPClient) dial(ctx context.Context, u *url.URL) (net.Conn, error) {
 
 // brokerURLError reports a BrokerURL that does not parse. The parser's
 // error quotes the whole URL — and a fragment of it even when unwrapped —
-// so for a URL that carries userinfo (anything with an '@') the text says
+// so for a URL that may carry userinfo (see [mayHoldUserinfo]) the text says
 // only that the URL is bad: Connect's error is logged on every retry by
 // [Lifecycle], and the userinfo may hold a password. The parser's error
 // stays reachable with [errors.As] for a caller that wants it.
 func brokerURLError(raw string, err error) error {
-	if strings.Contains(raw, "@") {
+	if mayHoldUserinfo(raw) {
 		return &redactedError{msg: "mqtt/tcp: " + ErrBadBrokerURL.Error() + " (userinfo redacted)", errs: []error{ErrBadBrokerURL, err}}
 	}
 	return fmt.Errorf("mqtt/tcp: %w: %w", ErrBadBrokerURL, err)

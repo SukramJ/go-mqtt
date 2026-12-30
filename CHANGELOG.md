@@ -18,6 +18,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Two `Subscribe` calls in flight for one filter, of which only the first is
   granted: the granted one is the subscription a reconnect restores, with its
   own options and handler. When both fail, no registration is left behind.
+- `TCPConfig`, `TCPClient` and the error of `Connect` print no password from a
+  malformed `BrokerURL` (no scheme, a percent-encoded `@`, an unescaped `/`,
+  `?` or `#` in the password): such a URL is `[redacted]` whole.
+- `%#v` of a `*TCPClient` prints its configuration redacted, as `%v` does
+  (`(*TCPClient).GoString`).
 
 ## [1.9.2] - 2026-12-24
 

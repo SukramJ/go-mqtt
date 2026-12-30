@@ -324,7 +324,9 @@ are bounds-checked and fuzzed.
 - **Credentials stay out of logs and errors.** `TCPConfig` and `TCPClient`
   format with the password, the password in the `BrokerURL` userinfo (the
   username stays) and the CONNECT User Property values redacted; a `BrokerURL` that does not parse is reported
-  without its userinfo.
+  without its userinfo, and one with an `@` outside the userinfo is redacted
+  whole. A struct of yours that holds a `TCPConfig` in an unexported field needs
+  its own `String` and `GoString`: `fmt` does not call the ones of the field.
 
 Report a vulnerability privately, see [SECURITY.md](./SECURITY.md).
 
