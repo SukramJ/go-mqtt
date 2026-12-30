@@ -3,12 +3,14 @@
 
 name: Dependabot auto-merge
 
-# Auto-merge for a Dependabot patch or minor update, once the required checks
-# pass: Go modules outside the family and GitHub Actions. Never for a major
-# update, never for a module under thingfabric.dev/ or sukramj.dev/
-# (go-ha-catalog stays in v0.x, so a release that drops a constant arrives as
-# a minor bump; see its script/next-version.sh), never for a grouped update
-# that contains one. Everything else waits for the owner's review.
+# Auto-merge for a Dependabot patch or minor update of a Go module outside
+# the family, once the required checks pass. Never for a GitHub Actions
+# update, alone or grouped: a workflow can hold a write token, so the owner
+# reviews and merges the actions it runs. Never for a major update, never
+# for a module under thingfabric.dev/ or sukramj.dev/ (go-ha-catalog stays
+# in v0.x, so a release that drops a constant arrives as a minor bump; see
+# its script/next-version.sh), never for a grouped update that contains one.
+# Everything else waits for the owner's review.
 
 # pull_request, not pull_request_target: since 2026-12-02 GitHub Actions
 # blocks pull_request_target in public repositories by default, and every
@@ -37,10 +39,9 @@ jobs:
       - name: Fetch Dependabot metadata
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
-      - name: Enable auto-merge for a patch or minor update outside the family
+      - name: Enable auto-merge for a Go patch or minor update outside the family
         if: >-
-          (steps.meta.outputs.package-ecosystem == 'go_modules' ||
-           steps.meta.outputs.package-ecosystem == 'github_actions') &&
+          steps.meta.outputs.package-ecosystem == 'go_modules' &&
           (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
            steps.meta.outputs.update-type == 'version-update:semver-minor')
         run: |
