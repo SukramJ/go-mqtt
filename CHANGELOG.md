@@ -5,6 +5,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-30
+
 ### Changed
 
 - On MQTT 5.0 an inbound PUBLISH with Subscription Identifier 0 is refused on
