@@ -31,8 +31,8 @@ var (
 	// ErrAckTimeout is returned by Publish, Subscribe and Unsubscribe when
 	// the broker's acknowledgement does not arrive within
 	// [TCPConfig.AckTimeout], and by a QoS 1/2 Publish when no send permit
-	// (the broker's Receive Maximum, or [TCPConfig.MaxInflight] where that
-	// is smaller) frees up within AckTimeout. A QoS 1/2 PUBLISH that timed out
+	// (the smaller of [TCPConfig.MaxInflight] and, on MQTT 5.0, the broker's
+	// Receive Maximum) frees up within AckTimeout. A QoS 1/2 PUBLISH that timed out
 	// waiting for its acknowledgement stays in flight: it is still
 	// completed by a late acknowledgement, or resent after a reconnect that
 	// resumes the session.

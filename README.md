@@ -135,7 +135,7 @@ client311 := mqtt.NewTCPClient(mqtt.TCPConfig{
 	BrokerURL:       "tcp://legacy-broker.example.com:1883",
 	ClientID:        "my-bridge",
 	ProtocolVersion: mqtt.ProtocolV311, // downgrade from the v5 default
-	MaxInflight:     20,                // the client's own cap, beside the broker's Receive Maximum
+	MaxInflight:     20,                // the client's own cap; MQTT 3.1.1 has no Receive Maximum
 })
 
 _ = client311.Publish(context.Background(), "bridge/status", []byte("online"),

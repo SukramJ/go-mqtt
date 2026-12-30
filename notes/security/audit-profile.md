@@ -82,6 +82,8 @@ rejects each.
 | Handlers run in the read loop; a blocking handler stalls the connection | `MessageHandler` in `client.go` |
 | A stamped subscription receives nothing from a broker that does not return the identifier | README, "Subscription identifiers" |
 | An oversized PUBLISH on MQTT 3.1.1 is read past, acknowledged and dropped | README, "Security" |
+| A malformed topic on MQTT 3.1.1 ends the connection, also in a retained message, because the protocol gives no other answer | README, "Security" |
+| A stored publish is resent with its whole message expiry interval, however long the reconnect took; a caller that needs a deadline puts it in the payload | `Publish` in `publish.go` |
 
 ## Slices
 

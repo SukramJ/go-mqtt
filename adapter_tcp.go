@@ -40,8 +40,9 @@ const (
 	// defaultAckTimeout bounds how long Publish/Subscribe wait for the
 	// broker acknowledgement before giving up.
 	defaultAckTimeout = 20 * time.Second
-	// defaultReceiveMaximum is the 16-bit ceiling the spec assigns when a
-	// Receive Maximum is absent (§3.1.2.11.3).
+	// defaultReceiveMaximum is the 16-bit ceiling the MQTT 5.0 spec assigns
+	// when the CONNACK carries no Receive Maximum (§3.2.2.3.3). It is also
+	// the ceiling on MQTT 3.1.1, which has no such property.
 	defaultReceiveMaximum = 65535
 
 	// minBrokerPacketSize is the smallest broker Maximum Packet Size the
