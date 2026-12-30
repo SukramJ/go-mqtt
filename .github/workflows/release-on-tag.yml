@@ -2,8 +2,13 @@
 # Copyright (C) 2026 The go-mqtt Authors.
 
 name: "Release: Create from Tag"
-# yamllint disable-line rule:truthy
 # Runs for tags beginning with v; one without a CHANGELOG section fails.
+#
+# Two jobs. `verify` checks out and tests the tagged tree with a read-only
+# token that is not kept in .git/config; `create_release` holds the write
+# token and runs no repository code. Neither restores a Go cache, so nothing
+# a pull request's run wrote can reach the tagged build.
+# yamllint disable-line rule:truthy
 on:
   push:
     tags:
@@ -18,21 +23,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  create_release:
+  verify:
     if: github.repository_owner == 'SukramJ'
-    name: Create GitHub Release (${{ github.ref_name }})
+    name: Verify the tagged tree (${{ github.ref_name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: the check below needs origin/main.
+          # Full history, so origin/main is there for the ancestry check.
           fetch-depth: 0
-          # The release step gets the token through env; nothing after
-          # the checkout needs it in .git/config.
           persist-credentials: false
 
       # Only a commit on main is released: a tag put on a branch commit by
@@ -44,6 +47,32 @@ jobs:
             echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not on main"
             exit 1
           fi
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test the tagged tree
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 -timeout=180s ./...
+
+  create_release:
+    name: Create GitHub Release (${{ github.ref_name }})
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release step gets the token through env; nothing after the
+          # checkout needs it in .git/config.
+          persist-credentials: false
 
       - name: Determine version from tag
         run: |
