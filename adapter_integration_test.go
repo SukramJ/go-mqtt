@@ -364,6 +364,29 @@ func (s *slowSaveStore) Save(m StoredMessage) error {
 	return err
 }
 
+// TestFlowControlTakesTheSmallerOfTheTwoLimits: on MQTT 5.0 the quota is the
+// smaller of the broker's Receive Maximum and MaxInflight; on MQTT 3.1.1, which
+// has no Receive Maximum, it is MaxInflight.
+func TestFlowControlTakesTheSmallerOfTheTwoLimits(t *testing.T) {
+	for _, tc := range []struct {
+		version     protocol.Version
+		broker, own uint16
+		want        int
+	}{
+		{protocol.V50, 100, 0, 100},
+		{protocol.V50, 100, 20, 20},
+		{protocol.V50, 10, 20, 10},
+		{protocol.V311, defaultReceiveMaximum, 20, 20},
+		{protocol.V311, defaultReceiveMaximum, 0, defaultReceiveMaximum},
+	} {
+		c := NewTCPClient(TCPConfig{MaxInflight: tc.own})
+		c.version = tc.version
+		if got := c.quotaSize(ConnectResult{ReceiveMaximum: tc.broker}); got != tc.want {
+			t.Errorf("version %v, broker %d, MaxInflight %d: quota %d, want %d", tc.version, tc.broker, tc.own, got, tc.want)
+		}
+	}
+}
+
 func testFlowControlCapsInFlightAndDrains(t *testing.T, saveDelay time.Duration) {
 	t.Helper()
 

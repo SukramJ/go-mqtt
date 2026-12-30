@@ -157,8 +157,8 @@ e2e/gencert/             standalone `go run` program generating the e2e CA + ser
     can take one.
   - **Flow control** (`session.go`'s `quota`): a resizable counting
     semaphore bounding concurrent outbound QoS>0 sends to the broker's
-    negotiated Receive Maximum (v5) or `TCPConfig.MaxInflight`
-    (v3.1.1). A Publish waits for a permit at most `AckTimeout`
+    negotiated Receive Maximum (v5) and `TCPConfig.MaxInflight`,
+    whichever is smaller. A Publish waits for a permit at most `AckTimeout`
     (`acquireWithin`); when no permit has been granted or come back for a
     whole `AckTimeout` (the quota's own clock, so a caller with a shorter
     ctx deadline sees it too), a wait that ends closes the connection, but

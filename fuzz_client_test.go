@@ -70,7 +70,7 @@ func newFuzzSession(t *testing.T, v protocol.Version, stream []byte) (*TCPClient
 		CleanStart:        true,
 		TopicAliasMaximum: fuzzAliasMax,
 		MaximumPacketSize: fuzzMaxPacket,
-		MaxInflight:       fuzzReceiveMax, // the v3.1.1 quota size
+		MaxInflight:       fuzzReceiveMax, // the quota size of both versions
 		Logger:            fuzzLogger(),
 	})
 	c.applySession(ConnectResult{ReceiveMaximum: fuzzReceiveMax})

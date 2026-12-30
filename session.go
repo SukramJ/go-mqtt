@@ -300,7 +300,8 @@ func (a *idAllocator) Reset() {
 }
 
 // quota is a counting semaphore bounding the number of concurrently
-// in-flight outbound QoS>0 sends to the broker's Receive Maximum. Beyond
+// in-flight outbound QoS>0 sends to the smaller of the broker's Receive
+// Maximum and [TCPConfig.MaxInflight]. Beyond
 // the usual acquire/release it supports two connection-lifecycle operations:
 // seed sets the permit ceiling when a reconnect advertises a different
 // Receive Maximum, and fail() unblocks every waiter at once so a dropped
