@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -169,8 +170,10 @@ type TCPConfig struct {
 	// SUBSCRIBE is then not sent), or with the write or identifier error.
 	// A SUBACK that grants a lower QoS than Subscribe was granted is not
 	// reported here, only logged (mqtt.tcp.resubscribe_qos_lowered).
-	// The registration stays, so the next reconnect tries again; call
-	// Unsubscribe to drop it. Each report runs on a goroutine of its own,
+	// The registration stays. A subscription the broker rejected or did not
+	// answer is tried again on the same connection, after 1 s at first and then
+	// with pauses growing to 5 minutes, and each failure is reported; the
+	// others wait for the next reconnect. Call Unsubscribe to drop it. Each report runs on a goroutine of its own,
 	// so reports — of one reconnect and of successive ones — arrive
 	// concurrently and in no defined order; a callback that keeps "the last
 	// error per filter" must order them itself. It may call any method of
@@ -274,6 +277,11 @@ type subscription struct {
 	// [subscription.acknowledged]). Guarded by subsMu.
 	pending bool
 	prev    *subscription
+	// leaving is set by Unsubscribe before its UNSUBSCRIBE goes out: a
+	// refused replay is not tried again from then on, or the retry could
+	// bring the subscription back behind it. The next connect clears it.
+	// Guarded by subsMu.
+	leaving bool
 }
 
 // acknowledged returns the newest registration in s's chain that the broker
@@ -476,8 +484,8 @@ type link struct {
 // connMu — for as long as it runs.
 //
 // link.sendMu is held across one frame's Write and Flush, bounded by the
-// AckTimeout write deadline and an earlier ctx deadline; nothing else is
-// taken while it is held. teardownLink runs once per link (closeOnce):
+// AckTimeout write deadline and an earlier ctx deadline; only subsMu is taken
+// while it is held, by the retry of a refused resubscribe. teardownLink runs once per link (closeOnce):
 // settleMu, waitersMu, ids.mu, quota.mu, and the socket is closed last.
 // The publish path takes quota.mu, ids.mu, waitersMu, store.mu and sendMu
 // in that order, each released before the next. subsMu is released before
@@ -987,6 +995,12 @@ func connectAbortCause(ctx context.Context, err error) error {
 func (c *TCPClient) applySession(result ConnectResult) {
 	reset := c.cleanStart() || !result.SessionPresent
 	if reset {
+		if n := c.inflightPermits(); n > 0 {
+			// The broker has no session to resume, or none was asked for:
+			// these messages are not sent again.
+			c.logger.Warn("mqtt.tcp.unacknowledged_discarded", slog.Int("messages", n),
+				slog.Bool("clean_start", c.cleanStart()), slog.Bool("session_present", result.SessionPresent))
+		}
 		_ = c.store.Reset()
 		c.ids.Reset()
 	} else {
@@ -1182,9 +1196,10 @@ func (c *TCPClient) dropUncarriable(res ConnectResult) {
 // A ctx that ends stops it: Connect then fails, and the registrations are
 // replayed by the next connect.
 func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res ConnectResult) {
-	c.subsMu.RLock()
+	c.subsMu.Lock()
 	subs := make([]subscription, 0, len(c.subs))
 	for i := range c.subs {
+		c.subs[i].leaving = false
 		// A pending registration's own Subscribe is still in flight on the
 		// old link and decides; until then the broker holds what it replaced,
 		// if anything.
@@ -1192,7 +1207,7 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 			subs = append(subs, s)
 		}
 	}
-	c.subsMu.RUnlock()
+	c.subsMu.Unlock()
 
 	for _, s := range subs {
 		if ctx.Err() != nil {
@@ -1209,20 +1224,7 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 			c.reportResubscribeError(s.filter, err)
 			continue
 		}
-		pkt := &protocol.SubscribePacket{
-			Version:       c.version,
-			PacketID:      id,
-			Subscriptions: []protocol.Subscription{{Filter: s.filter, Options: s.options}},
-		}
-		// The identifier is replayed with the filter. A broker holds it as
-		// part of the subscription and forgets it with the session, so a
-		// replay that omitted it would leave the client re-matching topics
-		// again after a reconnect -- attribution silently working before
-		// the drop and silently not after it, which is worse than never
-		// having it.
-		if s.subID != 0 {
-			pkt.Properties = &protocol.Properties{SubscriptionIdentifiers: []uint32{s.subID}}
-		}
+		pkt := c.resubscribePacket(id, s)
 		ch := c.registerWaiter(id, ackClassSuback)
 		if err := c.writeFrameCtx(ctx, l, pkt.Encode); err != nil {
 			c.removeWaiter(id, ch)
@@ -1235,8 +1237,163 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 			continue
 		}
 		l.wg.Add(1)
-		go c.awaitResubscribe(l, id, gen, s, ch)
+		go func() { //nolint:contextcheck // the retry outlives the connect's ctx; the link's stop channel ends it
+			defer l.wg.Done()
+			c.restoreOnLink(l, id, gen, s, ch)
+		}()
 	}
+}
+
+// resubscribePacket builds the SUBSCRIBE that restores s.
+func (c *TCPClient) resubscribePacket(id uint16, s subscription) *protocol.SubscribePacket {
+	pkt := &protocol.SubscribePacket{
+		Version:       c.version,
+		PacketID:      id,
+		Subscriptions: []protocol.Subscription{{Filter: s.filter, Options: s.options}},
+	}
+	// The identifier is replayed with the filter. A broker holds it as
+	// part of the subscription and forgets it with the session, so a
+	// replay that omitted it would leave the client re-matching topics
+	// again after a reconnect -- attribution silently working before
+	// the drop and silently not after it, which is worse than never
+	// having it.
+	if s.subID != 0 {
+		pkt.Properties = &protocol.Properties{SubscriptionIdentifiers: []uint32{s.subID}}
+	}
+	return pkt
+}
+
+// The pauses between two attempts to restore a subscription the broker
+// refuses or does not answer, and how many attempts may be unanswered at
+// once: each holds an identifier and a goroutine until the link ends.
+const (
+	resubscribeRetryInitial  = time.Second
+	resubscribeRetryMax      = 5 * time.Minute
+	resubscribeMaxUnanswered = 8
+)
+
+// errResubscribeNotDue ends the write of a retry whose registration is being
+// replaced or dropped.
+var errResubscribeNotDue = errors.New("mqtt/tcp: resubscribe not due")
+
+// resubscribeEvent is what became of one attempt to restore a subscription.
+type resubscribeEvent uint8
+
+const (
+	// resubscribeSilent: no SUBACK within AckTimeout; another event follows.
+	resubscribeSilent resubscribeEvent = iota
+	// resubscribeRefused: the broker rejected it.
+	resubscribeRefused
+	// resubscribeOver: granted, or the link ended.
+	resubscribeOver
+)
+
+// restoreOnLink follows the replayed SUBSCRIBE id for s and asks again, with
+// growing pauses, until the broker grants it, the registration is gone or the
+// link ends. Without it the client stays connected and publishes, while the
+// messages of that filter, such as commands, do not arrive before the next
+// reconnect.
+func (c *TCPClient) restoreOnLink(l *link, id uint16, gen uint64, s subscription, ch chan ackResult) {
+	// At most two events per open attempt, so a sender never blocks, also
+	// after this function returned.
+	events := make(chan resubscribeEvent, 2*resubscribeMaxUnanswered)
+	await := func(id uint16, gen uint64, ch chan ackResult) {
+		l.wg.Add(1)
+		go func() {
+			defer l.wg.Done()
+			events <- c.awaitResubscribe(l, id, gen, s, ch, func() { events <- resubscribeSilent })
+		}()
+	}
+	await(id, gen, ch)
+	open, pause := 1, resubscribeRetryInitial
+	timer := time.NewTimer(pause)
+	timer.Stop()
+	defer timer.Stop()
+	armed := false
+	arm := func() {
+		if !armed {
+			armed = true
+			timer.Reset(pause)
+			pause = min(2*pause, resubscribeRetryMax)
+		}
+	}
+	for {
+		select {
+		case <-l.stop:
+			return
+		case e := <-events:
+			switch e {
+			case resubscribeOver:
+				return
+			case resubscribeRefused:
+				open--
+			case resubscribeSilent:
+			}
+			arm()
+		case <-timer.C:
+			armed = false
+			if held, _ := c.resubscribeDue(s); !held {
+				return
+			}
+			if open >= resubscribeMaxUnanswered {
+				continue // the next answer arms the timer again
+			}
+			id, gen, ch, err := c.resubscribe(l, s)
+			switch {
+			case err == nil:
+				open++
+				await(id, gen, ch)
+			case errors.Is(err, errResubscribeNotDue), errors.Is(err, ErrPacketIDExhausted):
+				arm()
+			default:
+				return // the failed write has ended the link
+			}
+		}
+	}
+}
+
+// resubscribe sends one more SUBSCRIBE for s.
+func (c *TCPClient) resubscribe(l *link, s subscription) (id uint16, gen uint64, ch chan ackResult, err error) {
+	id, gen, err = c.ids.Acquire()
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	pkt := c.resubscribePacket(id, s)
+	ch = c.registerWaiter(id, ackClassSuback)
+	// Asked again under sendMu: an UNSUBSCRIBE or a newer SUBSCRIBE for the
+	// filter is then either noticed here or written after this frame.
+	err = c.writeFrameCtx(context.Background(), l, func(w io.Writer) error {
+		if _, due := c.resubscribeDue(s); !due {
+			return errResubscribeNotDue
+		}
+		return pkt.Encode(w)
+	})
+	if err != nil {
+		c.removeWaiter(id, ch)
+		c.ids.ReleaseAt(id, gen)
+		return 0, 0, nil, err
+	}
+	return id, gen, ch, nil
+}
+
+// resubscribeDue reports whether the registration s was taken from still
+// exists (held) and whether it is the one the broker should hold now (due):
+// not while a newer Subscribe for the filter or an Unsubscribe is in flight.
+func (c *TCPClient) resubscribeDue(s subscription) (held, due bool) {
+	c.subsMu.RLock()
+	defer c.subsMu.RUnlock()
+	for i := range c.subs {
+		if c.subs[i].filter != s.filter {
+			continue
+		}
+		for n := &c.subs[i]; n != nil; n = n.prev {
+			if n.token == s.token {
+				return true, n == &c.subs[i] && !n.leaving
+			}
+		}
+		return false, false
+	}
+	return false, false
 }
 
 // awaitResubscribe consumes the SUBACK for a replayed subscription and
@@ -1245,12 +1402,11 @@ func (c *TCPClient) replaySubscriptions(ctx context.Context, l *link, res Connec
 // connection drop resolves it via the failed waiter or the link's stop
 // channel.
 //
-// A SUBACK that does not come within AckTimeout is reported once, and the
-// wait goes on: the identifier is not free before the SUBACK (5.0 §2.2.1,
+// A SUBACK that does not come within AckTimeout is reported once, to silent
+// as well, and the wait goes on: the identifier is not free before the SUBACK (5.0 §2.2.1,
 // after [MQTT-2.2.1-4]; 3.1.1 [MQTT-2.3.1-3]), and the broker may still answer. A
 // granted QoS below the one Subscribe was granted is logged.
-func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, s subscription, ch chan ackResult) {
-	defer l.wg.Done()
+func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, s subscription, ch chan ackResult, silent func()) resubscribeEvent {
 	timer := time.NewTimer(c.cfg.AckTimeout)
 	defer timer.Stop()
 	var res ackResult
@@ -1262,26 +1418,28 @@ func (c *TCPClient) awaitResubscribe(l *link, id uint16, gen uint64, s subscript
 			c.logger.Warn("mqtt.tcp.resubscribe_unanswered",
 				slog.String("filter", s.filter), slog.Duration("ack_timeout", c.cfg.AckTimeout))
 			c.reportResubscribeError(s.filter, ErrAckTimeout)
+			silent()
 		case <-l.stop:
 			c.removeWaiter(id, ch)
 			c.ids.ReleaseAt(id, gen)
-			return
+			return resubscribeOver
 		}
 	}
 	c.ids.ReleaseAt(id, gen)
 	if res.err != nil {
-		return
+		return resubscribeOver
 	}
 	if res.code.IsError() {
 		c.logger.Warn("mqtt.tcp.resubscribe_rejected",
 			slog.String("filter", s.filter), slog.String("reason", res.code.String()))
 		c.reportResubscribeError(s.filter, &ReasonError{Packet: "SUBSCRIBE", Code: res.code, Reason: res.reason})
-		return
+		return resubscribeRefused
 	}
 	if byte(res.code) < s.granted {
 		c.logger.Warn("mqtt.tcp.resubscribe_qos_lowered", slog.String("filter", s.filter),
 			slog.Int("granted", int(knownReasonCode(res.code))), slog.Int("before", int(s.granted)))
 	}
+	return resubscribeOver
 }
 
 // reportResubscribeError hands a failed subscription restore to
@@ -1775,6 +1933,19 @@ func (c *TCPClient) restoreSubscription(filter string, token uint64) {
 			}
 		}
 		return
+	}
+}
+
+// markLeaving stops the retry of a refused resubscribe for the registration
+// made under token (see subscription.leaving).
+func (c *TCPClient) markLeaving(filter string, token uint64) {
+	c.subsMu.Lock()
+	defer c.subsMu.Unlock()
+	for i := range c.subs {
+		if c.subs[i].filter == filter && c.subs[i].token == token {
+			c.subs[i].leaving = true
+			return
+		}
 	}
 }
 

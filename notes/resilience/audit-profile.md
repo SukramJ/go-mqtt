@@ -75,7 +75,7 @@ points, the documentation does not state it yet and this decision counts.
 | Event | What the documentation promises | Where |
 | --- | --- | --- |
 | Connection lost | the client reconnects, sends stored messages first, in order and within the new Receive Maximum, then subscribes again with the same options | `README.md`; `Lifecycle` and `TCPClient` docs |
-| A subscription is refused after a reconnect | reported to `OnResubscribeError`; it stays registered and is tried at the next reconnect | `TCPConfig.OnResubscribeError` |
+| A subscription is refused after a reconnect | reported to `OnResubscribeError`; it stays registered and is tried again on the same connection, 1 s to 5 min apart, and at the next reconnect | `TCPConfig.OnResubscribeError` |
 | Broker lost the session | the stored messages and ids are reset, subscriptions are made again | `SessionStore` doc |
 | Process restart | the old broker session is not resumed | `README.md`, `TCPConfig.CleanStart` |
 | Publish while offline | fails at once; there is no offline queue | `CLAUDE.md`, non-goals |
@@ -97,7 +97,7 @@ points, the documentation does not state it yet and this decision counts.
 | Topic aliases | `TopicAliasMaximum` | `TCPConfig` |
 | Subscriptions | not stated; as many as the host makes | `adapter_tcp.go` |
 | Log lines caused by the peer | the first 10, then every 1000th | `warnPeerNoise` |
-| Goroutines waiting for a replayed SUBACK | one per subscription, until the SUBACK or the end of the connection | `replaySubscriptions` |
+| Goroutines waiting for a replayed SUBACK | two per subscription, until the SUBACK or the end of the connection; at most 9 when the broker never answers | `replaySubscriptions`, `restoreOnLink` |
 
 ## Checks that already run
 
@@ -126,5 +126,5 @@ reconnects.
 
 | # | Slice (event, process) | Files | Catalogue topics | Last audit |
 | --- | --- | --- | --- | --- |
-| 1 | The broker or the network goes and comes back, once or for months, bridge process | `lifecycle.go`, `adapter_tcp.go`, `session.go`, `publish.go`, `pump.go`, `breaker.go` | E, F, H, I, L | |
-| 2 | Start and stop, and a handler or callback that blocks, bridge process | `lifecycle.go`, `adapter_tcp.go`, `pump.go`, `client.go` | D, G, I | |
+| 1 | The broker or the network goes and comes back, once or for months, bridge process | `lifecycle.go`, `adapter_tcp.go`, `session.go`, `publish.go`, `pump.go`, `breaker.go` | E, F, H, I, L | 2027-01-01, 18e4e64 |
+| 2 | Start and stop, and a handler or callback that blocks, bridge process | `lifecycle.go`, `adapter_tcp.go`, `pump.go`, `client.go` | D, G, I | 2027-01-01, 18e4e64 |

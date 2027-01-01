@@ -5,6 +5,16 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A subscription the broker refuses or does not answer after a reconnect is
+  asked for again on the same connection, after 1 s at first and then with
+  pauses growing to 5 minutes, until it is granted or unsubscribed. It used to wait for the next reconnect: the client
+  stayed connected, and the messages of that filter did not arrive.
+- A connect that starts without the former session logs how many
+  unacknowledged QoS 1 and 2 messages it discards
+  (`mqtt.tcp.unacknowledged_discarded`).
+
 ## [1.10.0] - 2026-12-30
 
 ### Changed

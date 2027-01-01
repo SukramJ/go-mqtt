@@ -477,6 +477,9 @@ func (c *TCPClient) Unsubscribe(ctx context.Context, filter string) error {
 		return ErrNotConnected
 	}
 
+	if existed {
+		c.markLeaving(filter, snap.token)
+	}
 	_, err := c.requestAck(ctx, l, "UNSUBSCRIBE", ackClassUnsuback, nil, func(id uint16) frameEncoder {
 		return &protocol.UnsubscribePacket{
 			Version:  c.version,
