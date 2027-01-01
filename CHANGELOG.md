@@ -5,6 +5,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.10.1] - 2027-01-01
+
 ### Fixed
 
 - A subscription the broker refuses or does not answer after a reconnect is
