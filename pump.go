@@ -859,8 +859,9 @@ func (c *TCPClient) storedPublishQoS(id uint16) (byte, bool) {
 
 // dispatch routes msg to the subscriptions it belongs to. Matching handlers
 // are copied out from under the subscription lock before they run, so a
-// handler is free to (re)subscribe without deadlocking, while preserving the
-// synchronous-in-read-loop contract documented on [MessageHandler].
+// handler may look at or drop registrations without deadlocking on it. They
+// run in the read loop all the same ([MessageHandler]): a handler that calls
+// Subscribe itself waits for a SUBACK nobody reads until AckTimeout.
 //
 // A PUBLISH carrying MQTT 5.0 Subscription Identifiers (§3.3.4) says which
 // subscriptions it was forwarded for, and those are then the only ones it

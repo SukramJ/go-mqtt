@@ -92,11 +92,10 @@ func TestAwaitResubscribeReturnsWhenStopAlreadyClosed(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	ch := c.registerWaiter(id, ackClassSuback)
-	l.wg.Add(1)
 
 	done := make(chan struct{})
 	go func() {
-		c.awaitResubscribe(l, id, gen, subscription{filter: "a/b"}, ch)
+		c.awaitResubscribe(l, id, gen, subscription{filter: "a/b"}, ch, func() {})
 		close(done)
 	}()
 	select {
